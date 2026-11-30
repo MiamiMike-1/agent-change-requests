@@ -15,7 +15,7 @@
 
 **Server package 0.6.0**
 
-- New `SupabaseStore` in `@agent-change-requests/server/supabase`: the same tables as `PostgresStore`, reached through a Supabase client with the service role. It is for hosts that give server code a client but no database connection string. The package does not depend on `@supabase/supabase-js`.
+- New `SupabaseStore` in `@agent-change-requests/server/supabase`: the same tables as `PostgresStore`, reached through a Supabase client with the service role. It is for hosts that give server code a client but no database connection string. It is an optional adapter: nothing else in the package uses it, and the package does not depend on `@supabase/supabase-js`.
 
 **Server package 0.5.1** (not released on its own, included in 0.6.0)
 

@@ -238,6 +238,8 @@ It passes the store conformance suites below.
 
 ## Supabase store
 
+This is an optional adapter for one kind of host. Nothing else in the package uses it, it adds no dependency, and it is loaded only if you import it. The store interface, the other stores and the extension itself are the same with or without it.
+
 Some hosts give server code a Supabase client but no database connection string. `SupabaseStore` in `@agent-change-requests/server/supabase` keeps the same tables through that client:
 
 ```ts

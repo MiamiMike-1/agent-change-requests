@@ -5,6 +5,7 @@
 **SEP**
 
 - Section 3: the place an extension's maintainers accept relayed requests is now a maintainers' endpoint, an MCP server that implements this extension with `anonymous` on. A server relays as an anonymous caller and reads the answer by ticket, so relaying needs no account or credential. The Preamble, Rationale, Security Implications, and Open Questions follow.
+- Preamble: the maintainers' endpoint for this extension is live, and the row "Requests about this extension" gives its address.
 
 **Server package 0.5.0**
 

@@ -16,7 +16,7 @@ Draft of November 22, 2026 · Mike Lingle
 | Targets | MCP specification 2026-07-28 and later |
 | PR | Not yet opened |
 | Builds on | SEP-3415 Events Extension (optional, for push delivery) |
-| Requests about this extension | A change requests endpoint run by the maintainers (Section 3). It is not hosted yet, and its address will be listed here. Until then, open an issue by hand in the draft's [repository](https://github.com/MiamiMike-1/agent-change-requests/issues). |
+| Requests about this extension | A change requests endpoint run by the maintainers (Section 3): `https://agentchangerequests.org/api/public/mcp`. It accepts anonymous submissions and needs no account or credential. A person can also open an issue by hand in the draft's [repository](https://github.com/MiamiMike-1/agent-change-requests/issues). |
 | Related discussion | GitHub Discussion #2369, Opt-In Client Experience Feedback Mechanism for MCP Server Maintainers |
 
 ## Abstract

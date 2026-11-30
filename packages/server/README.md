@@ -236,6 +236,23 @@ new PostgresStore((text, params) => sql.unsafe(text, params)); // postgres.js
 
 It passes the store conformance suites below.
 
+## Supabase store
+
+Some hosts give server code a Supabase client but no database connection string. `SupabaseStore` in `@agent-change-requests/server/supabase` keeps the same tables through that client:
+
+```ts
+import { createClient } from "@supabase/supabase-js";
+import { SupabaseStore } from "@agent-change-requests/server/supabase";
+
+const store = new SupabaseStore(createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY));
+```
+
+Use a client made with the service role key, in server code only. The tables have row level security on and no policies, so a client made with the anon or publishable key reads nothing and cannot write. This package does not depend on `@supabase/supabase-js`: the store uses whatever client you pass.
+
+Each store call is one or two API requests, so where you do have a connection string, `PostgresStore` is the faster choice. Both use the same tables, and you can switch between them.
+
+`SupabaseStore` passes the same conformance suites, run against a real Postgres through a stand-in for the client.
+
 ## Store conformance
 
 ```ts

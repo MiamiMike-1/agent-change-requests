@@ -13,6 +13,8 @@
 - New `changeRequestsFetchHandler` in `@agent-change-requests/server/fetch`: the whole extension as one `(Request) => Promise<Response>` function for Deno, Supabase Edge Functions, Workers, Bun, or Node. It is stateless, takes a body size limit and an `allow` hook, and ships a simple `rateLimiter`.
 - `UpstreamRelay.forwardPending()` retries requests that could not be relayed, for example when the sink was down or a cap was reached.
 
+- Preamble: the maintainers' endpoint for this extension is live, and the row "Requests about this extension" gives its address.
+
 **Server package 0.6.0**
 
 - New `SupabaseStore` in `@agent-change-requests/server/supabase`: the same tables as `PostgresStore`, reached through a Supabase client with the service role. It is for hosts that give server code a client but no database connection string. It is an optional adapter: nothing else in the package uses it, and the package does not depend on `@supabase/supabase-js`.

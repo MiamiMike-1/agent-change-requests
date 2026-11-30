@@ -23,27 +23,28 @@ Requested, approved, built (pull request), live (MCP server version), confirmed 
 | 6 | Clear documentation (get_guide) | feature_request, principal | shipped 1.2.0 | Nov 18 |  | Nov 18 | Nov 19 | Nov 19 | Nov 19 | Nov 21~ | Nov 21~ |
 | 7 | Version notices (whats_new and a release item) | feature_request, principal | shipped 1.2.0 | Nov 18 |  | Nov 18 | Nov 19 | Nov 19 | Nov 19 | Nov 21~ | Nov 21~ |
 | 8 | App refreshes after MCP writes | bug, principal | shipped 1.2.1 | Nov 21 | Nov 21~ | Nov 21 | Nov 21 | Nov 21~ | Nov 21~ |  |  |
-| 9 | Due dates on tasks and checklist items | missing_capability, agent | planned | Nov 23 | Nov 23 |  |  |  |  |  |  |
-| 10 | Deep link URL for every task | missing_capability, agent | planned | Nov 23 | Nov 23 |  |  |  |  |  |  |
-| 11 | A "today" flag that the app and agents both set and read | missing_capability, agent | planned | Nov 23 | Nov 23 |  |  |  |  |  |  |
-| 12 | "Waiting on" field: who, link, and follow-up date | missing_capability, agent | planned | Nov 23 | Nov 23 |  |  |  |  |  |  |
-| 13 | Simpler statuses, with a Waiting tab in the app | feature_request, principal | planned | Nov 23 | Nov 23 |  |  |  |  |  |  |
-| 14 | History log of who changed what, and when | missing_capability, principal | planned | Nov 23 | Nov 23 |  |  |  |  |  |  |
+| 9 | Due dates on tasks and checklist items | missing_capability, agent | shipped 1.4.0 | Nov 23 | Nov 23 | Nov 23 | Nov 23 | Nov 23~ | Nov 23 |  |  |
+| 10 | Deep link URL for every task | missing_capability, agent | shipped 1.4.0 | Nov 23 | Nov 23 | Nov 23 | Nov 23 | Nov 23~ | Nov 23 |  |  |
+| 11 | A "today" flag that the app and agents both set and read | missing_capability, agent | shipped 1.4.0 | Nov 23 | Nov 23 | Nov 23 | Nov 23 | Nov 23~ | Nov 23 |  |  |
+| 12 | "Waiting on" field: who, link, and follow-up date | missing_capability, agent | shipped 1.6.0 | Nov 23 | Nov 23 | Nov 23 | Nov 23 | Nov 24~ | Nov 24 |  |  |
+| 13 | Simpler statuses, with a Waiting tab in the app | feature_request, principal | shipped 1.6.0 | Nov 23 | Nov 23 | Nov 23 | Nov 23 | Nov 24~ | Nov 24 |  |  |
+| 14 | History log of who changed what, and when | missing_capability, principal | shipped 1.5.0 | Nov 23 | Nov 23 | Nov 23 | Nov 23 | Nov 23~ | Nov 23 |  |  |
+| 15 | Test of the Tasker relay: please close this issue as not planned | friction, principal | declined | Nov 26 |  |  |  |  |  |  |  |
 
 Dates are US Eastern; ~ marks an approximate time.
 
-## Running numbers (November 23, 2026)
+## Running numbers (November 30, 2026)
 
-- Requests: 14 (8 agent, 6 principal)
-- Live: 7 of 14
-- Median request to live: 20.3 h
-- Median build time (approved to pull request): 0.3 h
-- Median human time (request to approval, plus pull request to publish): 20.3 h
-- Confirmed fixed: 3 of 7 shipped (0 failed, 4 unconfirmed)
-- Adopted: 4 of 7 shipped
+- Requests: 15 (8 agent, 7 principal)
+- Live: 13 of 15
+- Median request to live: 12.3 h
+- Median build time (approved to pull request): 5.9 h
+- Median human time (request to approval, plus pull request to publish): 8.4 h
+- Confirmed fixed: 3 of 13 shipped (0 failed, 10 unconfirmed)
+- Adopted: 4 of 13 shipped
 - Contract failures: 1
-- Picked up by the requester: 7 of 7 shipped
-- Gaps logged: 0, 0 followed by a request within 30 minutes
+- Picked up by the requester: 13 of 13 shipped
+- Gaps logged: 109, 0 followed by a request within 30 minutes
 <!-- scorecard:end -->
 
 ## Notes

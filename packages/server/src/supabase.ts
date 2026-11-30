@@ -1,0 +1,286 @@
+/**
+ * A ChangeRequestStore and ChangeFeedStore that goes through a Supabase client, for the
+ * tables in migrations/postgres.sql. Use it where server code reaches the database over
+ * the Supabase API with the service role and has no direct Postgres connection, as on
+ * managed hosts that give server code a client but not a connection string.
+ * With a connection string, PostgresStore does the same job in fewer round trips.
+ *
+ * Pass a client made with the service role key. The tables have row level security on
+ * and no policies, so a client made with the anon or publishable key reads nothing and
+ * every write fails.
+ */
+import { DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, decodeCursor, encodeCursor, type ChangeFeedStore, type ChangeRequestStore } from "./store.js";
+import type { ChangeRecord, ChangeRequestRecord, FeedReader, Gap, ListQuery, Page } from "./types.js";
+
+/** What every call resolves to. Supabase reports failures here and does not throw. */
+export interface SupabaseResult {
+  data: unknown;
+  error: { message: string } | null;
+  count?: number | null;
+}
+
+/** The part of a Supabase query this store uses. */
+export interface SupabaseQuery extends PromiseLike<SupabaseResult> {
+  select(columns?: string, options?: { count?: "exact"; head?: boolean }): SupabaseQuery;
+  eq(column: string, value: unknown): SupabaseQuery;
+  in(column: string, values: readonly unknown[]): SupabaseQuery;
+  gte(column: string, value: unknown): SupabaseQuery;
+  gt(column: string, value: unknown): SupabaseQuery;
+  order(column: string, options?: { ascending?: boolean }): SupabaseQuery;
+  range(from: number, to: number): SupabaseQuery;
+  limit(count: number): SupabaseQuery;
+}
+
+export interface SupabaseTable {
+  select(columns?: string, options?: { count?: "exact"; head?: boolean }): SupabaseQuery;
+  insert(row: Record<string, unknown>): SupabaseQuery;
+  update(row: Record<string, unknown>): SupabaseQuery;
+  upsert(row: Record<string, unknown>, options?: { onConflict?: string }): SupabaseQuery;
+}
+
+/**
+ * The part of a Supabase client this store uses: createClient(url, serviceRoleKey) from
+ * "@supabase/supabase-js" fits, and so does a PostgrestClient. This package does not
+ * depend on either.
+ */
+export interface SupabaseLike {
+  from(table: string): SupabaseTable;
+}
+
+/** How many rows to ask for per call. A project can allow fewer, or more. */
+const API_PAGE = 1000;
+
+function iso(value: string): string {
+  if (Number.isNaN(Date.parse(value))) throw new Error(`Not an ISO 8601 time: ${value}`);
+  return value;
+}
+
+/** A row written by another store through a driver that double-encoded JSON holds a string. */
+function parse<T>(value: unknown): T {
+  let parsed = value;
+  for (let i = 0; i < 2 && typeof parsed === "string"; i++) parsed = JSON.parse(parsed);
+  return parsed as T;
+}
+
+async function rows(query: SupabaseQuery, what: string): Promise<Record<string, unknown>[]> {
+  const { data, error } = await query;
+  if (error) throw new Error(`${what}: ${error.message}`);
+  return (Array.isArray(data) ? data : []) as Record<string, unknown>[];
+}
+
+async function count(query: SupabaseQuery, what: string): Promise<number> {
+  const result = await query;
+  if (result.error) throw new Error(`${what}: ${result.error.message}`);
+  return Number(result.count ?? 0);
+}
+
+/**
+ * Reads every row of a query the API would otherwise cut off at its row limit. Each call
+ * also asks for the total, so one call is enough whenever everything fits in it, and the
+ * loop does not need to know what the project's limit is.
+ */
+async function all(page: (from: number, to: number) => SupabaseQuery, what: string): Promise<Record<string, unknown>[]> {
+  const out: Record<string, unknown>[] = [];
+  for (;;) {
+    const result = await page(out.length, out.length + API_PAGE - 1);
+    if (result.error) throw new Error(`${what}: ${result.error.message}`);
+    const batch = (Array.isArray(result.data) ? result.data : []) as Record<string, unknown>[];
+    out.push(...batch);
+    if (batch.length === 0 || out.length >= Number(result.count ?? 0)) return out;
+  }
+}
+
+export class SupabaseStore implements ChangeRequestStore, ChangeFeedStore {
+  private readonly client: SupabaseLike;
+
+  /**
+   * The parameter is typed loosely on purpose: a client made with generated database
+   * types has query types too deep to compare with SupabaseLike, though it fits at run time.
+   */
+  constructor(client: { from(table: string): unknown }) {
+    if (!client || typeof client.from !== "function") throw new Error("SupabaseStore needs a Supabase client.");
+    this.client = client as SupabaseLike;
+  }
+
+  async insert(record: ChangeRequestRecord): Promise<void> {
+    await rows(
+      this.client.from("acr_change_requests").insert({
+        request_id: record.requestId,
+        principal: record.principal,
+        idempotency_key: record.idempotencyKey,
+        status: record.status,
+        about: record.about,
+        unread: record.unread,
+        revision: record.revision,
+        created_at: iso(record.createdAt),
+        updated_at: iso(record.updatedAt),
+        record,
+      }),
+      "insert",
+    );
+  }
+
+  async update(record: ChangeRequestRecord, expectedRevision: number): Promise<boolean> {
+    const changed = await rows(
+      this.client
+        .from("acr_change_requests")
+        .update({
+          status: record.status,
+          about: record.about,
+          unread: record.unread,
+          revision: record.revision,
+          updated_at: iso(record.updatedAt),
+          record,
+        })
+        .eq("request_id", record.requestId)
+        .eq("revision", expectedRevision)
+        .select("request_id"),
+      "update",
+    );
+    if (changed.length === 1) return true;
+    const exists = await rows(
+      this.client.from("acr_change_requests").select("request_id").eq("request_id", record.requestId).limit(1),
+      "update",
+    );
+    if (exists.length === 0) throw new Error("requestId not found");
+    return false;
+  }
+
+  async get(requestId: string): Promise<ChangeRequestRecord | null> {
+    const found = await rows(
+      this.client.from("acr_change_requests").select("record").eq("request_id", requestId).limit(1),
+      "get",
+    );
+    return found[0] ? parse<ChangeRequestRecord>(found[0].record) : null;
+  }
+
+  async findByIdempotencyKey(principal: string, idempotencyKey: string): Promise<ChangeRequestRecord | null> {
+    const found = await rows(
+      this.client
+        .from("acr_change_requests")
+        .select("record")
+        .eq("principal", principal)
+        .eq("idempotency_key", idempotencyKey)
+        .limit(1),
+      "findByIdempotencyKey",
+    );
+    return found[0] ? parse<ChangeRequestRecord>(found[0].record) : null;
+  }
+
+  async list(principal: string | null, query: ListQuery): Promise<Page<ChangeRequestRecord>> {
+    if (query.status && query.status.length === 0) return { items: [] };
+    let q = this.client.from("acr_change_requests").select("record");
+    if (principal !== null) q = q.eq("principal", principal);
+    if (query.status) q = q.in("status", query.status);
+    if (query.about) q = q.eq("about", query.about);
+    if (query.updatedSince) q = q.gte("updated_at", iso(query.updatedSince));
+    const limit = Math.min(Math.max(query.limit ?? DEFAULT_PAGE_SIZE, 1), MAX_PAGE_SIZE);
+    const offset = decodeCursor(query.cursor);
+    // range is inclusive at both ends, so this asks for one row more than the page.
+    const found = await rows(
+      q.order("updated_at", { ascending: false }).order("request_id", { ascending: true }).range(offset, offset + limit),
+      "list",
+    );
+    const items = found.slice(0, limit).map((r) => parse<ChangeRequestRecord>(r.record));
+    return found.length > limit ? { items, nextCursor: encodeCursor(offset + limit) } : { items };
+  }
+
+  async countSubmittedSince(principal: string, since: string): Promise<number> {
+    return count(
+      this.client
+        .from("acr_change_requests")
+        .select("request_id", { count: "exact", head: true })
+        .eq("principal", principal)
+        .gte("created_at", iso(since)),
+      "countSubmittedSince",
+    );
+  }
+
+  async oldestSubmittedSince(principal: string, since: string): Promise<string | null> {
+    const found = await rows(
+      this.client
+        .from("acr_change_requests")
+        .select("record")
+        .eq("principal", principal)
+        .gte("created_at", iso(since))
+        .order("created_at", { ascending: true })
+        .limit(1),
+      "oldestSubmittedSince",
+    );
+    return found[0] ? parse<ChangeRequestRecord>(found[0].record).createdAt : null;
+  }
+
+  async countUnread(principal: string): Promise<number> {
+    return count(
+      this.client
+        .from("acr_change_requests")
+        .select("request_id", { count: "exact", head: true })
+        .eq("principal", principal)
+        .eq("unread", true),
+      "countUnread",
+    );
+  }
+
+  async insertGap(gap: Gap): Promise<void> {
+    await rows(
+      this.client.from("acr_gaps").insert({ principal: gap.principal, target: gap.target, reason: gap.reason, at: iso(gap.at) }),
+      "insertGap",
+    );
+  }
+
+  async listGaps(principal: string | null, since?: string): Promise<Gap[]> {
+    const found = await all((from, to) => {
+      let q = this.client.from("acr_gaps").select("principal,target,reason,at", { count: "exact" });
+      if (principal !== null) q = q.eq("principal", principal);
+      if (since) q = q.gte("at", iso(since));
+      return q.order("id", { ascending: true }).range(from, to);
+    }, "listGaps");
+    return found.map((g) => ({
+      principal: String(g.principal),
+      target: String(g.target),
+      reason: String(g.reason),
+      // The API writes times with an offset (+00:00). The rest of the package uses Z.
+      at: new Date(String(g.at)).toISOString(),
+    }));
+  }
+
+  async ping(): Promise<void> {
+    // head asks for no rows, only whether the table can be read.
+    await count(this.client.from("acr_change_requests").select("request_id", { count: "exact", head: true }).limit(1), "ping");
+  }
+
+  async appendChange(change: Omit<ChangeRecord, "seq">): Promise<ChangeRecord> {
+    const stored = await rows(
+      this.client.from("acr_change_feed").insert({ change_id: change.changeId, record: change }).select("seq"),
+      "appendChange",
+    );
+    return { ...change, seq: Number(stored[0]?.seq) };
+  }
+
+  async listChanges(afterSeq = 0): Promise<ChangeRecord[]> {
+    const found = await all(
+      (from, to) =>
+        this.client.from("acr_change_feed").select("seq,record", { count: "exact" }).gt("seq", afterSeq).order("seq", { ascending: false }).range(from, to),
+      "listChanges",
+    );
+    return found.map((r) => ({ ...parse<Omit<ChangeRecord, "seq">>(r.record), seq: Number(r.seq) }));
+  }
+
+  async getReader(principal: string): Promise<FeedReader | null> {
+    const found = await rows(
+      this.client.from("acr_change_feed_readers").select("principal,seen_seq,muted").eq("principal", principal).limit(1),
+      "getReader",
+    );
+    const row = found[0];
+    return row ? { principal: String(row.principal), seenSeq: Number(row.seen_seq), muted: row.muted === true } : null;
+  }
+
+  async putReader(reader: FeedReader): Promise<void> {
+    await rows(
+      this.client
+        .from("acr_change_feed_readers")
+        .upsert({ principal: reader.principal, seen_seq: reader.seenSeq, muted: reader.muted }, { onConflict: "principal" }),
+      "putReader",
+    );
+  }
+}

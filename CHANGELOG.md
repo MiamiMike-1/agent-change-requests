@@ -1,5 +1,18 @@
 # Changelog
 
+## Before sharing (December 1, 2026)
+
+**SEP**
+
+- Preamble: the maintainers' endpoint advertises the extension as `org.agentchangerequests/change-requests` and accepts callers that use any vendor prefix. It now also lists `change_requests_submit`, `change_requests_get`, and `whats_new` as tools, so a client without the extension can file a request there.
+- The draft date is now December 1, 2026.
+
+**Docs**
+
+- Server README: the storage row points to `PostgresStore` and `SupabaseStore` instead of asking readers to write their own Postgres store.
+- README: the Sanity link matches the one in the SEP.
+- Recorded run: a note explains the older vendor prefix that shows in its `_meta`.
+
 ## Maintainers' endpoint (November 26, 2026)
 
 **SEP**

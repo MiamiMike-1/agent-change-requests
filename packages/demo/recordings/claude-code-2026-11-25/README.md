@@ -1,6 +1,6 @@
 # Recorded run: Claude Code against the invoices demo
 
-Recorded 2026-11-25 with Claude Code 2.1.332 in headless mode (`claude -p`), against the demo server over stdio. Each session was a new process with no memory of the others, and could use only the invoices server's tools. Nothing in the prompts mentions change requests. Claude Code does not advertise the extension, so it used the tool fallback (`change_requests_*`) that Backward Compatibility describes.
+Recorded 2026-11-25 with Claude Code 2.1.332 in headless mode (`claude -p`), against the demo server over stdio. Each session was a new process with no memory of the others, and could use only the invoices server's tools. Nothing in the prompts mentions change requests. Claude Code does not advertise the extension, so it used the tool fallback (`change_requests_*`) that Backward Compatibility describes. At the time the demo used the vendor prefix `com.rocketproforma/change-requests`, which shows in the `_meta` below. It now uses `com.example/change-requests`.
 
 - [`transcript.md`](transcript.md): the run, readable. Long tool results are cut.
 - `session-1.jsonl`, `session-2.jsonl`, `session-3.jsonl`: every call, every result exactly as the model saw it, any `_meta` it did not see, and every reply. Session ids, usage, and model identifiers are removed.

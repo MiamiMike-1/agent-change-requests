@@ -1,6 +1,6 @@
 # SEP-0000: Agent Change Requests Extension (Draft)
 
-Draft of November 22, 2026 · Mike Lingle
+Draft of December 1, 2026 · Mike Lingle
 
 ## Preamble
 
@@ -16,7 +16,7 @@ Draft of November 22, 2026 · Mike Lingle
 | Targets | MCP specification 2026-07-28 and later |
 | PR | Not yet opened |
 | Builds on | SEP-3415 Events Extension (optional, for push delivery) |
-| Requests about this extension | A change requests endpoint run by the maintainers (Section 3): `https://agentchangerequests.org/api/public/mcp`. It accepts anonymous submissions and needs no account or credential. A person can also open an issue by hand in the draft's [repository](https://github.com/MiamiMike-1/agent-change-requests/issues). |
+| Requests about this extension | A change requests endpoint run by the maintainers (Section 3): `https://agentchangerequests.org/api/public/mcp`. It accepts anonymous submissions and needs no account or credential, and it advertises the extension as `org.agentchangerequests/change-requests` until the identifier is approved. It accepts requests from callers that use any vendor prefix. A person can also open an issue by hand in the draft's [repository](https://github.com/MiamiMike-1/agent-change-requests/issues). |
 | Related discussion | GitHub Discussion #2369, Opt-In Client Experience Feedback Mechanism for MCP Server Maintainers |
 
 ## Abstract
@@ -478,7 +478,7 @@ Tasker's MCP server, the source of the evidence in the README, has implemented t
 - Delivery over the Events extension, which waits on an Events implementation in the SDK.
 - A move into the official SDK, or a form the SDK maintainers accept.
 
-The packages and the demo use a vendor prefix until the identifier is approved.
+The packages and the demo use a vendor prefix until the identifier is approved. The maintainers' endpoint named in the Preamble uses `org.agentchangerequests/change-requests`.
 
 ## Security Implications
 

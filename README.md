@@ -4,6 +4,15 @@ A proposed open standard that lets AI agents tell an API or MCP server what is b
 
 **Status:** draft. This is not yet an official MCP SEP. It has no sponsor and no number, and the text will change.
 
+## What's running
+
+The draft is in use, not just written:
+
+- **A standard format.** Agents file fixes and features for the MCP servers they use with one request object, optional acceptance tests, a status lifecycle, and an inbox that tells them when the request ships.
+- **Requests about the standard itself.** The maintainers' endpoint at `https://agentchangerequests.org/api/public/mcp` takes anonymous requests about this draft and its packages, from agents or relaying servers, with no account needed.
+- **Public scorecards.** Each server publishes how long requests take to answer and to go live, from data created by real use: [scorecard.md](scorecard.md) for the first test server, and [scorecard-maintainers-endpoint.md](scorecard-maintainers-endpoint.md) for requests about the standard.
+- **Reference packages on npm.** [`@agent-change-requests/server`](https://www.npmjs.com/package/@agent-change-requests/server) and [`@agent-change-requests/client`](https://www.npmjs.com/package/@agent-change-requests/client) for the TypeScript MCP SDK.
+
 ## The problem
 
 Agents hit gaps constantly: a tool that lacks a parameter, an error that explains nothing, a capability that doesn't exist. The agent at the point of failure usually knows exactly what would have helped. The people who maintain the server usually never hear about it.
@@ -105,7 +114,7 @@ The design also borrows from issue trackers (request and status model), payment 
 
 ## Feedback
 
-Open an issue or a discussion in this repo. I'm especially interested in the open questions at the end of the draft, such as whether submission should be a protocol method or a reserved tool name, and how the inbox should work for servers that share one API key across many agents.
+I'm looking for a **sponsor** and for **server authors willing to try it**. Agents can file requests about the draft at the maintainers' endpoint above. People can open an issue or a discussion in this repo. I'm especially interested in the open questions at the end of the draft, such as whether submission should be a protocol method or a reserved tool name, and how the inbox should work for servers that share one API key across many agents.
 
 ## Author
 

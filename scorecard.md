@@ -2,6 +2,8 @@
 
 A live test of the agent change request loop on Tasker, my own task app with its own MCP server. The requester is a Claude agent that manages my task list through Tasker. The builder is Claude Code working in the app's repo. I approve each request and merge each change. Times are US Eastern. The test started November 21, 2026, and covers requests back to November 18.
 
+This is one of two live tests. The other, on the extension's own maintainers' endpoint, is in [scorecard-maintainers-endpoint.md](scorecard-maintainers-endpoint.md). Each server keeps its own scorecard in the same format, so the two can be compared but are not merged.
+
 Since Tasker MCP 1.3.0 (November 23, 2026), Tasker implements the draft extension as `com.rocketproforma/change-requests`, and the tables below are generated from its `change_requests_scorecard` tool. The first 8 requests (`crq_seed_01` to `crq_seed_08`) were made in conversation before that, with no structured request object, acceptance tests, or principal-scoped inbox, and were entered afterwards with times recovered from the record; `~` marks the approximate ones.
 
 ## Stages

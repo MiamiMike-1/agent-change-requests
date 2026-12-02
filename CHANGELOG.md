@@ -1,5 +1,11 @@
 # Changelog
 
+## Second scorecard (December 2, 2026)
+
+**Docs**
+
+- New `scorecard-maintainers-endpoint.md`: a snapshot of the ledger from the extension's own maintainers' endpoint. `scorecard.md` and the README point to it, and say why each server keeps its own scorecard.
+
 ## First reports from the maintainers' endpoint (December 2, 2026)
 
 **SEP**

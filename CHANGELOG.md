@@ -6,6 +6,11 @@
 
 - Motivation: cites "the silent detour", where an agent works around a gap, still gets the right answer, and nobody files anything.
 - Open Questions: whether the fallback tools need a separate `change_requests_get`, or whether `change_requests_list` should take an id and return full records.
+- Section 6: `updatedAt` is the time of the server's last write, not when the change became available. Timing reports use the availability time, kept separately.
+
+**Docs**
+
+- Server README: how to record a stage late, with `at` on `transition()` and on `recordStage()`.
 - The draft date is now December 2, 2026.
 
 **Server package 0.6.1**

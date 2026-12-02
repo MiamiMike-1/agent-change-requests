@@ -263,6 +263,7 @@ A server MUST NOT move a request out of a terminal status. A server MAY skip int
 }
 ```
 
+- `updatedAt` is the time the server last changed the request, not the time the change became available. A server that records a shipment after the fact still sets `updatedAt` to the time of that write, so that callers polling with `updatedSince` see it. Servers that report timings (for example, request to live) SHOULD use the time the change became available, kept separately from `updatedAt`.
 - `resolution` MUST be present when `status` is `shipped`.
 - `availability` is `requester` when the change is live only for the requesting principal, and `all` when it is generally available.
 - `message` MUST be present when `status` is `declined` or `needs_info`.

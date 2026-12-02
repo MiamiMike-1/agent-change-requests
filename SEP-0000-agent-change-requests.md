@@ -506,6 +506,7 @@ The packages and the demo use a vendor prefix until the identifier is approved. 
 ## Open Questions
 
 - Should submission be a protocol method, a reserved tool name, or both? The draft chooses methods plus a client-side tool. A tool-only design would be simpler to adopt and weaker on consent.
+- Should there be an HTTP binding for plain APIs? This draft specifies only MCP, which supplies the session that carries the update notice. A plain API would need its own return channel, such as a response header or a well-known inbox URL. If one is written, it should be maintained alongside this extension and share its request object and lifecycle, so that implementers don't each invent their own.
 - Is the principal the right inbox key for servers that authenticate with shared API keys, where many unrelated agents appear as one caller? Section 7 already keeps the update notice and the inbox away from such credentials; the open question is whether those servers need a finer inbox key.
 - Should `demand` be optional, given that some vendors will treat request volume as commercially sensitive?
 - Does `availability: requester` belong in this extension, or does per-principal rollout imply too much about how servers ship?

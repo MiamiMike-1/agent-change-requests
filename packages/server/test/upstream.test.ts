@@ -4,7 +4,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { ResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { describe, expect, it } from "vitest";
 import { installChangeRequests } from "../src/middleware.js";
-import { ChangeRequestsEndpointSink, GitHubIssueSink, issueBody, UpstreamRelay, type UpstreamRequest, type UpstreamSink, type UpstreamState } from "../src/upstream.js";
+import { ChangeRequestsEndpointSink, GitHubIssueSink, issueBody, UpstreamRelay, upstreamRequest, type UpstreamRequest, type UpstreamSink, type UpstreamState } from "../src/upstream.js";
 import { makeService, request } from "./helpers.js";
 
 class FakeSink implements UpstreamSink {
@@ -109,6 +109,55 @@ describe("UpstreamRelay", () => {
     expect(await without.forward(requestId)).toBeNull();
     const withId = new UpstreamRelay({ service, sinks: { [EXT]: sink }, extensionId: EXT });
     expect((await withId.forward(requestId))?.extension).toBe(EXT);
+  });
+
+  it("does not take a target name like constructor for a sink, so later requests still go", async () => {
+    const { service } = makeService();
+    const sink = new FakeSink();
+    const relay = new UpstreamRelay({ service, sinks: { [EXT]: sink } });
+    for (const name of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+      const odd = await service.submit("user_a", request({ target: { type: "extension", name }, idempotencyKey: name }));
+      expect(await relay.forward(odd.requestId)).toBeNull();
+    }
+    const valid = await service.submit("user_a", specRequest());
+    expect(await relay.forwardPending()).toEqual([valid.requestId]);
+    expect(sink.forwarded).toHaveLength(1);
+  });
+
+  it("sends only the named target and impact fields, even when a caller adds others", async () => {
+    const { service } = makeService();
+    const sink = new FakeSink();
+    const relay = new UpstreamRelay({ service, sinks: { [EXT]: sink } });
+    const { requestId } = await service.submit(
+      "user_a",
+      specRequest({
+        target: { type: "extension", name: EXT, component: "spec", accountEmail: "x@example.com" },
+        impact: { blocked: false, severity: "low", internalNote: "secret" },
+      }),
+    );
+    const stored = await service.recordOf(requestId);
+    expect(stored.target).toEqual({ type: "extension", name: EXT, component: "spec" });
+    expect(stored.impact).toEqual({ blocked: false, severity: "low" });
+    await relay.forward(requestId);
+    const sent = sink.forwarded[0]!;
+    expect(sent.target).toEqual({ type: "extension", name: EXT, component: "spec" });
+    expect(sent.impact).toEqual({ blocked: false, severity: "low" });
+    expect(JSON.stringify(sent)).not.toContain("x@example.com");
+    expect(JSON.stringify(sent)).not.toContain("secret");
+  });
+
+  it("drops extra keys from a record stored before they were stripped", () => {
+    const sent = upstreamRequest({
+      requestId: "crq_old",
+      kind: "bug",
+      title: "t",
+      description: "d",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      target: { type: "extension", name: EXT, accountEmail: "x@example.com" },
+      impact: { frequency: "once", note: "secret" },
+    } as never);
+    expect(sent.target).toEqual({ type: "extension", name: EXT });
+    expect(sent.impact).toEqual({ frequency: "once" });
   });
 
   it("forwards what was missed once the sink is back", async () => {

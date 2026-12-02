@@ -153,6 +153,13 @@ describe("SupabaseStore", () => {
     await store.ping();
   });
 
+  it("reports unhealthy when a changes-feed table is missing", async () => {
+    const { db, store } = await makeDb();
+    await store.ping();
+    await db.exec("drop table acr_change_feed_readers");
+    await expect(store.ping()).rejects.toThrow();
+  });
+
   it("refuses something that is not a client", () => {
     expect(() => new SupabaseStore({} as never)).toThrow("SupabaseStore needs a Supabase client.");
   });

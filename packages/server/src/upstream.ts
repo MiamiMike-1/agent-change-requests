@@ -6,6 +6,7 @@
  */
 import { ChangeRequestError } from "./errors.js";
 import { isTerminal } from "./lifecycle.js";
+import { pickImpact, pickTarget } from "./validate.js";
 import type { ChangeRequestService } from "./service.js";
 import type { ChangeEvent, ChangeRequestRecord, Impact, Kind, Target, UpstreamLink } from "./types.js";
 
@@ -81,16 +82,18 @@ export function upstreamRequest(record: ChangeRequestRecord, serverName?: string
     description: record.description,
     submittedAt: record.createdAt,
   };
-  if (record.target) out.target = { ...record.target };
+  // Rebuilt field by field, so a key the requester added inside target or impact is
+  // never sent upstream. Records stored before 0.6.1 can still hold such keys.
+  if (record.target) out.target = pickTarget(record.target);
   if (record.failureMode !== undefined) out.failureMode = record.failureMode;
-  if (record.impact) out.impact = { ...record.impact };
+  if (record.impact) out.impact = pickImpact(record.impact);
   if (serverName) out.server = serverName;
   return out;
 }
 
 export class UpstreamRelay {
   private readonly service: ChangeRequestService;
-  private readonly sinks: Record<string, UpstreamSink>;
+  private readonly sinks: Map<string, UpstreamSink>;
   private readonly extensionId: string | undefined;
   private readonly serverName: string | undefined;
   private readonly onError: (error: unknown, requestId: string) => void;
@@ -101,7 +104,9 @@ export class UpstreamRelay {
 
   constructor(options: UpstreamRelayOptions) {
     this.service = options.service;
-    this.sinks = { ...options.sinks };
+    // A Map, so a requester's target.name such as "constructor" or "__proto__" never
+    // finds a built-in of Object as if it were a sink.
+    this.sinks = new Map(Object.entries(options.sinks));
     this.extensionId = options.extensionId;
     this.serverName = options.serverName;
     this.onError = options.onError ?? (() => {});
@@ -150,7 +155,7 @@ export class UpstreamRelay {
 
     for (const record of open) {
       const link = record.upstream as UpstreamLink;
-      const sink = this.sinks[link.extension];
+      const sink = this.sinks.get(link.extension);
       if (!sink) continue;
       report.checked += 1;
       try {
@@ -193,7 +198,7 @@ export class UpstreamRelay {
       const page = await this.service.listAll(cursor ? { cursor } : {});
       for (const r of page.items) {
         const extension = this.extensionFor(r);
-        if (!r.upstream && !isTerminal(r.status) && extension !== undefined && this.sinks[extension]) pending.push(r);
+        if (!r.upstream && !isTerminal(r.status) && extension !== undefined && this.sinks.has(extension)) pending.push(r);
       }
       cursor = page.nextCursor;
     } while (cursor);
@@ -213,7 +218,7 @@ export class UpstreamRelay {
     const record = await this.service.recordOf(requestId);
     if (record.upstream) return record.upstream;
     const extension = this.extensionFor(record);
-    const sink = extension === undefined ? undefined : this.sinks[extension];
+    const sink = extension === undefined ? undefined : this.sinks.get(extension);
     if (isTerminal(record.status) || extension === undefined || !sink) return null;
     const nowMs = this.now().getTime();
     this.sentAt = this.sentAt.filter((t) => nowMs - t < 24 * 60 * 60 * 1000);
@@ -247,7 +252,7 @@ export class UpstreamRelay {
   /** The extension a request is about, if any. */
   private extensionFor(record: ChangeRequestRecord): string | undefined {
     const named = record.target?.type === "extension" ? record.target.name : undefined;
-    if (named !== undefined && this.sinks[named]) return named;
+    if (named !== undefined && this.sinks.has(named)) return named;
     // The change requests extension has a different vendor prefix on every server until
     // its identifier is approved, so a request about it may name a prefix with no sink.
     if (record.about === "spec") return this.extensionId;

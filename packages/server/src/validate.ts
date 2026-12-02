@@ -1,5 +1,5 @@
 import { ChangeRequestError } from "./errors.js";
-import { CHANGE_TYPES, type AcceptanceTest, type Kind, type SubmitInput } from "./types.js";
+import { CHANGE_TYPES, type AcceptanceTest, type Impact, type Kind, type SubmitInput, type Target } from "./types.js";
 
 export const LIMITS = {
   title: 120,
@@ -191,4 +191,22 @@ export function validateChange(input: unknown): void {
       fail(`${field} must be an array of strings.`);
     }
   }
+}
+
+/** Only the fields Section 3 names for target. Any other key is dropped. */
+export function pickTarget(target: Target): Target {
+  const out: Target = { type: target.type };
+  if (target.name !== undefined) out.name = target.name;
+  if (target.component !== undefined) out.component = target.component;
+  return out;
+}
+
+/** Only the fields Section 3 names for impact. Any other key is dropped. */
+export function pickImpact(impact: Impact): Impact {
+  const out: Impact = {};
+  if (impact.blocked !== undefined) out.blocked = impact.blocked;
+  if (impact.frequency !== undefined) out.frequency = impact.frequency;
+  if (impact.severity !== undefined) out.severity = impact.severity;
+  if (impact.detectability !== undefined) out.detectability = impact.detectability;
+  return out;
 }

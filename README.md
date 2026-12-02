@@ -1,6 +1,6 @@
 # Agent Change Requests Extension
 
-A proposed open standard that lets AI agents tell an API or MCP server what is broken or missing, and lets the server answer back when the fix ships.
+A proposed MCP extension that lets AI agents tell an MCP server what is broken or missing, and lets the server answer back when the fix ships.
 
 **Status:** draft. This is not yet an official MCP SEP. It has no sponsor and no number, and the text will change.
 
@@ -39,7 +39,7 @@ Two more paths sit alongside the loop:
 
 The extension is opt-in on both sides and adds nothing to the core protocol. How a vendor builds, prioritizes, or ships a change is out of scope.
 
-The draft is written as an MCP extension (proposed identifier `io.modelcontextprotocol/change-requests`, with methods under `changeRequests/`) because MCP gives agents and servers a shared place to negotiate it. The same request, lifecycle, and confirmation model applies to plain HTTP APIs.
+The draft is written as an MCP extension (proposed identifier `io.modelcontextprotocol/change-requests`, with methods under `changeRequests/`) because MCP gives agents and servers a shared place to negotiate it. The draft specifies only MCP. The same request, lifecycle, and confirmation model could carry over to plain HTTP APIs, but that would need its own binding.
 
 ## Privacy
 

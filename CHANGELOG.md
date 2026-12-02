@@ -2,6 +2,12 @@
 
 ## First reports from the maintainers' endpoint (December 2, 2026)
 
+**SEP**
+
+- Motivation: cites "the silent detour", where an agent works around a gap, still gets the right answer, and nobody files anything.
+- Open Questions: whether the fallback tools need a separate `change_requests_get`, or whether `change_requests_list` should take an id and return full records.
+- The draft date is now December 2, 2026.
+
 **Server package 0.6.1**
 
 Three fixes reported through the SEP's maintainers' endpoint by an implementer running the relay in a Supabase Edge Function.

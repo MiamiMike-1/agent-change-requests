@@ -20,6 +20,13 @@ runStoreConformance({ describe, it }, makeStore);
 runFeedStoreConformance({ describe, it }, makeStore);
 
 describe("PostgresStore records", () => {
+  it("reports unhealthy when a changes-feed table is missing", async () => {
+    const { db, store } = await makeDb();
+    await store.ping();
+    await db.exec("drop table acr_change_feed_readers");
+    await expect(store.ping()).rejects.toThrow();
+  });
+
   it("are sent as text and stored as JSON objects, so SQL can read inside them", async () => {
     const texts: string[] = [];
     const { db } = await makeDb();

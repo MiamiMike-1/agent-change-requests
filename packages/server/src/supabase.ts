@@ -245,8 +245,20 @@ export class SupabaseStore implements ChangeRequestStore, ChangeFeedStore {
   }
 
   async ping(): Promise<void> {
-    // head asks for no rows, only whether the table can be read.
-    await count(this.client.from("acr_change_requests").select("request_id", { count: "exact", head: true }).limit(1), "ping");
+    // head asks for no rows, only whether each table can be read. Every table the store
+    // uses is checked, so a deployment missing the later feed tables, or the grants on
+    // them, is reported unhealthy instead of failing on the first submit.
+    const tables: [string, string][] = [
+      ["acr_change_requests", "request_id"],
+      ["acr_gaps", "principal"],
+      ["acr_change_feed", "seq"],
+      ["acr_change_feed_readers", "principal"],
+    ];
+    await Promise.all(
+      tables.map(([table, column]) =>
+        count(this.client.from(table).select(column, { count: "exact", head: true }).limit(1), `ping ${table}`),
+      ),
+    );
   }
 
   async appendChange(change: Omit<ChangeRecord, "seq">): Promise<ChangeRecord> {

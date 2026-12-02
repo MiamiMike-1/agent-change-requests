@@ -190,7 +190,10 @@ export class PostgresStore implements ChangeRequestStore, ChangeFeedStore {
   }
 
   async ping(): Promise<void> {
-    await this.query("select 1 as ok from acr_change_requests limit 0", []);
+    // Every table the store uses, so missing feed tables or grants show up in health.
+    for (const table of ["acr_change_requests", "acr_gaps", "acr_change_feed", "acr_change_feed_readers"]) {
+      await this.query(`select 1 as ok from ${table} limit 0`, []);
+    }
   }
 
   async appendChange(change: Omit<ChangeRecord, "seq">): Promise<ChangeRecord> {

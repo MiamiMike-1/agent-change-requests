@@ -3,7 +3,7 @@ import { ChangeRequestError } from "./errors.js";
 import { canTransition, isTerminal } from "./lifecycle.js";
 import { computeScorecard, type Scorecard, type ScorecardOptions } from "./scorecard.js";
 import { decodeCursor, encodeCursor, isChangeFeedStore, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, type ChangeFeedStore, type ChangeRequestStore } from "./store.js";
-import { LIMITS, validateChange, validateConfirmTests, validateSubmit } from "./validate.js";
+import { LIMITS, pickImpact, pickTarget, validateChange, validateConfirmTests, validateSubmit } from "./validate.js";
 import { compareVersions as defaultCompareVersions, type CompareVersions } from "./versions.js";
 import {
   KINDS,
@@ -252,10 +252,10 @@ export class ChangeRequestService {
       createdAt: at,
       updatedAt: at,
     };
-    if (params.target) record.target = params.target;
+    if (params.target) record.target = pickTarget(params.target);
     if (params.context) record.context = params.context;
     if (params.failureMode !== undefined) record.failureMode = params.failureMode;
-    if (params.impact) record.impact = params.impact;
+    if (params.impact) record.impact = pickImpact(params.impact);
     if (params.acceptanceTests) record.acceptanceTests = params.acceptanceTests;
     if (ticket) {
       record.anonymous = true;

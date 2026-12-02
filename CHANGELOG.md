@@ -1,5 +1,15 @@
 # Changelog
 
+## First reports from the maintainers' endpoint (December 2, 2026)
+
+**Server package 0.6.1**
+
+Three fixes reported through the SEP's maintainers' endpoint by an implementer running the relay in a Supabase Edge Function.
+
+- `UpstreamRelay` keeps its sinks in a `Map`. Before, a request whose `target.name` was `constructor`, `toString` or `__proto__` found a built-in of `Object` as if it were a sink, the forward threw, and `forwardPending()` stopped at that request on every run, so later requests were never relayed.
+- Only the named fields of `target` (`type`, `name`, `component`) and `impact` (`blocked`, `frequency`, `severity`, `detectability`) are kept. The service drops any other key at submit, and the relayed copy is rebuilt field by field, so a key a caller added (for example an email inside `target`) is neither stored nor sent upstream. Records stored before this release are filtered when relayed.
+- `SupabaseStore.ping()` and `PostgresStore.ping()` check every table the store uses (requests, gaps, changes feed, feed readers), so `/health` reports a deployment that is missing the feed tables or their grants as unhealthy.
+
 ## Before sharing (December 1, 2026)
 
 **SEP**

@@ -1,6 +1,6 @@
 # SEP-0000: Agent Change Requests Extension (Draft)
 
-Draft of December 1, 2026 · Mike Lingle
+Draft of December 2, 2026 · Mike Lingle
 
 ## Preamble
 
@@ -47,6 +47,8 @@ Vendors have started closing this gap on their own. [Sanity](https://www.sanity.
 - **No shared identity or abuse model.** Some vendors record who is asking, and some accept unauthenticated submissions from any client. With no common rule, servers cannot weigh requests consistently or keep out spam.
 
 The pattern is not limited to MCP. [Fly.io](https://fly.io/changelog/agents-can-now-send-us-feedback/) accepts agent feedback through its REST API, tied to a request ID or a URL, and [Medusa](https://medusajs.com/blog/two-things-every-mcp-author-should-add) added a `submit_medusa_feedback` tool to its documentation server. Inside the MCP community, [Discussion #2369](https://github.com/modelcontextprotocol/modelcontextprotocol/discussions/2369), opened in March 2026, proposes opt-in client experience feedback: the client's model reviews a session and sends anonymized, structured observations about tool design to the server's maintainers. That proposal has a full SEP draft and a prototype SDK branch. It has drawn 13 comments, several from people building similar tooling, and none from a project maintainer. Every one of these efforts flows one way.
+
+Most of the cost stays out of sight. One server author in that discussion calls it [the silent detour](https://sajboch.cz/en/blog/mcp-send-feedback-tool). An agent meets an unclear description, a missing filter, or an error that says only "Internal error", works around it, and still returns the right answer, so nobody files anything. The server's author never learns the gap exists, and every later agent pays for the same detour.
 
 A shared extension fixes these once. Server authors get structured, deduplicable demand. Client authors get one consent and redaction surface. Agents get an answer.
 
@@ -261,6 +263,7 @@ A server MUST NOT move a request out of a terminal status. A server MAY skip int
 }
 ```
 
+- `updatedAt` is the time the server last changed the request, not the time the change became available. A server that records a shipment after the fact still sets `updatedAt` to the time of that write, so that callers polling with `updatedSince` see it. Servers that report timings (for example, request to live) SHOULD use the time the change became available, kept separately from `updatedAt`.
 - `resolution` MUST be present when `status` is `shipped`.
 - `availability` is `requester` when the change is live only for the requesting principal, and `all` when it is generally available.
 - `message` MUST be present when `status` is `declined` or `needs_info`.
@@ -514,4 +517,5 @@ The packages and the demo use a vendor prefix until the identifier is approved. 
 - Should a change entry say how to migrate, for example by naming the replacement tool in a structured field, rather than only in `summary`?
 - Should the extension define a standard export of aggregate figures (requests, shipped, confirmed, median time to ship), so that registries can publish comparable responsiveness scores?
 - Should a relaying server be able to identify itself to a maintainers' endpoint, so that maintainers can count demand per server and limit one noisy relay without limiting all of them? Version 1 relays anonymously, which needs no arrangement between the two sides.
+- Should the fallback tools for clients without the extension drop `change_requests_get` and let `change_requests_list` take a request id and return full records? Fewer tools leave the model less to confuse, which one server author running such tools in production argues for. The protocol methods would keep `changeRequests/get`.
 - Should this extension and the Discussion #2369 proposal merge, with anonymous session observations and identified requests as two modes of one `feedback` capability? This draft uses its own namespace so that either outcome stays open.

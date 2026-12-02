@@ -154,6 +154,8 @@ await service.transition(requestId, {
 
 The requester sees the update the next time it calls any wrapped tool, reads it with `change_requests_list`, re-runs its acceptance test, and reports with `change_requests_confirm`.
 
+**Recording a stage late.** Stage times are when something happened, not when you wrote it down. If a change went live before you marked it shipped, pass the real time as `at`: `transition(requestId, { status: "shipped", at: "2026-11-19T04:01:11Z", ... })`. `recordStage()` takes the time the same way, so approved, built, merged and published can be filled in afterwards. Pass `{ approximate: true }` when the time is a reconstruction. The scorecard uses these times. `updatedAt` stays the time of your write, so a caller polling with `updatedSince` still sees the late update.
+
 ## Reporting back to the spec
 
 Every request carries `about`: `app` for the server's own tools, or `spec` for the change request tools and the standard itself. A request that targets one of the `change_requests_*` tools is marked `spec` on its own, and an agent can set it for anything else about the standard.

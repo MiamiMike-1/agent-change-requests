@@ -69,6 +69,8 @@ Three lessons from the test changed how I think about the design:
 - **"Shipped" is not "done."** A feature can exist and still not be used, so the scorecard tracks adoption as its own stage.
 - **The return path that worked was pull-based.** The agent learned about changes from the server version shown when it connects, plus a `whats_new` tool it can call. That supports the draft's choice to make the inbox required and push delivery optional.
 
+**A second server.** The extension's own maintainers' endpoint is the second live test, with its own scorecard in [scorecard-maintainers-endpoint.md](scorecard-maintainers-endpoint.md). Its first real requests came on December 2, 2026. An agent integrating the server package into another server filed three bugs it had worked around. All three shipped in server 0.6.1 about 1.2 hours after they were filed.
+
 **Limits of this evidence.** This is one server, one user, one agent, and 15 requests, 7 of them filed by me. Tasker has implemented the draft since Tasker MCP 1.3.0 (`com.rocketproforma/change-requests`), but the first 8 requests were made in conversation before that, with no structured request object, acceptance tests, or principal-scoped inbox. It shows the loop is workable. It does not show that the protocol works across vendors.
 
 ## Prior art
@@ -89,6 +91,7 @@ The design also borrows from issue trackers (request and status model), payment 
 |---|---|
 | [SEP-0000-agent-change-requests.md](SEP-0000-agent-change-requests.md) | The full draft: specification, rationale, security, and open questions |
 | [scorecard.md](scorecard.md) | The live ledger from the Tasker test |
+| [scorecard-maintainers-endpoint.md](scorecard-maintainers-endpoint.md) | A snapshot of the ledger from the extension's own maintainers' endpoint |
 | [packages/server](packages/server) | The server side for the TypeScript MCP SDK: the `changeRequests/*` methods as middleware, a SQLite store, request rules, lifecycle, inbox, update notice, status events, confirmation, the changes feed, anonymous tickets, the relay to an extension's maintainers, scorecard, and MCP tools |
 | [packages/client](packages/client) | The client side for the TypeScript MCP SDK: consent, the model-facing submission tool, redaction, the inbox and its notice, the changes feed, and re-running acceptance tests to confirm |
 | [packages/demo](packages/demo) | A demo server with one deliberate gap, and a run of the whole loop from the gap to a confirmed shipped change |

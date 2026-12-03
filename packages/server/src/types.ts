@@ -184,6 +184,8 @@ export interface ChangeRequestRecord {
   pickedUp: boolean;
   /** True once the submitter dismissed the reminder to confirm this request. */
   confirmReminderOff?: boolean;
+  /** When a result last carried the reminder to confirm this request. */
+  confirmRemindedAt?: string;
   /** What submit first returned, so a repeated idempotency key gets the same answer. */
   firstResult: SubmitResult;
   /** Set once the request was relayed to an extension's maintainers. */
@@ -212,6 +214,10 @@ export interface StatusObject {
   resolution?: Resolution;
   duplicateOf?: string;
   version?: string;
+  /** Shipped and not yet confirmed only: what the requester asked for, so a later session can retry it. */
+  description?: string;
+  target?: Target;
+  acceptanceTests?: AcceptanceTest[];
   confirmation?: { outcome: "pass" | "fail"; confirmedAt: string; adopted?: boolean; evidence?: Evidence; testedVersion?: string };
 }
 

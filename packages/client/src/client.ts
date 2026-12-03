@@ -698,7 +698,11 @@ export class ChangeRequestsClient {
     note?: string,
   ): Promise<{ outcome: "pass" | "fail" | "not_evaluated"; tests: { index: number; outcome: TestOutcome }[]; status: StatusObject | null }> {
     const entry = this.ledger.load().requests[requestId];
-    const tests = entry?.acceptanceTests ?? [];
+    // A later session, or another machine of the same principal, has no ledger entry: the
+    // server returns the tests while the request waits for a check (SEP section 6). They
+    // run under the same replay policy as the client's own.
+    let tests = entry?.acceptanceTests ?? [];
+    if (tests.length === 0) tests = (await this.get(requestId)).acceptanceTests ?? [];
     if (tests.length === 0) throw new Error("No acceptance tests recorded for this request. Call confirm() with your own outcome.");
     const readOnly = await this.readOnlyTools();
     const runs: { index: number; outcome: TestOutcome; reasons: string[] }[] = [];
@@ -725,6 +729,36 @@ export class ChangeRequestsClient {
     const text = note ?? (reasons.length ? reasons.join("; ") : undefined);
     if (text) params.note = text.slice(0, 1000);
     return { outcome, tests: results, status: await this.confirm(params) };
+  }
+
+  /**
+   * Checks every shipped request of this principal that has no confirmation yet, for a
+   * scheduled job or an answer to the reminder to confirm (SEP section 7). Each request
+   * with acceptance tests, from the ledger or from the server, goes through
+   * retestAndConfirm under the replay policy; a request without tests is skipped and left
+   * for confirm() with other evidence. Run it only with the user's say-so: a test of a tool
+   * that writes needs a replayPolicy that allows it, such as one limited to a scratch area.
+   */
+  async confirmShipped(): Promise<{ requestId: string; outcome: "pass" | "fail" | "not_evaluated" | "no_tests" }[]> {
+    if (!this.enabled()) return [];
+    const waiting: StatusObject[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await this.list({ status: ["shipped"], ...(cursor ? { cursor } : {}) });
+      waiting.push(...page.requests.filter((s) => !s.confirmation));
+      cursor = page.nextCursor;
+    } while (cursor);
+    const results: { requestId: string; outcome: "pass" | "fail" | "not_evaluated" | "no_tests" }[] = [];
+    for (const status of waiting) {
+      const known = this.ledger.load().requests[status.requestId]?.acceptanceTests ?? status.acceptanceTests ?? [];
+      if (known.length === 0) {
+        results.push({ requestId: status.requestId, outcome: "no_tests" });
+        continue;
+      }
+      const run = await this.retestAndConfirm(status.requestId);
+      results.push({ requestId: status.requestId, outcome: run.outcome });
+    }
+    return results;
   }
 
   /** The default replay policy, or the host's. */

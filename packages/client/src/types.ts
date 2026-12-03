@@ -83,6 +83,10 @@ export interface StatusObject {
   resolution?: Resolution;
   duplicateOf?: string;
   version?: string;
+  /** Shipped and not yet confirmed only: what was asked for, so a later session can retry it. */
+  description?: string;
+  target?: Target;
+  acceptanceTests?: AcceptanceTest[];
   confirmation?: { outcome: "pass" | "fail"; confirmedAt: string; adopted?: boolean; evidence?: Evidence; testedVersion?: string };
   [key: string]: unknown;
 }
@@ -166,6 +170,8 @@ export interface ServerScorecard {
     principals: number;
     /** Confirmed requests by the evidence of their latest confirmation. */
     byEvidence: Record<Evidence | "unspecified", number>;
+    /** Median and oldest whole days since going live of eligible requests still unconfirmed. */
+    unconfirmedDays?: { median: number | null; oldest: number | null };
   };
   adopted: number;
 }

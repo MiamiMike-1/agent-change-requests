@@ -138,6 +138,7 @@ describe("computeServerScorecard", () => {
         ineligible: 2,
         principals: 2,
         byEvidence: { replay: 0, observed: 0, judgment: 0, unspecified: 2 },
+        unconfirmedDays: { median: 0, oldest: 0 },
       },
       adopted: 1,
     });

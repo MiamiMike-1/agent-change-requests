@@ -42,8 +42,9 @@ describe("the reminder to confirm (SEP section 7)", () => {
     expect(await service.pendingConfirmations("user_a")).toBe(0);
   });
 
-  it("refuses a negative confirmReminderDays", () => {
+  it("refuses a negative confirmReminderDays or confirmReminderEveryHours", () => {
     expect(() => makeService({ confirmReminderDays: -1 })).toThrow(TypeError);
+    expect(() => makeService({ confirmReminderEveryHours: -1 })).toThrow(TypeError);
   });
 
   it("can be dismissed for the requests it counts now, and later ones still count", async () => {
@@ -63,6 +64,47 @@ describe("the reminder to confirm (SEP section 7)", () => {
     expect(await service.pendingConfirmations("user_b")).toBe(0);
     expect(await service.pendingConfirmations(null)).toBe(0);
     expect(await service.pendingConfirmations("shared")).toBe(0);
+  });
+
+  it("comes at most once per confirmReminderEveryHours, unless a new request is due", async () => {
+    const { service, advance } = await shippedAndRead();
+    await service.list("user_a", {});
+    expect((await service.notices("user_a")).unconfirmed).toBe(1);
+    expect((await service.notices("user_a")).unconfirmed).toBe(0);
+    advance(23 * 3_600_000);
+    expect((await service.notices("user_a")).unconfirmed).toBe(0);
+    const next = await service.submit("user_a", request());
+    await service.transition(next.requestId, { status: "shipped", resolution: shippedResolution });
+    await service.list("user_a", {});
+    // A newly due request brings the reminder back at once, with both counted.
+    expect((await service.notices("user_a")).unconfirmed).toBe(2);
+    expect((await service.notices("user_a")).unconfirmed).toBe(0);
+    advance(24 * 3_600_000);
+    expect((await service.notices("user_a")).unconfirmed).toBe(2);
+  });
+
+  it("goes on every result when confirmReminderEveryHours is 0", async () => {
+    const { service } = await shippedAndRead({ confirmReminderEveryHours: 0 });
+    await service.list("user_a", {});
+    expect((await service.notices("user_a")).unconfirmed).toBe(1);
+    expect((await service.notices("user_a")).unconfirmed).toBe(1);
+  });
+
+  it("gives the requester what it asked for while the request waits for a check", async () => {
+    const tests = [{ call: { method: "tools/call", params: { name: "list_things", arguments: { owner: "o_1" } } } }];
+    const { service, requestId } = await (async () => {
+      const ctx = makeService();
+      const filed = await ctx.service.submit("user_a", request({ acceptanceTests: tests }));
+      await ctx.service.transition(filed.requestId, { status: "shipped", resolution: shippedResolution });
+      return { ...ctx, requestId: filed.requestId };
+    })();
+    const waiting = await service.get("user_a", requestId);
+    expect(waiting).toMatchObject({ target: { type: "tool", name: "list_things" }, acceptanceTests: tests });
+    expect(waiting.description).toBeTruthy();
+    await service.confirm("user_a", { requestId, outcome: "pass" });
+    const done = await service.get("user_a", requestId);
+    expect(done.acceptanceTests).toBeUndefined();
+    expect(done.description).toBeUndefined();
   });
 
   it("adds a count to _meta and one line with no request content", () => {

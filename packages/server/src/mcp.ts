@@ -73,6 +73,9 @@ export function serverScorecardText(card: ServerScorecard): string {
     `Requests received: ${card.requests}, from ${card.principals} requester${card.principals === 1 ? "" : "s"}.`,
     `Shipped: ${card.shipped}. Median request to live: ${card.medianHoursToLive === null ? "n/a" : `${card.medianHoursToLive} h`}.`,
     `Confirmed fixed by the requester: ${c.pass} of ${eligible} that could be confirmed (${c.fail} failed, ${c.unconfirmed} unconfirmed${c.ineligible ? `, ${c.ineligible} not eligible` : ""}).`,
+    ...(c.unconfirmedDays.oldest !== null
+      ? [`Shipped and still unconfirmed: ${c.unconfirmed}, for a median of ${c.unconfirmedDays.median} days (oldest ${c.unconfirmedDays.oldest}).`]
+      : []),
     `Evidence behind confirmations: ${c.byEvidence.replay} replayed tests, ${c.byEvidence.observed} seen in use, ${c.byEvidence.judgment} judgment, ${c.byEvidence.unspecified} unspecified.`,
     `Adopted by the requester: ${card.adopted}.`,
   ];

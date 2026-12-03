@@ -148,9 +148,10 @@ describe("the loop, end to end", () => {
     expect(shipped).toEqual([requestId]);
     expect(cr.entries()[0]).toMatchObject({ requestId, status: "shipped", workaroundObsolete: true });
 
-    // The update notice is gone once read; the reminder to confirm takes its place.
+    // The update notice is gone once read. The reminder to confirm went out on the inbox
+    // read itself and comes back at most once a day, so this result carries nothing.
     const after = (await client.callTool({ name: "list_invoices", arguments: {} })) as { _meta?: Record<string, unknown> };
-    expect(after._meta?.[EXT]).toEqual({ unconfirmed: 1 });
+    expect(after._meta?.[EXT]).toBeUndefined();
 
     const confirmed = await cr.retestAndConfirm(requestId);
     const done = (await client.callTool({ name: "list_invoices", arguments: {} })) as { _meta?: Record<string, unknown> };
@@ -187,6 +188,22 @@ describe("safe replay (SEP section 11)", () => {
     await ctx.service.transition(filed.result.requestId, { status: "shipped", resolution: { availability: "all" } });
     return { ...ctx, requestId: filed.result.requestId };
   }
+
+  it("lets a later session with an empty ledger check every shipped request, using the tests the server returns", async () => {
+    const { client, service, requestId } = await shippedRequest();
+    const later = new ChangeRequestsClient(client, {
+      extensionId: EXT,
+      serverName: "Invoices",
+      ledger: new MemoryLedger(),
+      consent: true,
+      ephemeral: false,
+      trustReadOnlyHints: true,
+    });
+    expect(await later.confirmShipped()).toEqual([{ requestId, outcome: "pass" }]);
+    expect((await service.listAll()).items[0]!.confirmations.at(-1)).toMatchObject({ outcome: "pass", evidence: "replay" });
+    // Nothing is left waiting, so a second run does nothing.
+    expect(await later.confirmShipped()).toEqual([]);
+  });
 
   it("does not replay a tool call unless the host trusts the server's read-only hint", async () => {
     const { cr, service, requestId } = await shippedRequest();

@@ -249,6 +249,11 @@ export interface ServerScorecard {
      * judgment. unspecified: the confirmation did not say.
      */
     byEvidence: Record<Evidence | "unspecified", number>;
+    /**
+     * Whole days since going live for the eligible shipped requests still unconfirmed:
+     * the median and the oldest, or null when none is waiting.
+     */
+    unconfirmedDays: { median: number | null; oldest: number | null };
   };
   /** Eligible shipped requests whose requester reported using the change. */
   adopted: number;
@@ -270,12 +275,19 @@ export function computeServerScorecard(records: ChangeRequestRecord[], options: 
   const fail = eligible.filter((r) => latest(r) === "fail").length;
   const byStatus: ServerScorecard["byStatus"] = {};
   for (const r of records) byStatus[r.status] = (byStatus[r.status] ?? 0) + 1;
+  const nowDate = options.now?.() ?? new Date();
+  const waiting = eligible
+    .filter((r) => latest(r) === undefined)
+    .flatMap((r) => {
+      const live = Date.parse(r.stages.live ?? r.updatedAt);
+      return Number.isNaN(live) ? [] : [Math.max(0, Math.floor((nowDate.getTime() - live) / 86_400_000))];
+    });
   const hours = shipped.flatMap((r) => {
     const h = hoursBetween(r.stages.requested, r.stages.live);
     return h === null ? [] : [h];
   });
   return {
-    asOf: (options.now?.() ?? new Date()).toISOString(),
+    asOf: nowDate.toISOString(),
     requests: records.length,
     principals: new Set(records.map((r) => r.principal)).size,
     byStatus,
@@ -288,6 +300,7 @@ export function computeServerScorecard(records: ChangeRequestRecord[], options: 
       ineligible: shipped.length - eligible.length,
       principals: new Set(eligible.filter((r) => latest(r) !== undefined).map((r) => r.principal)).size,
       byEvidence: byEvidence(eligible),
+      unconfirmedDays: { median: waiting.length ? Math.floor(median(waiting)!) : null, oldest: waiting.length ? Math.max(...waiting) : null },
     },
     adopted: eligible.filter((r) => r.stages.adopted !== undefined).length,
   };

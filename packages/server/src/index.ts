@@ -69,4 +69,6 @@ export {
   type ChangeRequestsEndpointSinkOptions,
   type UpstreamCall,
   type SyncReport,
+  type RevisionNotice,
+  type UpstreamRevision,
 } from "./upstream.js";

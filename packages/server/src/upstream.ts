@@ -8,6 +8,7 @@ import { ChangeRequestError } from "./errors.js";
 import { isTerminal } from "./lifecycle.js";
 import { pickImpact, pickTarget } from "./validate.js";
 import type { ChangeRequestService } from "./service.js";
+import { SPEC_VERSION } from "./types.js";
 import type { ChangeEvent, ChangeRequestRecord, Impact, Kind, Target, UpstreamLink } from "./types.js";
 
 /**
@@ -34,10 +35,39 @@ export type UpstreamState =
   | { state: "shipped"; url?: string; at?: string }
   | { state: "declined"; reason: string; url?: string };
 
+/** One entry of an extension's revision feed, as the sink reads it. */
+export interface UpstreamRevision {
+  version: string;
+  type: string;
+  breaking: boolean;
+  summary: string;
+  publishedAt?: string;
+  changelogUri?: string;
+}
+
+/** Revisions of one extension that are newer than the one this server implements. */
+export interface RevisionNotice {
+  /** The extension identifier the sink is registered under. */
+  extension: string;
+  /** The revision this server implements. */
+  implemented: string;
+  /** The newest revision the maintainers have published. */
+  latest: string;
+  /** How many of the entries are breaking. */
+  breaking: number;
+  /** Newest first. */
+  revisions: UpstreamRevision[];
+}
+
 /** Somewhere a relayed request lands, such as an issue tracker. */
 export interface UpstreamSink {
   forward(request: UpstreamRequest): Promise<{ ref: string; url?: string }>;
   poll(ref: string): Promise<UpstreamState>;
+  /**
+   * Optional. The extension's revisions after sinceVersion, newest first, for a place
+   * that publishes them (SEP section 1). A sink without it is never asked.
+   */
+  revisionsSince?(sinceVersion: string): Promise<UpstreamRevision[]>;
 }
 
 export interface UpstreamRelayOptions {
@@ -63,7 +93,24 @@ export interface UpstreamRelayOptions {
    * over the cap stay on this server, and forward() can send them later. 0 turns it off.
    */
   maxPerDay?: number;
-  /** Called when a forward or a sync step fails. The relay never fails a submit. */
+  /**
+   * The revision this server implements of each extension it relays for, keyed like
+   * sinks. sync() asks each sink for revisions newer than this one (SEP section 1).
+   * The sink registered under extensionId defaults to this package's SPEC_VERSION; a
+   * server with its own implementation of the extension sets its own revision here.
+   * Extensions with no revision are not checked, and false turns one check off.
+   */
+  implemented?: Record<string, string | false>;
+  /**
+   * Called from sync() for each extension with revisions newer than the one this
+   * server implements, so the operator can be told. It is called on every sync until
+   * the server catches up: keep notice.latest if you want one message per revision.
+   */
+  onRevisions?: (notice: RevisionNotice) => void | Promise<void>;
+  /**
+   * Called when a forward or a sync step fails. The relay never fails a submit. For a
+   * failed revision check, requestId is "revisions:" followed by the extension.
+   */
   onError?: (error: unknown, requestId: string) => void;
   now?: () => Date;
 }
@@ -72,6 +119,8 @@ export interface SyncReport {
   checked: number;
   shipped: string[];
   declined: string[];
+  /** One entry per extension that has revisions newer than the one this server implements. */
+  revisions: RevisionNotice[];
 }
 
 export function upstreamRequest(record: ChangeRequestRecord, serverName?: string): UpstreamRequest {
@@ -100,6 +149,8 @@ export class UpstreamRelay {
   private readonly now: () => Date;
   private readonly inFlight = new Map<string, Promise<UpstreamLink | null>>();
   private readonly maxPerDay: number;
+  private readonly implemented: Map<string, string | false>;
+  private readonly onRevisions: ((notice: RevisionNotice) => void | Promise<void>) | undefined;
   private sentAt: number[] = [];
 
   constructor(options: UpstreamRelayOptions) {
@@ -112,6 +163,8 @@ export class UpstreamRelay {
     this.onError = options.onError ?? (() => {});
     this.now = options.now ?? (() => new Date());
     this.maxPerDay = options.maxPerDay ?? 20;
+    this.implemented = new Map(Object.entries(options.implemented ?? {}));
+    this.onRevisions = options.onRevisions;
   }
 
   /**
@@ -141,10 +194,12 @@ export class UpstreamRelay {
   /**
    * Reads the maintainers' answer for every relayed request that is still open, and
    * moves the request to shipped or declined to match. Run it on a schedule. The
-   * requester sees the change as an ordinary inbox update.
+   * requester sees the change as an ordinary inbox update. The same pass asks each
+   * sink that publishes revisions whether the extension has moved past the revision
+   * this server implements, and reports what it finds.
    */
   async sync(): Promise<SyncReport> {
-    const report: SyncReport = { checked: 0, shipped: [], declined: [] };
+    const report: SyncReport = { checked: 0, shipped: [], declined: [], revisions: [] };
     let cursor: string | undefined;
     const open: ChangeRequestRecord[] = [];
     do {
@@ -183,7 +238,40 @@ export class UpstreamRelay {
         this.onError(error, record.requestId);
       }
     }
+    report.revisions = await this.checkRevisions();
     return report;
+  }
+
+  /**
+   * Asks each sink that publishes revisions for the ones newer than the revision this
+   * server implements (SEP section 1). sync() runs it; call it alone to check without
+   * syncing. It sends the revision string and nothing else.
+   */
+  async checkRevisions(): Promise<RevisionNotice[]> {
+    const notices: RevisionNotice[] = [];
+    for (const [extension, sink] of this.sinks) {
+      if (!sink.revisionsSince) continue;
+      const set = this.implemented.get(extension);
+      const implemented = set ?? (extension === this.extensionId ? SPEC_VERSION : undefined);
+      if (!implemented) continue;
+      try {
+        const revisions = await sink.revisionsSince(implemented);
+        const latest = revisions[0];
+        if (!latest) continue;
+        const notice: RevisionNotice = {
+          extension,
+          implemented,
+          latest: latest.version,
+          breaking: revisions.filter((r) => r.breaking).length,
+          revisions,
+        };
+        notices.push(notice);
+        if (this.onRevisions) await this.onRevisions(notice);
+      } catch (error) {
+        this.onError(error, `revisions:${extension}`);
+      }
+    }
+    return notices;
   }
 
   /**
@@ -327,6 +415,33 @@ export class ChangeRequestsEndpointSink implements UpstreamSink {
       default:
         return { state: "open" };
     }
+  }
+
+  /** Reads the endpoint's changes feed (SEP section 12) from sinceVersion on. */
+  async revisionsSince(sinceVersion: string): Promise<UpstreamRevision[]> {
+    const out: UpstreamRevision[] = [];
+    let cursor: string | undefined;
+    // A bound on pages, so a feed that never ends its cursor cannot hold sync() open.
+    for (let page = 0; page < 20; page += 1) {
+      const result = await this.call("changeRequests/changes", { sinceVersion, limit: 50, ...(cursor ? { cursor } : {}) });
+      for (const entry of Array.isArray(result.changes) ? result.changes : []) {
+        const e = entry as Record<string, unknown>;
+        if (typeof e.version !== "string" || typeof e.summary !== "string") continue;
+        const revision: UpstreamRevision = {
+          version: e.version.slice(0, 100),
+          type: typeof e.type === "string" ? e.type.slice(0, 40) : "changed",
+          breaking: e.breaking === true,
+          // The text is the maintainers', and untrusted here: it is cut to a line.
+          summary: e.summary.replace(/\s+/g, " ").slice(0, 500),
+        };
+        if (typeof e.publishedAt === "string") revision.publishedAt = e.publishedAt.slice(0, 40);
+        if (typeof e.changelogUri === "string" && /^https:\/\//.test(e.changelogUri)) revision.changelogUri = e.changelogUri.slice(0, 500);
+        out.push(revision);
+      }
+      cursor = typeof result.nextCursor === "string" ? result.nextCursor : undefined;
+      if (!cursor) break;
+    }
+    return out;
   }
 }
 

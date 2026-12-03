@@ -136,7 +136,7 @@ The design also borrows from issue trackers (request and status model), payment 
 - Post in MCP Discussion #2369 to introduce this draft and how it relates to that proposal.
 - Use the server and client packages ([packages/server](packages/server), [packages/client](packages/client)) across more than one app, then propose them upstream as the reference implementation in the official TypeScript SDK, with the [demo server](packages/demo).
 - Ask the TypeScript SDK maintainers early what form of reference implementation they'll accept. The Extensions Track requires one in an official SDK before review.
-- Publish the draft's revisions on the maintainers' endpoint's changes feed, so an implementer can ask what changed since the revision it built.
+- The draft's revisions are on the maintainers' endpoint's changes feed, and from revision 2026.12.04 a server checks that feed itself and tells its operator. Next: watch whether independent implementations pick up a revision without a person telling them.
 - Test the verification job with a real host: no client implements it yet, so the first run will use a general agent with scheduled check-ins and only the server's tools and reminder to go on.
 - Run the controlled demo described above, then a pilot with server operators and client hosts outside this project.
 - Find a working group home and a maintainer sponsor. The Triggers & Events Working Group, which owns MCP Events, is one candidate.

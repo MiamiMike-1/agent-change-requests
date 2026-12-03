@@ -481,6 +481,14 @@ export class ChangeRequestsClient {
     return page;
   }
 
+  /**
+   * Stops the reminder to confirm for the shipped requests it counts now (SEP section 7).
+   * Call it only when the user asks. The requests stay pending verification.
+   */
+  async dismissConfirmReminder(): Promise<void> {
+    await this.call("changeRequests/list", { status: ["shipped"], remind: false });
+  }
+
   async withdraw(requestId: string): Promise<StatusObject> {
     const status = (await this.call("changeRequests/withdraw", { requestId })) as unknown as StatusObject;
     this.remember([status]);

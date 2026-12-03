@@ -228,7 +228,14 @@ export function installChangeRequests(server: McpServer, options: ChangeRequests
     return { ...(await service.get(principal, stringParam(params, "requestId"), ticket)) };
   });
   handle(METHODS.list, async (principal, params) => {
-    const page = await service.list(principal, params);
+    const { remind, ...query } = params;
+    if (remind !== undefined && remind !== false) {
+      throw new McpError(-32602, "remind accepts only false.", { reason: "invalid_params" });
+    }
+    const page = await service.list(principal, query);
+    // SEP section 7: the principal dismisses the reminder to confirm. After the read, so a
+    // request this call just picked up is covered too.
+    if (remind === false) await service.dismissConfirmReminder(principal);
     return { requests: page.items, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) };
   });
   handle(METHODS.withdraw, async (principal, params) => ({

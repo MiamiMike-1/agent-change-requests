@@ -219,6 +219,16 @@ describe("safe replay (SEP section 11)", () => {
       expect(await verifier.verificationDigest()).toBeNull();
     });
 
+    it(`dismisses the reminder over the protocol and leaves verification pending (${fixed ? "fixed" : "broken"})`, async () => {
+      const ctx = await setup();
+      const filed = await ctx.cr.submit(gap);
+      if (!filed.submitted) throw new Error("not submitted");
+      await ctx.service.transition(filed.result.requestId, { status: "shipped", resolution: { availability: "all" } });
+      await ctx.cr.dismissConfirmReminder();
+      expect(await ctx.service.pendingConfirmations("user_a")).toBe(0);
+      expect(await ctx.cr.pendingVerification()).toHaveLength(1);
+    });
+
     if (fixed) {
       it("keeps a shared inbox to the host's own project when asked", async () => {
         const ctx = await setup();

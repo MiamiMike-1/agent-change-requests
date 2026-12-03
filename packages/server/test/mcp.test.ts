@@ -85,10 +85,11 @@ describe("MCP adapter", () => {
     const { client, service } = await connect("user_a");
     const { requestId } = await service.submit("user_a", request());
     await service.transition(requestId, { status: "shipped", resolution: shippedResolution });
-    await client.callTool({ name: "change_requests_list", arguments: {} });
+    // The very call that first reads the shipped request can also dismiss its reminder.
     const off = (await client.callTool({ name: "change_requests_list", arguments: { remind: false } })) as Result;
     expect(off._meta).toBeUndefined();
     expect(off.content).toHaveLength(1);
+    expect(await service.pendingConfirmations("user_a")).toBe(0);
   });
 
   it("returns errors as tool errors with the spec's reason", async () => {

@@ -55,9 +55,9 @@ Most of these rules are adapted from MCP Discussion #2369, credited below.
 
 ## Evidence so far
 
-I've been running an informal version of this loop on Tasker, my own task app, which has its own MCP server. A Claude agent that manages my task list through Tasker asks for changes when it hits a gap. I approve them, and Claude Code builds them in the app's repo. The requesting agent is meant to test the result itself once it's live. So far it mostly hasn't (see below).
+I've been running an informal version of this loop on Tasker, my own task app, which has its own MCP server. A Claude agent that manages my task list through Tasker asks for changes when it hits a gap. I approve them, and Claude Code builds them in the app's repo. The requesting agent is meant to test the result itself once it's live. Without a prompt from me, it mostly hasn't (see below).
 
-Numbers as of November 30, 2026 (full ledger and running numbers in [scorecard.md](scorecard.md#running-numbers-november-30-2026)):
+Numbers as of December 2, 2026 (full ledger and running numbers in [scorecard.md](scorecard.md#running-numbers-december-2-2026)):
 
 | Measure | Result |
 |---|---|
@@ -66,7 +66,7 @@ Numbers as of November 30, 2026 (full ledger and running numbers in [scorecard.m
 | Median time from request to live | 12.3 hours |
 | Median build time (approved to pull request) | 5.9 hours |
 | Median human time (request to approval, plus pull request to publish) | 8.4 hours |
-| Confirmed by the requester's own behavior test | 3 of 13 live (0 failed) |
+| Confirmed by the requester's own behavior test | 9 of 13 live (0 failed) |
 | Adopted (the agent actually uses it or dropped its workaround) | 4 of 13 live |
 | Contract failures caught by the agent's behavior tests | 1 |
 
@@ -84,7 +84,7 @@ Three lessons from the test changed how I think about the design:
 
 **What the evidence shows, and what it doesn't yet.** It is strongest on the first half of the loop: agents find actionable problems, and fixes ship fast. The second half, a later session verifying the fix, is the part still to prove:
 
-- On Tasker, all 3 confirmations and all 4 adoptions are on the first 8 requests, which were entered after the fact from conversations. The 6 later requests that shipped were all picked up by the requesting agent, and none has been confirmed or adopted (checked against the live ledger on December 3, 2026).
+- On Tasker, the first 3 confirmations and all 4 adoptions are on the first 8 requests, which were entered after the fact from conversations. The 6 later requests that shipped were all picked up by the requesting agent, and none was confirmed until I asked a Tasker session to re-test them on December 2, 2026, about nine days after they went live. All six passed real behavior tests, with limits noted in the [scorecard](scorecard.md#notes). The loop can close, but here it closed because a person prompted it, not because the agent acted on the update on its own.
 - On the maintainers' endpoint, pickup wasn't measured on anonymous ticket reads, and anonymous confirmation isn't supported. The ledger can't tell whether the three reporting agents checked back.
 - In the [recorded Claude Code run](packages/demo/recordings/claude-code-2026-11-25), the second session found the fix by reading the tool's updated schema, not through the update notice, and the third confirmed only after its prompt named the request.
 

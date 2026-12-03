@@ -22,6 +22,8 @@ export interface LedgerEntry {
   workaroundObsolete?: boolean;
   /** For a request filed without a signed-in principal: the ticket that reads it. A credential; never shown to the model. */
   ticket?: string;
+  /** Identifies an exact retry of this request (kind, title, description, target). */
+  fingerprint?: string;
   /** The client's own verdict, once it has re-run its tests. */
   confirmed?: "pass" | "fail";
 }

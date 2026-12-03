@@ -5,7 +5,7 @@ Client side of the [Agent Change Requests extension](../../SEP-0000-agent-change
 - **Advertising, with consent.** The extension is advertised only when the user or operator turned it on for this server, and never from an ephemeral or incognito session.
 - **One submission tool for the model.** Its input matches `changeRequests/submit`, and the client writes its description, not the server.
 - **Redaction.** Every model-written field and every argument value goes through a redaction pass before it is sent, and a review hook lets the user see the cleaned request.
-- **Client-side controls.** A daily cap per server, no second request for a gap already open, and acceptance tests only when the server takes them.
+- **Client-side controls.** A daily cap per server, no exact retry of an open request, a prompt to the model when an open request already covers the same target, and acceptance tests only when the server takes them.
 - **The inbox.** When any response carries an update count, the client reads its inbox, records what shipped, and tells you which workarounds are obsolete. Without consent, it removes the notice line instead.
 - **Confirmation.** The client re-runs the acceptance tests it sent, under its own authorization, and confirms the result.
 
@@ -69,8 +69,18 @@ The changes line from SEP section 12 ("N changes may affect your use of this ser
 After a request ships:
 
 ```ts
-await changeRequests.retestAndConfirm(requestId); // re-runs its tests, confirms pass or fail
+const { outcome, tests } = await changeRequests.retestAndConfirm(requestId);
+// "pass" or "fail": confirmed with evidence "replay" and the server's version.
+// "not_evaluated": a test could not run, so nothing was confirmed.
 ```
+
+A replayed test is a real call under the user's authorization, so the client checks consent again before each one and asks the host's policy (SEP section 11). By default it replays `resources/read` and `prompts/get`, and a `tools/call` only when you set `trustReadOnlyHints: true` and the server marks the tool `readOnlyHint`. Annotations are hints, so set that only for servers you trust, or pass your own `replayPolicy(test, { readOnlyHint })`. A call the policy refuses is `not_evaluated`. When the client can't replay, confirm from what the agent saw in real use instead:
+
+```ts
+await changeRequests.confirm({ requestId, outcome: "pass", evidence: "observed", testedVersion: "1.7.0" });
+```
+
+**Duplicates.** `submit()` drops an exact retry of an open request (same kind, title, description, and target) as `already_filed`. A different request about a target with an open request comes back as `possible_duplicate` with the matches, because two problems can share a tool. Call `submit(params, { newProblem: true })` to file it anyway. The model-facing tool does the same: it lists the open requests and takes `newProblem: true` on a second call.
 
 ## What's new: the changes feed
 

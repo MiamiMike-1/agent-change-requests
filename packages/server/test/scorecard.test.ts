@@ -131,7 +131,14 @@ describe("computeServerScorecard", () => {
       byStatus: { shipped: 5, received: 1 },
       shipped: 5,
       medianHoursToLive: 10,
-      confirmations: { pass: 1, fail: 1, unconfirmed: 1, ineligible: 2, principals: 2 },
+      confirmations: {
+        pass: 1,
+        fail: 1,
+        unconfirmed: 1,
+        ineligible: 2,
+        principals: 2,
+        byEvidence: { replay: 0, observed: 0, judgment: 0, unspecified: 2 },
+      },
       adopted: 1,
     });
   });

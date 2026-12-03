@@ -42,7 +42,7 @@ export interface DemoResult {
   callsAfterFix: number;
   total: number;
   testBeforeFix: "pass" | "fail";
-  confirmation: "pass" | "fail";
+  confirmation: "pass" | "fail" | "not_evaluated";
   /** What the changes feed listed in session 2, since the version session 1 saw. */
   changesSeen: { version: string; type: string; changeRequestIds?: string[] }[];
   transcript: string;
@@ -183,6 +183,8 @@ export async function runDemo(dir: string, principal = "demo-user"): Promise<Dem
     serverName: "Invoices",
     ledger,
     ...s2.consent,
+    // The host trusts this server's annotations, so a tool it marks read-only may be replayed.
+    trustReadOnlyHints: true,
     onShipped: (status, entry) => {
       obsolete.push(status.requestId);
       say(`Client records: "${entry.title}" shipped in ${status.version}. Workaround no longer needed: ${entry.workaround}.`);

@@ -1,5 +1,28 @@
 # Changelog
 
+## Safe replay, evidence kinds, and duplicate hints (December 3, 2026)
+
+**SEP**
+
+- Section 11: a confirmation can say what it rests on, with `evidence` (`replay`, `observed`, or `judgment`) and `testedVersion`. Per-test outcomes can be `not_evaluated`. Before each replayed call, a client checks consent again and applies the host's policy. Annotations such as `readOnlyHint` count only for a trusted server. Anything not run is `not_evaluated`, never `pass`.
+- Section 13: `confirmations.byEvidence`. Requests are counted, not weighted by principal.
+- Security Implications: new paragraph on replayed acceptance tests.
+
+**Server package 0.8.0**
+
+- `confirm` takes and returns `evidence` and `testedVersion`, and accepts `not_evaluated` per test. The `change_requests_confirm` tool takes both.
+- `serverScorecard()` adds `confirmations.byEvidence`, and the scorecard tool's text shows it.
+
+**Client package 0.5.0**
+
+- `retestAndConfirm()` checks consent and a replay policy (`replayPolicy`, `trustReadOnlyHints`) before each call. It confirms with `evidence: "replay"` and the server's version, and returns `not_evaluated` without confirming when a test could not run. Breaking: `status` can be `null`, and `outcome` can be `not_evaluated`.
+- `submit()` drops only exact retries. A different request about a target with an open request returns `possible_duplicate` with the matches. `submit(params, { newProblem: true })` files it anyway, and the model-facing tool takes `newProblem`.
+- `ConfirmParams` gains `evidence`, `testedVersion` and `adopted`.
+
+**Demo**
+
+- The demo's client sets `trustReadOnlyHints`, since `list_invoices` is marked read-only.
+
 ## Honest evidence and prior art (December 3, 2026)
 
 Follows two outside reviews of the draft.

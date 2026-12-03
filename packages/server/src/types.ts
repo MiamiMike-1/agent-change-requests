@@ -119,9 +119,19 @@ export interface Resolution {
   tests?: { index: number; outcome: TestOutcome }[];
 }
 
+/**
+ * What a confirmation rests on (SEP section 11). replay: the acceptance test was re-run.
+ * observed: the requester saw the behavior in normal use. judgment: the requester's own call.
+ */
+export const EVIDENCE = ["replay", "observed", "judgment"] as const;
+export type Evidence = (typeof EVIDENCE)[number];
+
 export interface Confirmation {
   outcome: "pass" | "fail";
-  tests?: { index: number; outcome: "pass" | "fail" }[];
+  evidence?: Evidence;
+  /** The server version the requester checked. */
+  testedVersion?: string;
+  tests?: { index: number; outcome: TestOutcome }[];
   note?: string;
   adopted?: boolean;
   confirmedAt: string;
@@ -200,7 +210,7 @@ export interface StatusObject {
   resolution?: Resolution;
   duplicateOf?: string;
   version?: string;
-  confirmation?: { outcome: "pass" | "fail"; confirmedAt: string; adopted?: boolean };
+  confirmation?: { outcome: "pass" | "fail"; confirmedAt: string; adopted?: boolean; evidence?: Evidence; testedVersion?: string };
 }
 
 export interface SubmitResult {

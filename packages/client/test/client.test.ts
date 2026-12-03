@@ -32,6 +32,7 @@ async function setup(options: Partial<ChangeRequestsClientOptions> = {}, princip
     {
       description: "List invoices.",
       inputSchema: { customer_id: z.string().optional() },
+      annotations: { readOnlyHint: true },
       outputSchema: { invoices: z.array(z.object({ id: z.string(), customer_id: z.string(), amount: z.number() })) },
     },
     async ({ customer_id }) => {
@@ -111,7 +112,7 @@ describe("advertising", () => {
 
 describe("the loop, end to end", () => {
   it("files a redacted request, learns it shipped, re-runs its test, and confirms", async () => {
-    const { cr, client, service, state, events, shipped } = await setup();
+    const { cr, client, service, state, events, shipped } = await setup({ trustReadOnlyHints: true });
 
     const filed = await cr.submit(gap);
     expect(filed.submitted).toBe(true);
@@ -123,9 +124,15 @@ describe("the loop, end to end", () => {
     expect(stored.description).not.toContain("jane@example.com");
     expect(stored.acceptanceTests).toHaveLength(1);
 
-    // The same gap is not filed twice.
-    const again = await cr.submit({ ...gap, title: "Same gap, new words" });
-    expect(again).toMatchObject({ submitted: false, reason: "already_filed", requestId });
+    // An exact retry is not filed twice.
+    expect(await cr.submit({ ...gap })).toMatchObject({ submitted: false, reason: "already_filed", requestId });
+    // Another request about the same tool is pointed out, not silently dropped.
+    const other = { ...gap, title: "list_invoices pages are out of order", description: "Page 2 repeats rows from page 1." };
+    expect(await cr.submit(other)).toEqual({
+      submitted: false,
+      reason: "possible_duplicate",
+      matches: [{ requestId, title: gap.title, status: "received" }],
+    });
 
     // The change ships.
     state.fixed = true;
@@ -147,7 +154,7 @@ describe("the loop, end to end", () => {
 
     const confirmed = await cr.retestAndConfirm(requestId);
     expect(confirmed.outcome).toBe("pass");
-    expect(confirmed.status.confirmation).toMatchObject({ outcome: "pass" });
+    expect(confirmed.status?.confirmation).toMatchObject({ outcome: "pass", evidence: "replay", testedVersion: "1.0.0" });
     expect(cr.entries()[0]).toMatchObject({ confirmed: "pass" });
 
     // The server's scorecard now shows one shipped request confirmed fixed.
@@ -157,7 +164,7 @@ describe("the loop, end to end", () => {
   });
 
   it("confirms fail when the shipped change does not do what the test asked", async () => {
-    const { cr, service } = await setup();
+    const { cr, service } = await setup({ trustReadOnlyHints: true });
     const filed = await cr.submit(gap);
     if (!filed.submitted) throw new Error("not submitted");
     await service.transition(filed.result.requestId, { status: "shipped", resolution: { availability: "all" } });
@@ -166,6 +173,43 @@ describe("the loop, end to end", () => {
     const record = (await service.listAll()).items[0]!;
     expect(record.confirmations.at(-1)).toMatchObject({ outcome: "fail", tests: [{ index: 0, outcome: "fail" }] });
     expect(record.confirmations.at(-1)?.note).toContain("schema");
+  });
+});
+
+describe("safe replay (SEP section 11)", () => {
+  async function shippedRequest(options: Parameters<typeof setup>[0] = {}) {
+    const ctx = await setup(options);
+    const filed = await ctx.cr.submit(gap);
+    if (!filed.submitted) throw new Error("not submitted");
+    ctx.state.fixed = true;
+    await ctx.service.transition(filed.result.requestId, { status: "shipped", resolution: { availability: "all" } });
+    return { ...ctx, requestId: filed.result.requestId };
+  }
+
+  it("does not replay a tool call unless the host trusts the server's read-only hint", async () => {
+    const { cr, service, requestId } = await shippedRequest();
+    const result = await cr.retestAndConfirm(requestId);
+    expect(result).toEqual({ outcome: "not_evaluated", tests: [{ index: 0, outcome: "not_evaluated" }], status: null });
+    expect((await service.listAll()).items[0]!.confirmations).toEqual([]);
+  });
+
+  it("asks the host's policy before each call", async () => {
+    const seen: boolean[] = [];
+    const { cr, requestId } = await shippedRequest({
+      replayPolicy: (_test, info) => {
+        seen.push(info.readOnlyHint);
+        return false;
+      },
+    });
+    expect((await cr.retestAndConfirm(requestId)).outcome).toBe("not_evaluated");
+    expect(seen).toEqual([true]);
+  });
+
+  it("stops when consent is withdrawn before the call", async () => {
+    let consent = true;
+    const { cr, requestId } = await shippedRequest({ trustReadOnlyHints: true, consent: () => consent });
+    consent = false;
+    expect((await cr.retestAndConfirm(requestId)).outcome).toBe("not_evaluated");
   });
 });
 

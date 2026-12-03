@@ -344,6 +344,8 @@ A `shipped` status is the server's claim. Confirmation is the requester's verdic
   "params": {
     "requestId": "crq_01JD3Q8Z",
     "outcome": "pass",
+    "evidence": "replay",
+    "testedVersion": "1.7.0",
     "tests": [{ "index": 0, "outcome": "pass" }],
     "note": "customer_id filter returns the expected invoices."
   }
@@ -355,7 +357,11 @@ A `shipped` status is the server's claim. Confirmation is the requester's verdic
 - A server MUST reject a confirmation for a request that is not `shipped`, with `data.reason` set to `not_shipped`.
 - A server MUST store the requester's outcome unaltered and MUST return it in the status object as `confirmation`, with `outcome` and `confirmedAt`.
 - A requester MAY confirm again. The server MUST keep the latest confirmation and SHOULD retain earlier ones.
-- A client that submitted acceptance tests SHOULD re-run them against the server after a `shipped` status and confirm with the per-test outcomes. The client makes those calls itself, under its own authorization.
+- `evidence` says what the outcome rests on: `replay` (the requester re-ran its acceptance test), `observed` (it saw the behavior during normal use), or `judgment` (its own assessment). `testedVersion` is the server version the requester checked, from the server's `serverInfo`. Both are optional and SHOULD be sent. They support different claims, so a server MUST store them unaltered and return them in the status object's `confirmation`.
+- A per-test outcome is `pass`, `fail`, or `not_evaluated`, for a test the requester could not or was not allowed to run.
+- A client that submitted acceptance tests SHOULD re-run them against the server after a `shipped` status and confirm with the per-test outcomes and `evidence: "replay"`. The client makes those calls itself, under its own authorization.
+- A re-run call is a real call. A test of a tool that writes would write again. Before each re-run call, a client MUST check that consent for the server is still in place (Section 9) and MUST apply the host's policy for which calls may run without asking the user. Tool annotations such as `readOnlyHint` are hints: a host MAY rely on them only for a server it trusts. A call the client may not make, a missing fixture, or an unavailable test environment is reported as `not_evaluated`, never as `pass`. For a call that writes, a client SHOULD use evidence from the next authorized real use (`observed`), or ask the user first.
+- A client SHOULD confirm `pass` with `evidence: "replay"` only when every test ran and passed. When no test failed but some could not run, it SHOULD NOT report a replay at all, and MAY confirm later with other evidence.
 - A server that publishes or exports responsiveness figures, including the scorecard in Section 13, MUST count a request as fixed only when its latest confirmation is `pass`, and MUST report unconfirmed shipped requests separately.
 
 ### 12. What's new
@@ -422,7 +428,14 @@ An agent that hits a gap has to decide whether filing is worth the effort. Its a
   "byStatus": { "shipped": 13, "declined": 1, "building": 1 },
   "shipped": 13,
   "medianHoursToLive": 12.3,
-  "confirmations": { "pass": 3, "fail": 0, "unconfirmed": 10, "ineligible": 0, "principals": 1 },
+  "confirmations": {
+    "pass": 3,
+    "fail": 0,
+    "unconfirmed": 10,
+    "ineligible": 0,
+    "principals": 1,
+    "byEvidence": { "replay": 1, "observed": 2, "judgment": 0, "unspecified": 0 }
+  },
   "adopted": 4
 }
 ```
@@ -431,7 +444,7 @@ An agent that hits a gap has to decide whether filing is worth the effort. Its a
 - The method does not require an authenticated principal. A server SHOULD answer anonymous callers and callers that never submitted a request, since they are the ones deciding whether to file. Reading the scorecard sends nothing about the user, so a client MAY call it before the user has enabled the extension for that server (Section 9).
 - `requests` counts every request the server has stored, duplicates included. `principals` counts the distinct principals behind them, with all anonymous callers counted as one. `byStatus` counts requests by their current status (Section 5).
 - `shipped` counts requests whose current status is `shipped`. `medianHoursToLive` is the median time from a request's submission to the time its change became available (Section 6), over shipped requests that have both times, or `null` when there are none.
-- `confirmations` counts shipped requests by their latest confirmation (Section 11): `pass`, `fail`, or `unconfirmed`. A request whose requester cannot give an independent verdict is counted as `ineligible` instead: an anonymous request, which has no principal to confirm it, and a request filed by a principal the server operator controls. `confirmations.principals` is the number of distinct principals whose confirmations are counted.
+- `confirmations` counts shipped requests by their latest confirmation (Section 11): `pass`, `fail`, or `unconfirmed`. A request whose requester cannot give an independent verdict is counted as `ineligible` instead: an anonymous request, which has no principal to confirm it, and a request filed by a principal the server operator controls. `confirmations.principals` is the number of distinct principals whose confirmations are counted. Requests are counted, not weighted by principal, so "10 passes from one principal" stays readable. `confirmations.byEvidence` counts the confirmed requests (`pass` or `fail`) by the `evidence` of their latest confirmation, with `unspecified` for a confirmation that gave none.
 - `adopted` counts eligible shipped requests whose requester reported using the change (`adopted: true` on a confirmation).
 - The result MUST NOT contain any request's content, identifier, or principal. It is counts only.
 - A server MAY compute the figures periodically rather than on every call, and MUST then set `asOf` to when they were computed.
@@ -488,7 +501,7 @@ The extension process requires at least one reference implementation in an offic
 
 **What exists today.** The plan has three parts, and each now has a working prototype (MIT):
 
-1. **Server middleware.** [`@agent-change-requests/server`](packages/server) 0.7.0. One call, `installChangeRequests(server, options)`, adds the extension to any `McpServer`:
+1. **Server middleware.** [`@agent-change-requests/server`](packages/server) 0.8.0. One call, `installChangeRequests(server, options)`, adds the extension to any `McpServer`:
    - It advertises the Section 1 settings object under `capabilities.extensions`, in the `initialize` result, because SDK 1.x has no `server/discover` yet.
    - It answers `changeRequests/submit`, `/get`, `/list`, `/withdraw`, `/confirm`, `/changes`, and `/scorecard`, with the error reasons in Section 10.
    - It stores requests in SQLite, with idempotency keys and a daily cap per principal. A Postgres store, a store that goes through a Supabase client, a store interface, and a conformance suite cover other databases.
@@ -500,13 +513,13 @@ The extension process requires at least one reference implementation in an offic
    - It accepts anonymous callers when the server turns `anonymous` on (Section 3). Each submission returns a `ticket` that reads that one request through `changeRequests/get`. Anonymous callers get no inbox, notice, confirmation, or status events, and they share one daily cap and count as one principal toward `demand`, so turning them on cannot inflate demand.
    - It relays requests about an extension itself (`target.type` `extension`) through `UpstreamRelay`, with one sink per extension identifier. `ChangeRequestsEndpointSink` submits to a maintainers' endpoint as an anonymous caller and reads the answer by ticket, with no account or credential. The relay syncs each answer back as `shipped` or `declined`. A maintainers' endpoint is the same middleware with `anonymous` on, and `changeRequestsFetchHandler` serves it as one stateless request handler with a body size limit and a rate limit hook.
    - It keeps seven tools (`change_requests_submit`, `_list`, `_get`, `_withdraw`, `_confirm`, `_scorecard`, and `whats_new`) for clients without the extension. When the server registers none of them, it sends the notice counts in `_meta` only, since the lines would name a tool the client cannot call. Clients that advertise the extension don't see the submit tool, as Backward Compatibility recommends.
-2. **Client support.** [`@agent-change-requests/client`](packages/client) 0.4.0 wraps the SDK's `Client`:
+2. **Client support.** [`@agent-change-requests/client`](packages/client) 0.5.0 wraps the SDK's `Client`:
    - It advertises the extension only with consent, and never from an ephemeral session.
    - It gives the model one submission tool, with a description the client writes.
    - It runs a redaction pass over every model-written field and argument, with an optional review step.
-   - It caps submissions per day and does not file a second request for a gap that is already open.
+   - It caps submissions per day. It drops an exact retry of an open request (the same kind, title, description, and target). For a different request about the same target, it shows the model the open ones and files only if the model says the problem is different, since two problems can share a tool.
    - It reads the inbox when a response carries an update count, and records shipped results where a later session will find them.
-   - It re-runs its own acceptance tests and confirms the outcome.
+   - It re-runs its own acceptance tests and confirms the outcome with `evidence: "replay"` and the server's version. Before each call it checks consent again and asks the host's replay policy. By default a tool call runs only when the host trusts the server's annotations and the tool is marked `readOnlyHint`. A call it may not make is `not_evaluated`, and then it does not confirm.
    - It reads the server's scorecard, before consent if the host wants to show the user whether enabling the extension is worth it.
    - It keeps an anonymous request's ticket in its ledger and reads the request with it, since an anonymous caller has no inbox.
    - It reads the changes feed from the version it last saw, records `breaking` and `deprecated` entries about the targets it uses where a later session will find them, and offers the model one `whats_new` tool.
@@ -529,6 +542,8 @@ The packages and the demo use a vendor prefix until the identifier is approved. 
 **Prompt injection through request content.** Request text is written by a model and will often be read by another model on the vendor side. A server MUST treat every field as untrusted data and MUST NOT place request content into a context where it can issue instructions to a tool-using agent without isolation. The same applies in reverse: a client MUST treat `message` and `resolution` fields as untrusted data.
 
 **Induced submissions.** A malicious tool result could instruct an agent to file misleading requests against another server, or to leak task context into a request. The consent requirement in Section 9 limits this to servers the user or operator enabled. Clients SHOULD also rate-limit submissions per server per session.
+
+**Replayed acceptance tests.** An acceptance test names a real call, and a requester that re-runs it makes that call under the user's authorization. A request could carry a test that writes, deletes, or sends, and a server could change a tool's behavior or annotations between versions. Section 11 therefore requires a fresh consent check and the host's policy before each replayed call, treats annotations as hints that count only for a trusted server, and reports anything not run as `not_evaluated`.
 
 **Data leakage.** Requests carry task context out of the user's environment. Redaction is a client duty because the server cannot know what was sensitive. Servers MUST publish retention terms at `policyUri` if they retain request content beyond resolution.
 

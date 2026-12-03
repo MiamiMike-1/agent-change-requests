@@ -6,6 +6,7 @@ import { decodeCursor, encodeCursor, isChangeFeedStore, DEFAULT_PAGE_SIZE, MAX_P
 import { LIMITS, pickImpact, pickTarget, validateChange, validateConfirmTests, validateSubmit } from "./validate.js";
 import { compareVersions as defaultCompareVersions, type CompareVersions } from "./versions.js";
 import {
+  EVIDENCE,
   KINDS,
   type About,
   type ChangeEntry,
@@ -15,6 +16,7 @@ import {
   type ChangesQuery,
   type ChangeType,
   type ChangeRequestRecord,
+  type Evidence,
   type Kind,
   type ListQuery,
   type Page,
@@ -24,6 +26,7 @@ import {
   type StatusObject,
   type SubmitResult,
   type Target,
+  type TestOutcome,
   type UpstreamLink,
 } from "./types.js";
 
@@ -108,7 +111,9 @@ export interface TransitionInput {
 export interface ConfirmInput {
   requestId: string;
   outcome: "pass" | "fail";
-  tests?: { index: number; outcome: "pass" | "fail" }[];
+  evidence?: Evidence;
+  testedVersion?: string;
+  tests?: { index: number; outcome: TestOutcome }[];
   note?: string;
   adopted?: boolean;
 }
@@ -330,6 +335,12 @@ export class ChangeRequestService {
     if (input.adopted !== undefined && typeof input.adopted !== "boolean") {
       throw new ChangeRequestError("invalid_params", "adopted must be a boolean.");
     }
+    if (input.evidence !== undefined && !(EVIDENCE as readonly unknown[]).includes(input.evidence)) {
+      throw new ChangeRequestError("invalid_params", `evidence must be one of ${EVIDENCE.join(", ")}.`);
+    }
+    if (input.testedVersion !== undefined && (typeof input.testedVersion !== "string" || input.testedVersion.length > 100)) {
+      throw new ChangeRequestError("invalid_params", "testedVersion must be a string of at most 100 characters.");
+    }
 
     const at = this.now().toISOString();
     const record = await this.mutate(input.requestId, (r) => {
@@ -339,6 +350,8 @@ export class ChangeRequestService {
       }
       validateConfirmTests(input.tests, r.acceptanceTests);
       const confirmation: ChangeRequestRecord["confirmations"][number] = { outcome: input.outcome, confirmedAt: at };
+      if (input.evidence !== undefined) confirmation.evidence = input.evidence;
+      if (input.testedVersion !== undefined) confirmation.testedVersion = input.testedVersion;
       if (input.tests) confirmation.tests = input.tests;
       if (input.note !== undefined) confirmation.note = input.note;
       if (input.adopted !== undefined) confirmation.adopted = input.adopted;
@@ -798,6 +811,8 @@ export class ChangeRequestService {
     if (latest) {
       status.confirmation = { outcome: latest.outcome, confirmedAt: latest.confirmedAt };
       if (latest.adopted !== undefined) status.confirmation.adopted = latest.adopted;
+      if (latest.evidence !== undefined) status.confirmation.evidence = latest.evidence;
+      if (latest.testedVersion !== undefined) status.confirmation.testedVersion = latest.testedVersion;
     }
     return status;
   }

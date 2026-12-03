@@ -152,7 +152,9 @@ export function validateConfirmTests(tests: unknown, submitted: AcceptanceTest[]
   for (const t of tests) {
     if (!isObject(t) || typeof t.index !== "number" || !Number.isInteger(t.index)) fail("Each test needs an integer index.");
     if (t.index < 0 || t.index >= count) fail(`Test index ${t.index} does not match a submitted acceptance test.`);
-    if (t.outcome !== "pass" && t.outcome !== "fail") fail("Each test outcome must be pass or fail.");
+    if (t.outcome !== "pass" && t.outcome !== "fail" && t.outcome !== "not_evaluated") {
+      fail("Each test outcome must be pass, fail, or not_evaluated.");
+    }
   }
 }
 

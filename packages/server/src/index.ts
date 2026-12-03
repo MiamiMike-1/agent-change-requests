@@ -42,6 +42,7 @@ export {
   noticeMeta,
   unconfirmedNoticeLine,
   updateNoticeLine,
+  specRevisionLine,
   type NoticeCountsLike,
   type NoticeOptions,
 } from "./notice.js";

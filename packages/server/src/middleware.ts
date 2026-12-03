@@ -214,8 +214,10 @@ export function installChangeRequests(server: McpServer, options: ChangeRequests
       try {
         const principal = await options.getPrincipal(extra as CallInfo);
         const result = await fn(principal, withoutMeta(request.params));
-        const meta = noticeMeta(await service.notices(principal));
-        return meta ? { ...result, _meta: { [options.extensionId]: meta } } : result;
+        // SEP section 1: every answer names the revision this server implements, so a
+        // relaying server learns of a newer one from a call it already makes.
+        const meta = { ...noticeMeta(await service.notices(principal)), specVersion: SPEC_VERSION };
+        return { ...result, _meta: { [options.extensionId]: meta } };
       } catch (error) {
         throw toMcpError(error);
       }

@@ -5,6 +5,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { ResultSchema } from "@modelcontextprotocol/sdk/types.js";
+import { SPEC_VERSION } from "../src/types.js";
 import { describe, expect, it } from "vitest";
 import { installChangeRequests, type ChangeRequestsOptions } from "../src/middleware.js";
 import { request, shippedResolution } from "./helpers.js";
@@ -37,7 +38,7 @@ describe("installChangeRequests", () => {
       events: false,
       anonymous: false,
       changes: true,
-      specVersion: "2026.12.04",
+      specVersion: SPEC_VERSION,
       policyUri: "https://example.com/policy",
     });
   });
@@ -52,16 +53,16 @@ describe("installChangeRequests", () => {
     await service.transition(requestId, { status: "shipped", resolution: shippedResolution });
 
     const another = await call("changeRequests/submit", request({ idempotencyKey: "k0", target: { type: "tool", name: "x" } }));
-    expect(another._meta).toEqual({ [EXT]: { updates: 1 } });
+    expect(another._meta).toEqual({ [EXT]: { updates: 1, specVersion: SPEC_VERSION } });
     const listed = await call("changeRequests/list", { status: ["shipped"] });
     expect(listed.requests).toHaveLength(1);
     // Reading the inbox cleared the update; the reminder to confirm takes its place.
-    expect(listed._meta).toEqual({ [EXT]: { unconfirmed: 1 } });
+    expect(listed._meta).toEqual({ [EXT]: { unconfirmed: 1, specVersion: SPEC_VERSION } });
     await expect(call("changeRequests/list", { remind: true })).rejects.toMatchObject({ code: -32602 });
 
     const confirmed = await call("changeRequests/confirm", { requestId, outcome: "pass" });
     expect(confirmed.confirmation).toMatchObject({ outcome: "pass" });
-    expect(confirmed._meta).toBeUndefined();
+    expect(confirmed._meta).toEqual({ [EXT]: { specVersion: SPEC_VERSION } });
 
     const other = await call("changeRequests/submit", request({ idempotencyKey: "k2" }));
     expect(await call("changeRequests/withdraw", { requestId: other.requestId })).toMatchObject({ status: "withdrawn" });
@@ -156,7 +157,7 @@ describe("installChangeRequests", () => {
     const feed = await call("changeRequests/changes", { sinceVersion: "1.0.0" });
     expect(feed.currentVersion).toBe("1.0.0"); // the McpServer's own version
     expect(feed.changes.map((c: any) => c.type)).toEqual(["deprecated", "added"]);
-    expect(feed._meta).toBeUndefined(); // reading the feed cleared the count
+    expect(feed._meta).toEqual({ [EXT]: { specVersion: SPEC_VERSION } }); // reading the feed cleared the count
     await expect(call("changeRequests/changes", { sinceVersion: "1.0.0", since: "2026-01-01T00:00:00Z" })).rejects.toMatchObject({
       code: -32602,
       data: { reason: "invalid_params" },

@@ -1,3 +1,5 @@
+import { SPEC_VERSION } from "./types.js";
+
 /**
  * The update notice from SEP section 7: a count in _meta and one plain line of text
  * at the end of a tool result. The line carries no request content.
@@ -82,4 +84,18 @@ export function applyNotices<T extends ToolResultLike>(
 /** Adds the update notice to a tool result when count is above zero. Returns a new object. */
 export function applyUpdateNotice<T extends ToolResultLike>(result: T, count: number, options: NoticeOptions): T {
   return applyNotices(result, { updates: count }, options);
+}
+
+/**
+ * One fixed line for the instructions of a maintainers' endpoint, the server whose
+ * changes feed lists an extension's revisions (SEP section 1). A client shows a
+ * server's instructions to its model once per session, so the line reaches an agent
+ * that has no support for the extension. It is not for an ordinary server, whose feed
+ * lists the app's own versions.
+ */
+export function specRevisionLine(options: { extensionName?: string; revision?: string; feedToolName?: string } = {}): string {
+  const name = options.extensionName ?? "the Agent Change Requests extension";
+  const revision = options.revision ?? SPEC_VERSION;
+  const tool = options.feedToolName ?? "whats_new";
+  return `This endpoint is at revision ${revision} of ${name}. If you implement an older revision, call ${tool} with sinceVersion set to yours to see what changed.`;
 }

@@ -377,6 +377,37 @@ describe("ChangeRequestsEndpointSink", () => {
     expect(notice).toMatchObject({ extension: EXT, implemented: "2026.01.01", latest: "2026.02.01", breaking: 1 });
   });
 
+  it("skips the feed when an answer it just read names a revision no newer than its own", async () => {
+    const { upstream, call } = await maintainers();
+    await upstream.publishChange({ version: "2099.01.01", type: "added", summary: "Later." });
+    const methods: string[] = [];
+    const counted = (method: string, params: Record<string, unknown>) => {
+      methods.push(method);
+      return call(method, params);
+    };
+    const sink = new ChangeRequestsEndpointSink({ call: counted });
+    const { service } = makeService();
+    const relay = new UpstreamRelay({ service, sinks: { [EXT]: sink }, extensionId: EXT });
+    const { requestId } = await service.submit("user_a", specRequest());
+    await relay.forward(requestId);
+
+    // The endpoint's answers carry its revision, which is this package's own.
+    expect((await relay.sync()).revisions).toEqual([]);
+    expect(methods).toEqual(["changeRequests/submit", "changeRequests/get"]);
+
+    // With nothing read since, the relay has to ask the feed.
+    methods.length = 0;
+    await service.transition(requestId, { status: "declined", message: "Closed here." });
+    expect((await relay.sync()).revisions.map((n) => n.latest)).toEqual(["2099.01.01"]);
+    expect(methods).toEqual(["changeRequests/changes"]);
+
+    // A server that implements an older revision is told by the answer itself.
+    const behind = new UpstreamRelay({ service, sinks: { [EXT]: sink }, extensionId: EXT, implemented: { [EXT]: "2026.01.01" } });
+    const again = await service.submit("user_a", specRequest({ title: "Another" }));
+    await behind.forward(again.requestId);
+    expect((await behind.sync()).revisions).toHaveLength(1);
+  });
+
   it("relays with no credential and carries the maintainers' answer back", async () => {
     const { upstream, call } = await maintainers();
     const { service } = makeService();

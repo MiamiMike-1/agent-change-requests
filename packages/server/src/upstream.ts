@@ -7,6 +7,7 @@
 import { ChangeRequestError } from "./errors.js";
 import { isTerminal } from "./lifecycle.js";
 import { pickImpact, pickTarget } from "./validate.js";
+import { compareVersions } from "./versions.js";
 import type { ChangeRequestService } from "./service.js";
 import { SPEC_VERSION } from "./types.js";
 import type { ChangeEvent, ChangeRequestRecord, Impact, Kind, Target, UpstreamLink } from "./types.js";
@@ -68,6 +69,11 @@ export interface UpstreamSink {
    * that publishes them (SEP section 1). A sink without it is never asked.
    */
   revisionsSince?(sinceVersion: string): Promise<UpstreamRevision[]>;
+  /**
+   * Optional. The revision the place named on answers read since the last call, then
+   * forgotten. When it is no newer than this server's, the relay skips revisionsSince.
+   */
+  takeRevision?(): string | undefined;
 }
 
 export interface UpstreamRelayOptions {
@@ -255,6 +261,9 @@ export class UpstreamRelay {
       const implemented = set ?? (extension === this.extensionId ? SPEC_VERSION : undefined);
       if (!implemented) continue;
       try {
+        // The answers sync() just read may already say the maintainers have not moved.
+        const seen = sink.takeRevision?.();
+        if (seen !== undefined && compareVersions(seen, implemented) <= 0) continue;
         const revisions = await sink.revisionsSince(implemented);
         const latest = revisions[0];
         if (!latest) continue;
@@ -367,11 +376,31 @@ export interface ChangeRequestsEndpointSinkOptions {
  * it submits anonymously, keeps the ticket, and reads the answer with it.
  */
 export class ChangeRequestsEndpointSink implements UpstreamSink {
-  private readonly call: UpstreamCall;
+  private readonly send: UpstreamCall;
+  private seenRevision: string | undefined;
 
   constructor(options: ChangeRequestsEndpointSinkOptions) {
     if (typeof options?.call !== "function") throw new Error("ChangeRequestsEndpointSink needs a call function.");
-    this.call = options.call;
+    this.send = options.call;
+  }
+
+  /** Sends one request and keeps the revision the endpoint names on its answer (SEP section 1). */
+  private async call(method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const result = await this.send(method, params);
+    const meta = result._meta;
+    if (meta && typeof meta === "object") {
+      for (const value of Object.values(meta as Record<string, unknown>)) {
+        const revision = (value as { specVersion?: unknown } | null)?.specVersion;
+        if (typeof revision === "string" && revision.length <= 100) this.seenRevision = revision;
+      }
+    }
+    return result;
+  }
+
+  takeRevision(): string | undefined {
+    const seen = this.seenRevision;
+    this.seenRevision = undefined;
+    return seen;
   }
 
   async forward(request: UpstreamRequest): Promise<{ ref: string; url?: string }> {

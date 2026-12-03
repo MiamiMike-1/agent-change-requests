@@ -39,7 +39,7 @@ For a client or host, replace item 2 with: consent before the first submission, 
 
 ## Keeping up
 
-The draft has revisions. A server advertises the one it implements as `specVersion`, and Section 1 asks it to check the maintainers' changes feed for newer ones and tell its operator. To bring an implementation up to date, give the agent the same prompt with one line added:
+The draft has revisions. A server advertises the one it implements as `specVersion`, and Section 1 asks it to watch the maintainers' endpoint for newer ones and tell its operator. The endpoint also states its current revision in its instructions, so an agent connected to it sees the number at the start of a session. To bring an implementation up to date, give the agent the same prompt with one line added:
 
 ```text
 This [server | client] implements revision [your specVersion]. Call

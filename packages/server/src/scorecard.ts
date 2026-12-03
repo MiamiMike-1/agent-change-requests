@@ -1,4 +1,4 @@
-import type { ChangeRequestRecord, Evidence, Gap, Stage } from "./types.js";
+import type { ChangeRequestRecord, Evidence, Gap, InitiatedBy, Stage } from "./types.js";
 
 const HOUR_MS = 60 * 60 * 1000;
 const GAP_FOLLOW_UP_MS = 30 * 60 * 1000;
@@ -254,6 +254,11 @@ export interface ServerScorecard {
      * the median and the oldest, or null when none is waiting.
      */
     unconfirmedDays: { median: number | null; oldest: number | null };
+    /**
+     * Confirmed requests by what started the latest check (SEP section 11): the user, a
+     * scheduled job, ordinary use, or an agent acting on the reminder. unspecified: not said.
+     */
+    byInitiator: Record<InitiatedBy | "unspecified", number>;
   };
   /** Eligible shipped requests whose requester reported using the change. */
   adopted: number;
@@ -300,10 +305,20 @@ export function computeServerScorecard(records: ChangeRequestRecord[], options: 
       ineligible: shipped.length - eligible.length,
       principals: new Set(eligible.filter((r) => latest(r) !== undefined).map((r) => r.principal)).size,
       byEvidence: byEvidence(eligible),
+      byInitiator: byInitiator(eligible),
       unconfirmedDays: { median: waiting.length ? Math.floor(median(waiting)!) : null, oldest: waiting.length ? Math.max(...waiting) : null },
     },
     adopted: eligible.filter((r) => r.stages.adopted !== undefined).length,
   };
+}
+
+function byInitiator(records: ChangeRequestRecord[]): Record<InitiatedBy | "unspecified", number> {
+  const out: Record<InitiatedBy | "unspecified", number> = { user: 0, schedule: 0, use: 0, notice: 0, unspecified: 0 };
+  for (const r of records) {
+    const c = r.confirmations.at(-1);
+    if (c) out[c.initiatedBy ?? "unspecified"] += 1;
+  }
+  return out;
 }
 
 function byEvidence(records: ChangeRequestRecord[]): Record<Evidence | "unspecified", number> {

@@ -87,7 +87,14 @@ export interface StatusObject {
   description?: string;
   target?: Target;
   acceptanceTests?: AcceptanceTest[];
-  confirmation?: { outcome: "pass" | "fail"; confirmedAt: string; adopted?: boolean; evidence?: Evidence; testedVersion?: string };
+  confirmation?: {
+    outcome: "pass" | "fail";
+    confirmedAt: string;
+    adopted?: boolean;
+    evidence?: Evidence;
+    initiatedBy?: InitiatedBy;
+    testedVersion?: string;
+  };
   [key: string]: unknown;
 }
 
@@ -111,11 +118,19 @@ export type TestOutcome = "pass" | "fail" | "not_evaluated";
  */
 export type Evidence = "replay" | "observed" | "judgment";
 
+/**
+ * What started a check (SEP section 11): the user asked, a scheduled verification job ran
+ * it, the requester met it in ordinary use, or an agent acted on the reminder itself.
+ */
+export type InitiatedBy = "user" | "schedule" | "use" | "notice";
+
 export interface ConfirmParams {
   requestId: string;
   outcome: "pass" | "fail";
   /** What the outcome rests on. */
   evidence?: Evidence;
+  /** What started the check. */
+  initiatedBy?: InitiatedBy;
   /** The server version the requester checked, from serverInfo. */
   testedVersion?: string;
   tests?: { index: number; outcome: TestOutcome }[];
@@ -172,6 +187,8 @@ export interface ServerScorecard {
     byEvidence: Record<Evidence | "unspecified", number>;
     /** Median and oldest whole days since going live of eligible requests still unconfirmed. */
     unconfirmedDays?: { median: number | null; oldest: number | null };
+    /** Confirmed requests by what started the latest check. */
+    byInitiator?: Record<InitiatedBy | "unspecified", number>;
   };
   adopted: number;
 }

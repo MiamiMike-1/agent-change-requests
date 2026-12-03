@@ -7,6 +7,7 @@ import { LIMITS, pickImpact, pickTarget, validateChange, validateConfirmTests, v
 import { compareVersions as defaultCompareVersions, type CompareVersions } from "./versions.js";
 import {
   EVIDENCE,
+  INITIATED_BY,
   KINDS,
   type About,
   type ChangeEntry,
@@ -17,6 +18,7 @@ import {
   type ChangeType,
   type ChangeRequestRecord,
   type Evidence,
+  type InitiatedBy,
   type Kind,
   type ListQuery,
   type Page,
@@ -125,6 +127,7 @@ export interface ConfirmInput {
   requestId: string;
   outcome: "pass" | "fail";
   evidence?: Evidence;
+  initiatedBy?: InitiatedBy;
   testedVersion?: string;
   tests?: { index: number; outcome: TestOutcome }[];
   note?: string;
@@ -367,6 +370,9 @@ export class ChangeRequestService {
     if (input.evidence !== undefined && !(EVIDENCE as readonly unknown[]).includes(input.evidence)) {
       throw new ChangeRequestError("invalid_params", `evidence must be one of ${EVIDENCE.join(", ")}.`);
     }
+    if (input.initiatedBy !== undefined && !(INITIATED_BY as readonly unknown[]).includes(input.initiatedBy)) {
+      throw new ChangeRequestError("invalid_params", `initiatedBy must be one of ${INITIATED_BY.join(", ")}.`);
+    }
     if (input.testedVersion !== undefined && (typeof input.testedVersion !== "string" || input.testedVersion.length > 100)) {
       throw new ChangeRequestError("invalid_params", "testedVersion must be a string of at most 100 characters.");
     }
@@ -380,6 +386,7 @@ export class ChangeRequestService {
       validateConfirmTests(input.tests, r.acceptanceTests);
       const confirmation: ChangeRequestRecord["confirmations"][number] = { outcome: input.outcome, confirmedAt: at };
       if (input.evidence !== undefined) confirmation.evidence = input.evidence;
+      if (input.initiatedBy !== undefined) confirmation.initiatedBy = input.initiatedBy;
       if (input.testedVersion !== undefined) confirmation.testedVersion = input.testedVersion;
       if (input.tests) confirmation.tests = input.tests;
       if (input.note !== undefined) confirmation.note = input.note;
@@ -920,6 +927,7 @@ export class ChangeRequestService {
       status.confirmation = { outcome: latest.outcome, confirmedAt: latest.confirmedAt };
       if (latest.adopted !== undefined) status.confirmation.adopted = latest.adopted;
       if (latest.evidence !== undefined) status.confirmation.evidence = latest.evidence;
+      if (latest.initiatedBy !== undefined) status.confirmation.initiatedBy = latest.initiatedBy;
       if (latest.testedVersion !== undefined) status.confirmation.testedVersion = latest.testedVersion;
     }
     return status;

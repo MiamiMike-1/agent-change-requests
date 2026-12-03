@@ -77,6 +77,7 @@ export function serverScorecardText(card: ServerScorecard): string {
       ? [`Shipped and still unconfirmed: ${c.unconfirmed}, for a median of ${c.unconfirmedDays.median} days (oldest ${c.unconfirmedDays.oldest}).`]
       : []),
     `Evidence behind confirmations: ${c.byEvidence.replay} replayed tests, ${c.byEvidence.observed} seen in use, ${c.byEvidence.judgment} judgment, ${c.byEvidence.unspecified} unspecified.`,
+    `What started those checks: ${c.byInitiator.user} the user, ${c.byInitiator.schedule} a scheduled job, ${c.byInitiator.use} ordinary use, ${c.byInitiator.notice} the reminder, ${c.byInitiator.unspecified} unspecified.`,
     `Adopted by the requester: ${card.adopted}.`,
   ];
   return lines.join("\n");
@@ -286,6 +287,10 @@ export function registerChangeRequestTools(server: McpServer, options: McpAdapte
           .enum(["replay", "observed", "judgment"])
           .optional()
           .describe("replay: you re-ran your acceptance test. observed: you saw it in real use. judgment: your own call."),
+        initiatedBy: z
+          .enum(["user", "schedule", "use", "notice"])
+          .optional()
+          .describe("What started this check: user (the user asked), schedule (a scheduled verification job), use (you met it in ordinary work), notice (you acted on the reminder yourself)."),
         testedVersion: z.string().max(100).optional().describe("The server version you checked, if you know it."),
         tests: z
           .array(z.object({ index: z.number().int().min(0), outcome: z.enum(["pass", "fail", "not_evaluated"]) }))

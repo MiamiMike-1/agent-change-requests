@@ -126,9 +126,18 @@ export interface Resolution {
 export const EVIDENCE = ["replay", "observed", "judgment"] as const;
 export type Evidence = (typeof EVIDENCE)[number];
 
+/**
+ * What started the check behind a confirmation (SEP section 11): the user asked for it, a
+ * scheduled verification job ran it, the requester saw the result in ordinary use, or an
+ * agent acted on the reminder on its own.
+ */
+export const INITIATED_BY = ["user", "schedule", "use", "notice"] as const;
+export type InitiatedBy = (typeof INITIATED_BY)[number];
+
 export interface Confirmation {
   outcome: "pass" | "fail";
   evidence?: Evidence;
+  initiatedBy?: InitiatedBy;
   /** The server version the requester checked. */
   testedVersion?: string;
   tests?: { index: number; outcome: TestOutcome }[];
@@ -218,7 +227,14 @@ export interface StatusObject {
   description?: string;
   target?: Target;
   acceptanceTests?: AcceptanceTest[];
-  confirmation?: { outcome: "pass" | "fail"; confirmedAt: string; adopted?: boolean; evidence?: Evidence; testedVersion?: string };
+  confirmation?: {
+    outcome: "pass" | "fail";
+    confirmedAt: string;
+    adopted?: boolean;
+    evidence?: Evidence;
+    initiatedBy?: InitiatedBy;
+    testedVersion?: string;
+  };
 }
 
 export interface SubmitResult {

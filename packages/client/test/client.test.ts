@@ -189,6 +189,37 @@ describe("safe replay (SEP section 11)", () => {
     return { ...ctx, requestId: filed.result.requestId };
   }
 
+  // The field-test incident: session A files and disappears, session B (an unrelated
+  // checker) reads the inbox and writes nothing, and session C starts with an empty ledger
+  // and no hint, finds the pending request, and checks it.
+  for (const fixed of [true, false]) {
+    it(`survives the lost requester and the cleared notice, reporting ${fixed ? "pass with the fix" : "fail without it"}`, async () => {
+      const ctx = await setup();
+      const filed = await ctx.cr.submit(gap); // session A
+      if (!filed.submitted) throw new Error("not submitted");
+      ctx.state.fixed = fixed;
+      await ctx.service.transition(filed.result.requestId, { status: "shipped", resolution: { availability: "all", workaroundObsolete: true } });
+      const session = (options: Partial<ChangeRequestsClientOptions> = {}) =>
+        new ChangeRequestsClient(ctx.client, { extensionId: EXT, serverName: "Invoices", ledger: new MemoryLedger(), consent: true, ephemeral: false, ...options });
+
+      const checker = session(); // session B: reads the inbox, clearing the update, and moves on
+      await checker.list({});
+      expect((await ctx.service.notices("user_a")).updates).toBe(0);
+      expect((await ctx.service.listAll()).items[0]!.confirmations).toEqual([]);
+
+      const verifier = session({ trustReadOnlyHints: true }); // session C
+      const digest = await verifier.verificationDigest();
+      expect(digest).toMatchObject({ pending: 1, workaroundsToRetire: 1, requestIds: [filed.result.requestId] });
+      expect(await verifier.confirmShipped()).toEqual([{ requestId: filed.result.requestId, outcome: fixed ? "pass" : "fail" }]);
+      expect((await ctx.service.listAll()).items[0]!.confirmations.at(-1)).toMatchObject({
+        outcome: fixed ? "pass" : "fail",
+        evidence: "replay",
+        initiatedBy: "schedule",
+      });
+      expect(await verifier.verificationDigest()).toBeNull();
+    });
+  }
+
   it("lets a later session with an empty ledger check every shipped request, using the tests the server returns", async () => {
     const { client, service, requestId } = await shippedRequest();
     const later = new ChangeRequestsClient(client, {

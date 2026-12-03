@@ -66,6 +66,8 @@ const { modelContent } = await changeRequests.inspect(raw);
 
 The changes line from SEP section 12 ("N changes may affect your use of this server. Call whats_new to see them.") is carried the same way, after the update line: the server's own line, or one built from `_meta.changes` naming `whatsNewToolName` or the server's `whats_new`. `changesNoticeLine(result)` returns it alone, and `inspect()` returns it as `changesNotice` with the count as `changes`.
 
+The reminder to confirm from SEP section 7 ("N of your shipped change requests have not been checked yet. ...") goes between the two, by the same rules, built from `_meta.unconfirmed` when the server's line is missing. `confirmNoticeLine(result)` returns it alone, and `inspect()` returns it as `confirmNotice` with the count as `unconfirmed`. `retestAndConfirm()` on each shipped request answers it.
+
 After a request ships:
 
 ```ts

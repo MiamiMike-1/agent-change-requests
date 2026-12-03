@@ -92,6 +92,13 @@ export interface ServiceOptions {
    * agents. The server scorecard (SEP section 13) never counts their requests as confirmed.
    */
   isOperatorPrincipal?: (principal: string) => boolean;
+  /**
+   * Days after a request goes live during which the server reminds its requester to
+   * confirm it (SEP section 7). The reminder starts once the requester has read the
+   * shipped request and stops on confirmation, on dismissal, or after this many days.
+   * Default 30. 0 turns the reminder off.
+   */
+  confirmReminderDays?: number;
   /** Clock and id hooks, for tests. */
   now?: () => Date;
   newId?: () => string;
@@ -155,9 +162,13 @@ export interface PublishChangeInput {
   changeRequestIds?: string[];
 }
 
-/** Counts for the notice: unread request updates, and unread breaking or deprecated changes. */
+/**
+ * Counts for the notice: unread request updates, shipped requests read but not yet
+ * confirmed, and unread breaking or deprecated changes.
+ */
 export interface NoticeCounts {
   updates: number;
+  unconfirmed: number;
   changes: number;
 }
 
@@ -179,6 +190,7 @@ export class ChangeRequestService {
   private readonly dailyCap: number;
   private readonly isShared: (principal: string) => boolean;
   private readonly isOperatorPrincipal: ((principal: string) => boolean) | undefined;
+  private readonly confirmReminderDays: number;
   private readonly onEvent?: (event: ChangeEvent) => void | Promise<void>;
   private readonly listeners = new Set<(event: ChangeEvent) => void | Promise<void>>();
   private readonly specTargets: Set<string>;
@@ -201,6 +213,11 @@ export class ChangeRequestService {
     this.compare = options.compareVersions ?? defaultCompareVersions;
     this.isShared = options.isSharedCredential ?? (() => false);
     this.isOperatorPrincipal = options.isOperatorPrincipal;
+    const days = options.confirmReminderDays ?? 30;
+    if (typeof days !== "number" || !Number.isFinite(days) || days < 0) {
+      throw new TypeError("confirmReminderDays must be a number of days, 0 or more.");
+    }
+    this.confirmReminderDays = days;
     if (options.onEvent) this.onEvent = options.onEvent;
     this.specTargets = new Set([...EXTENSION_TOOL_NAMES, ...(options.specTargets ?? [])]);
     this.now = options.now ?? (() => new Date());
@@ -390,9 +407,57 @@ export class ChangeRequestService {
     return unread.filter((c) => this.visibleTo(c, principal) && (c.breaking || c.type === "deprecated")).length;
   }
 
-  /** Both notice counts at once. */
+  /**
+   * How many of this principal's shipped requests it has read but not confirmed, within
+   * confirmReminderDays of going live (SEP section 7, the reminder after pickup). A request
+   * whose update is still unread is left out, because the update notice already covers it.
+   * 0 for anonymous callers, shared credentials, and when the reminder is off.
+   */
+  async pendingConfirmations(principal: string | null | undefined): Promise<number> {
+    if (this.confirmReminderDays === 0 || !this.hasInbox(principal)) return 0;
+    return (await this.awaitingConfirmation(principal)).length;
+  }
+
+  /**
+   * Stops the reminder for the shipped requests it counts now (SEP section 7: the
+   * principal can turn the notice off). Requests that ship later can still be counted.
+   * Returns how many requests it covered.
+   */
+  async dismissConfirmReminder(principal: string | null | undefined): Promise<number> {
+    const who = this.requireInbox(principal);
+    const due = await this.awaitingConfirmation(who);
+    for (const record of due) {
+      await this.mutate(record.requestId, (r) => {
+        r.confirmReminderOff = true;
+      });
+    }
+    return due.length;
+  }
+
+  private async awaitingConfirmation(principal: string): Promise<ChangeRequestRecord[]> {
+    const cutoff = this.now().getTime() - this.confirmReminderDays * 86_400_000;
+    const due: ChangeRequestRecord[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await this.store.list(principal, { status: ["shipped"], limit: 100, ...(cursor ? { cursor } : {}) });
+      for (const r of page.items) {
+        if (!r.pickedUp || r.unread || r.confirmReminderOff || r.confirmations.length > 0) continue;
+        const live = Date.parse(r.stages.live ?? r.stages.published ?? r.updatedAt);
+        if (Number.isNaN(live) || live < cutoff) continue;
+        due.push(r);
+      }
+      cursor = page.nextCursor;
+    } while (cursor);
+    return due;
+  }
+
+  /** All notice counts at once. */
   async notices(principal: string | null | undefined): Promise<NoticeCounts> {
-    return { updates: await this.pendingUpdates(principal), changes: await this.pendingChanges(principal) };
+    return {
+      updates: await this.pendingUpdates(principal),
+      unconfirmed: await this.pendingConfirmations(principal),
+      changes: await this.pendingChanges(principal),
+    };
   }
 
   /**

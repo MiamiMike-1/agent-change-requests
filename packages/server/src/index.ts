@@ -35,7 +35,16 @@ export {
   type ServerScorecard,
   type ServerScorecardOptions,
 } from "./scorecard.js";
-export { applyNotices, applyUpdateNotice, changesNoticeLine, noticeMeta, updateNoticeLine, type NoticeOptions } from "./notice.js";
+export {
+  applyNotices,
+  applyUpdateNotice,
+  changesNoticeLine,
+  noticeMeta,
+  unconfirmedNoticeLine,
+  updateNoticeLine,
+  type NoticeCountsLike,
+  type NoticeOptions,
+} from "./notice.js";
 export {
   checkHealth,
   healthResponse,

@@ -54,10 +54,12 @@ describe("installChangeRequests", () => {
     expect(another._meta).toEqual({ [EXT]: { updates: 1 } });
     const listed = await call("changeRequests/list", { status: ["shipped"] });
     expect(listed.requests).toHaveLength(1);
-    expect(listed._meta).toBeUndefined(); // reading the inbox cleared the update
+    // Reading the inbox cleared the update; the reminder to confirm takes its place.
+    expect(listed._meta).toEqual({ [EXT]: { unconfirmed: 1 } });
 
     const confirmed = await call("changeRequests/confirm", { requestId, outcome: "pass" });
     expect(confirmed.confirmation).toMatchObject({ outcome: "pass" });
+    expect(confirmed._meta).toBeUndefined();
 
     const other = await call("changeRequests/submit", request({ idempotencyKey: "k2" }));
     expect(await call("changeRequests/withdraw", { requestId: other.requestId })).toMatchObject({ status: "withdrawn" });

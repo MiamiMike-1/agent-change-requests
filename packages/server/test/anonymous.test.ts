@@ -47,7 +47,7 @@ describe("anonymous callers (SEP section 3)", () => {
     expect(await reason(service.list(null))).toBe("unauthenticated");
     expect(await reason(service.withdraw(null, filed.requestId))).toBe("unauthenticated");
     expect(await reason(service.confirm(null, { requestId: filed.requestId, outcome: "pass" }))).toBe("unauthenticated");
-    expect(await service.notices(null)).toEqual({ updates: 0, changes: 0 });
+    expect(await service.notices(null)).toEqual({ updates: 0, unconfirmed: 0, changes: 0 });
     expect(await service.pendingUpdates(ANONYMOUS_PRINCIPAL)).toBe(0);
     // The shipped status still reads through the ticket.
     expect((await service.get(null, filed.requestId, filed.ticket)).status).toBe("shipped");

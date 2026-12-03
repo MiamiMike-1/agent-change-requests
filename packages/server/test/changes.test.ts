@@ -121,7 +121,7 @@ describe("changes feed (SEP section 12)", () => {
     await service.publishChange({ version: "1.1.0", type: "added", summary: "New tool." });
     await service.publishChange({ version: "1.1.0", type: "deprecated", summary: "export_csv is deprecated.", removeAfter: "2027-02-01" });
     await service.publishChange({ version: "1.1.0", type: "changed", breaking: true, summary: "list_things pages by 20." });
-    expect(await service.notices("user_a")).toEqual({ updates: 0, changes: 2 });
+    expect(await service.notices("user_a")).toEqual({ updates: 0, unconfirmed: 0, changes: 2 });
     expect(await service.pendingChanges(null)).toBe(0);
 
     await service.changes("user_a", { sinceVersion: "1.1.0" });

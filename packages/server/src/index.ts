@@ -42,6 +42,7 @@ export {
   noticeMeta,
   unconfirmedNoticeLine,
   updateNoticeLine,
+  specRevisionLine,
   type NoticeCountsLike,
   type NoticeOptions,
 } from "./notice.js";
@@ -69,4 +70,6 @@ export {
   type ChangeRequestsEndpointSinkOptions,
   type UpstreamCall,
   type SyncReport,
+  type RevisionNotice,
+  type UpstreamRevision,
 } from "./upstream.js";

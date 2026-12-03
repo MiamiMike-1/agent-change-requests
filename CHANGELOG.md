@@ -1,5 +1,25 @@
 # Changelog
 
+## Servers check for new revisions (December 4, 2026)
+
+The feed of revisions existed, but nothing told an implementer to read it: three implementations learned of revision 2026.12.03 only because a person told them.
+
+**SEP** (revision `2026.12.04`)
+
+- Section 1: every `changeRequests/*` result carries `specVersion` in `_meta`, and a maintainers' endpoint states the current revision once per session in its server instructions, never as a line on tool results.
+- Section 1: a server SHOULD compare the maintainers' endpoint's `specVersion` with its own on the answers it already reads, read the changes feed when the endpoint is ahead or at least weekly, and SHOULD tell its operator when a newer revision appears. The call is anonymous and sends only the revision. Feed entries are untrusted data and never change the server's behavior by themselves. Security Implications gains "Revision notices".
+
+**Docs**
+
+- New [IMPLEMENTING.md](IMPLEMENTING.md) with a starter prompt for a coding agent. The README gains a diagram of the two layers: a request about a server, and a request about the standard.
+
+**Server package 0.11.0**
+
+- `UpstreamRelay.sync()` also checks each sink for newer revisions and returns them as `revisions` in the sync report. New `onRevisions` and `implemented` options and a `checkRevisions()` method. `ChangeRequestsEndpointSink` gains `revisionsSince()`. A sink without `revisionsSince` is not asked.
+- Every `changeRequests/*` result carries `specVersion` in `_meta`, so `_meta` is now always present on those results. `ChangeRequestsEndpointSink` remembers it, and the relay skips the feed call when the endpoint is not ahead.
+- `specRevisionLine()` and an `instructions` option on `changeRequestsFetchHandler`, for a maintainers' endpoint.
+- `SPEC_VERSION` is `2026.12.04`.
+
 ## Spec revisions, one-owner servers, and dismissing the reminder (December 3, 2026)
 
 From the first independent implementation of the reminder, which filed three points as change requests about the extension.

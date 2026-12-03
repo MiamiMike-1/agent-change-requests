@@ -16,6 +16,12 @@ export interface ChangeRequestsFetchOptions extends Omit<ChangeRequestsOptions, 
   store: ChangeRequestStore;
   /** The MCP server's name and version. Default: appName and "1.0.0". */
   serverInfo?: { name: string; version: string };
+  /**
+   * The server's instructions, which a client shows its model once per session. A
+   * maintainers' endpoint passes specRevisionLine() here so that every caller sees the
+   * extension's current revision (SEP section 1).
+   */
+  instructions?: string;
   /** Register the app's own tools on each request's server, after the extension is installed. */
   configure?: (server: McpServer, installed: InstalledChangeRequests) => void;
   /** The largest request body accepted, in bytes. Default 65536. Larger bodies get 413. */
@@ -79,7 +85,7 @@ export function changeRequestsFetchHandler(options: ChangeRequestsFetchOptions):
   handler: (request: Request) => Promise<Response>;
   service: ChangeRequestService;
 } {
-  const { store, serverInfo, configure, maxBodyBytes = 65_536, allow, ...rest } = options;
+  const { store, serverInfo, instructions, configure, maxBodyBytes = 65_536, allow, ...rest } = options;
   const info = serverInfo ?? { name: options.appName, version: "1.0.0" };
   const service = new ChangeRequestService({ ...rest, store, currentVersion: rest.currentVersion ?? info.version });
 
@@ -94,7 +100,7 @@ export function changeRequestsFetchHandler(options: ChangeRequestsFetchOptions):
     const body = await incoming.arrayBuffer();
     if (body.byteLength > maxBodyBytes) return refuse(413, "Request body too large.");
     const request = new Request(incoming.url, { method: "POST", headers: incoming.headers, body });
-    const server = new McpServer(info);
+    const server = new McpServer(info, instructions ? { instructions } : undefined);
     const installed = installChangeRequests(server, { ...rest, service });
     configure?.(server, installed);
     const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });

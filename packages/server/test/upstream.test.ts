@@ -5,6 +5,7 @@ import { ResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { describe, expect, it } from "vitest";
 import { installChangeRequests } from "../src/middleware.js";
 import { ChangeRequestsEndpointSink, GitHubIssueSink, issueBody, UpstreamRelay, upstreamRequest, type UpstreamRequest, type UpstreamSink, type UpstreamState } from "../src/upstream.js";
+import { SPEC_VERSION } from "../src/types.js";
 import { makeService, request } from "./helpers.js";
 
 class FakeSink implements UpstreamSink {
@@ -224,7 +225,7 @@ describe("UpstreamRelay", () => {
     sink.states.set("o/r#1", { state: "shipped", url: "https://github.com/o/r/issues/1", at: "2026-01-06T00:00:00.000Z" });
     sink.states.set("o/r#2", { state: "declined", reason: "it is not planned" });
     const report = await relay.sync();
-    expect(report).toEqual({ checked: 3, shipped: [a.requestId], declined: [b.requestId] });
+    expect(report).toEqual({ checked: 3, shipped: [a.requestId], declined: [b.requestId], revisions: [] });
 
     const shipped = await service.get("user_a", a.requestId);
     expect(shipped.status).toBe("shipped");
@@ -282,6 +283,63 @@ describe("GitHubIssueSink", () => {
   });
 });
 
+describe("revision check", () => {
+  class RevisionSink extends FakeSink {
+    asked: string[] = [];
+    list: { version: string; type: string; breaking: boolean; summary: string }[] = [];
+    async revisionsSince(since: string) {
+      this.asked.push(since);
+      return this.list;
+    }
+  }
+
+  it("asks the extension's sink from this package's revision and reports newer ones on sync", async () => {
+    const { service } = makeService();
+    const sink = new RevisionSink();
+    const told: string[] = [];
+    const relay = new UpstreamRelay({ service, sinks: { [EXT]: sink }, extensionId: EXT, onRevisions: (n) => void told.push(n.latest) });
+
+    expect((await relay.sync()).revisions).toEqual([]);
+    expect(sink.asked).toEqual([SPEC_VERSION]);
+    expect(told).toEqual([]);
+
+    sink.list = [
+      { version: "2099.01.02", type: "changed", breaking: true, summary: "A rule changed." },
+      { version: "2099.01.02", type: "added", breaking: false, summary: "A field was added." },
+    ];
+    const report = await relay.sync();
+    expect(report.revisions).toEqual([{ extension: EXT, implemented: SPEC_VERSION, latest: "2099.01.02", breaking: 1, revisions: sink.list }]);
+    expect(told).toEqual(["2099.01.02"]);
+  });
+
+  it("uses the operator's own revision, skips extensions with none, and can be turned off", async () => {
+    const { service } = makeService();
+    const own = new RevisionSink();
+    const other = new RevisionSink();
+    const off = new RevisionSink();
+    const relay = new UpstreamRelay({
+      service,
+      sinks: { [EXT]: own, "com.example/other": other, "com.example/off": off },
+      extensionId: "com.example/off",
+      implemented: { [EXT]: "2026.12.03", "com.example/off": false },
+    });
+    await relay.checkRevisions();
+    expect(own.asked).toEqual(["2026.12.03"]);
+    expect(other.asked).toEqual([]);
+    expect(off.asked).toEqual([]);
+  });
+
+  it("reports a failed check through onError and still returns the sync report", async () => {
+    const { service } = makeService();
+    const sink = new RevisionSink();
+    sink.revisionsSince = async () => { throw new Error("feed down"); };
+    const errors: string[] = [];
+    const relay = new UpstreamRelay({ service, sinks: { [EXT]: sink }, extensionId: EXT, onError: (_e, id) => errors.push(id) });
+    expect((await relay.sync()).revisions).toEqual([]);
+    expect(errors).toEqual([`revisions:${EXT}`]);
+  });
+});
+
 describe("ChangeRequestsEndpointSink", () => {
   /** The maintainers' side: a server that speaks the extension and accepts anonymous callers. */
   async function maintainers(anonymous = true) {
@@ -299,6 +357,56 @@ describe("ChangeRequestsEndpointSink", () => {
       client.request({ method, params } as never, ResultSchema) as Promise<Record<string, unknown>>;
     return { upstream: installed.service, call };
   }
+
+  it("reads the maintainers' changes feed for revisions newer than the one implemented", async () => {
+    const { upstream, call } = await maintainers();
+    for (const [version, type, summary] of [["2026.01.01", "added", "First."], ["2026.02.01", "changed", "Second,\nover two lines."], ["2026.02.01", "removed", "Third."]] as const) {
+      await upstream.publishChange({ version, type, summary });
+    }
+    const sink = new ChangeRequestsEndpointSink({ call });
+    const newer = await sink.revisionsSince("2026.01.01");
+    expect(newer.map((r) => [r.version, r.type, r.breaking, r.summary])).toEqual([
+      ["2026.02.01", "removed", true, "Third."],
+      ["2026.02.01", "changed", false, "Second, over two lines."],
+    ]);
+    expect(await sink.revisionsSince("2026.02.01")).toEqual([]);
+
+    const { service } = makeService();
+    const relay = new UpstreamRelay({ service, sinks: { [EXT]: sink }, extensionId: EXT, implemented: { [EXT]: "2026.01.01" } });
+    const [notice] = (await relay.sync()).revisions;
+    expect(notice).toMatchObject({ extension: EXT, implemented: "2026.01.01", latest: "2026.02.01", breaking: 1 });
+  });
+
+  it("skips the feed when an answer it just read names a revision no newer than its own", async () => {
+    const { upstream, call } = await maintainers();
+    await upstream.publishChange({ version: "2099.01.01", type: "added", summary: "Later." });
+    const methods: string[] = [];
+    const counted = (method: string, params: Record<string, unknown>) => {
+      methods.push(method);
+      return call(method, params);
+    };
+    const sink = new ChangeRequestsEndpointSink({ call: counted });
+    const { service } = makeService();
+    const relay = new UpstreamRelay({ service, sinks: { [EXT]: sink }, extensionId: EXT });
+    const { requestId } = await service.submit("user_a", specRequest());
+    await relay.forward(requestId);
+
+    // The endpoint's answers carry its revision, which is this package's own.
+    expect((await relay.sync()).revisions).toEqual([]);
+    expect(methods).toEqual(["changeRequests/submit", "changeRequests/get"]);
+
+    // With nothing read since, the relay has to ask the feed.
+    methods.length = 0;
+    await service.transition(requestId, { status: "declined", message: "Closed here." });
+    expect((await relay.sync()).revisions.map((n) => n.latest)).toEqual(["2099.01.01"]);
+    expect(methods).toEqual(["changeRequests/changes"]);
+
+    // A server that implements an older revision is told by the answer itself.
+    const behind = new UpstreamRelay({ service, sinks: { [EXT]: sink }, extensionId: EXT, implemented: { [EXT]: "2026.01.01" } });
+    const again = await service.submit("user_a", specRequest({ title: "Another" }));
+    await behind.forward(again.requestId);
+    expect((await behind.sync()).revisions).toHaveLength(1);
+  });
 
   it("relays with no credential and carries the maintainers' answer back", async () => {
     const { upstream, call } = await maintainers();
@@ -327,7 +435,7 @@ describe("ChangeRequestsEndpointSink", () => {
       resolution: { availability: "all", changelogUri: "https://example.com/changes#1" },
     });
     await upstream.transition(two.requestId, { status: "declined", message: "Out of scope for version 1." });
-    expect(await relay.sync()).toEqual({ checked: 2, shipped: [a.requestId], declined: [b.requestId] });
+    expect(await relay.sync()).toEqual({ checked: 2, shipped: [a.requestId], declined: [b.requestId], revisions: [] });
     expect((await service.get("user_a", a.requestId)).resolution).toEqual({
       availability: "all",
       changelogUri: "https://example.com/changes#1",

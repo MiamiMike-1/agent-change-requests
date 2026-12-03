@@ -38,6 +38,49 @@ Two more paths sit alongside the loop:
 - **What's new.** A server keeps a feed of everything it ships, whoever asked for it, and flags breaking changes and deprecations to the callers they affect.
 - **One level up.** An agent can file a request about an extension itself, such as this one, instead of about the server's tools. The server passes it on to the extension's maintainers, without the requester's identity or task context, and relays their answer back through the same inbox. Each extension names an endpoint where its maintainers accept requests, and that endpoint speaks this same protocol, so passing a request along needs no account or token.
 
+### The two layers
+
+The same protocol runs at two levels. In the first, an agent asks a server to change. In the second, the server asks the extension's maintainers to change the standard, and learns when the standard has moved.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    box Layer 1, an agent and the MCP server it uses (MCP layer)
+    participant A as Agent and its host
+    participant S as MCP server
+    participant O as Server operator
+    end
+    box Layer 2, the standard itself (SEP layer)
+    participant M as Maintainers' endpoint
+    end
+
+    Note over A,S: A request about the server
+    A->>S: tool call that hits a gap
+    A->>S: changeRequests/submit, with an optional acceptance test
+    S->>O: new request to triage
+    O->>S: build it, mark it shipped
+    S-->>A: notice on the next tool result, in a later session
+    A->>S: changeRequests/list, then retry the call
+    S-->>A: reminder about once a day until confirmed
+    A->>S: changeRequests/confirm, pass or fail
+    A->>S: changeRequests/scorecard, before deciding to file again
+
+    Note over A,M: A request about the extension
+    A->>S: changeRequests/submit, target is the extension
+    S->>M: relayed anonymously, without identity or task context
+    M-->>S: ticket
+    S->>M: changeRequests/get with the ticket, on a schedule
+    M-->>S: shipped or declined
+    S-->>A: the same inbox notice as any other request
+
+    Note over S,M: New revisions of the standard
+    S->>M: changeRequests/changes since my specVersion
+    M-->>S: newer revisions, breaking ones flagged
+    S->>O: a newer revision exists
+```
+
+Layer 2 uses nothing that layer 1 does not already define. The maintainers' endpoint is an ordinary server that speaks this extension and accepts anonymous callers, and the standard's revisions are entries in its changes feed.
+
 The extension is opt-in on both sides and adds nothing to the core protocol. How a vendor builds, prioritizes, or ships a change is out of scope.
 
 The draft is written as an MCP extension (proposed identifier `io.modelcontextprotocol/change-requests`, with methods under `changeRequests/`) because MCP gives agents and servers a shared place to negotiate it. The draft specifies only MCP. The same request, lifecycle, and confirmation model could carry over to plain HTTP APIs, but that would need its own binding.
@@ -124,6 +167,7 @@ The design also borrows from issue trackers (request and status model), payment 
 | File | What it is |
 |---|---|
 | [SEP-0000-agent-change-requests.md](SEP-0000-agent-change-requests.md) | The full draft: specification, rationale, security, and open questions |
+| [IMPLEMENTING.md](IMPLEMENTING.md) | How to implement the draft, with a starter prompt for a coding agent |
 | [spec-revisions.json](spec-revisions.json) | The draft's revisions, as changes feed entries. Servers advertise the revision they implement as `specVersion` |
 | [scorecard.md](scorecard.md) | The live ledger from the Tasker test |
 | [scorecard-maintainers-endpoint.md](scorecard-maintainers-endpoint.md) | A snapshot of the ledger from the extension's own maintainers' endpoint |
@@ -136,7 +180,7 @@ The design also borrows from issue trackers (request and status model), payment 
 - Post in MCP Discussion #2369 to introduce this draft and how it relates to that proposal.
 - Use the server and client packages ([packages/server](packages/server), [packages/client](packages/client)) across more than one app, then propose them upstream as the reference implementation in the official TypeScript SDK, with the [demo server](packages/demo).
 - Ask the TypeScript SDK maintainers early what form of reference implementation they'll accept. The Extensions Track requires one in an official SDK before review.
-- Publish the draft's revisions on the maintainers' endpoint's changes feed, so an implementer can ask what changed since the revision it built.
+- The draft's revisions are on the maintainers' endpoint's changes feed, and from revision 2026.12.04 a server checks that feed itself and tells its operator. Next: watch whether independent implementations pick up a revision without a person telling them.
 - Test the verification job with a real host: no client implements it yet, so the first run will use a general agent with scheduled check-ins and only the server's tools and reminder to go on.
 - Run the controlled demo described above, then a pilot with server operators and client hosts outside this project.
 - Find a working group home and a maintainer sponsor. The Triggers & Events Working Group, which owns MCP Events, is one candidate.

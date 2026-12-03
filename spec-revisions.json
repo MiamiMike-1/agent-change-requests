@@ -2,6 +2,30 @@
   "about": "Revisions of the Agent Change Requests draft, newest first. Each entry has the shape of a changes feed entry (SEP section 12), so the maintainers' endpoint can publish it as is. `version` is the value servers advertise as `specVersion` (SEP section 1). Drafts before 2026.12.03 were not versioned; CHANGELOG.md has their history.",
   "revisions": [
     {
+      "version": "2026.12.04",
+      "type": "added",
+      "summary": "Servers add specVersion to _meta on the result of every changeRequests method, and a maintainers' endpoint states the current revision in its server instructions (Section 1).",
+      "changed": [
+        {
+          "type": "extension",
+          "name": "io.modelcontextprotocol/change-requests",
+          "component": "spec"
+        }
+      ]
+    },
+    {
+      "version": "2026.12.04",
+      "type": "added",
+      "summary": "Servers should compare the maintainers' endpoint's specVersion with their own, read its changes feed when it is ahead or at least weekly, and tell their operator (Section 1).",
+      "changed": [
+        {
+          "type": "extension",
+          "name": "io.modelcontextprotocol/change-requests",
+          "component": "spec"
+        }
+      ]
+    },
+    {
       "version": "2026.12.03",
       "type": "added",
       "summary": "Servers advertise specVersion in the settings object (Section 1).",

@@ -55,7 +55,7 @@ Most of these rules are adapted from MCP Discussion #2369, credited below.
 
 ## Evidence so far
 
-I've been running an informal version of this loop on Tasker, my own task app, which has its own MCP server. A Claude agent that manages my task list through Tasker asks for changes when it hits a gap. I approve them, Claude Code builds them in the app's repo, and the requesting agent tests the result itself once it's live.
+I've been running an informal version of this loop on Tasker, my own task app, which has its own MCP server. A Claude agent that manages my task list through Tasker asks for changes when it hits a gap. I approve them, and Claude Code builds them in the app's repo. The requesting agent is meant to test the result itself once it's live. So far it mostly hasn't (see below).
 
 Numbers as of November 30, 2026 (full ledger and running numbers in [scorecard.md](scorecard.md#running-numbers-november-30-2026)):
 
@@ -82,15 +82,29 @@ Three lessons from the test changed how I think about the design:
 
 **Limits of this evidence.** This is one server, one user, one agent, and 15 requests, 7 of them filed by me. Tasker has implemented the draft since Tasker MCP 1.3.0 (`com.rocketproforma/change-requests`), but the first 8 requests were made in conversation before that, with no structured request object, acceptance tests, or principal-scoped inbox. It shows the loop is workable. It does not show that the protocol works across vendors.
 
+**What the evidence shows, and what it doesn't yet.** It is strongest on the first half of the loop: agents find actionable problems, and fixes ship fast. The second half, a later session verifying the fix, is the part still to prove:
+
+- On Tasker, all 3 confirmations and all 4 adoptions are on the first 8 requests, which were entered after the fact from conversations. The 6 later requests that shipped were all picked up by the requesting agent, and none has been confirmed or adopted (checked against the live ledger on December 3, 2026).
+- On the maintainers' endpoint, pickup wasn't measured on anonymous ticket reads, and anonymous confirmation isn't supported. The ledger can't tell whether the three reporting agents checked back.
+- In the [recorded Claude Code run](packages/demo/recordings/claude-code-2026-11-25), the second session found the fix by reading the tool's updated schema, not through the update notice, and the third confirmed only after its prompt named the request.
+
+The next test is a controlled run: a fix that leaves the schema unchanged, a fresh session with no hint, and a second case where the server claims a fix that still fails, which the requester should catch.
+
 ## Prior art
 
-Nothing I've found is two-way yet.
+Several projects have implemented agent feedback, and DocSpring's Standard Support has shown two-way agent support. I found no numbered MCP SEP that pairs a change request with a requester-supplied acceptance test and post-shipment verification. That is what this draft asks MCP to standardize.
+
+- [Standard Support](https://standardsupport.dev/) (November 2026), from DocSpring, is the closest working system. It is an unofficial MCP extension (`dev.standardsupport/support`), also served over REST, with tickets owned by the customer's account, polling for replies, and a requester reply of `resolved` or `still_broken` that reopens the ticket. It has no acceptance tests, and conformance is self-declared. Its spec is CC0.
+- [Emic](https://emic.sh/spec) (July 2026) publishes an open agent-feedback format for friction, bugs, and feature requests with expected and actual behavior and the calls attempted. It accepts the #2369 payload.
+- [Feedback.now](https://feedback.now/) defines an open HTTP protocol for agent feedback, with a discovery document at `/.well-known/agent-feedback.json` and receipts the agent can poll. It is a starting point for the draft's open question about an HTTP binding.
+- [Issue #1877](https://github.com/modelcontextprotocol/modelcontextprotocol/issues/1877) (November 2025), moved to [Discussion #1879](https://github.com/modelcontextprotocol/modelcontextprotocol/discussions/1879), proposed per-response thumbs-up and thumbs-down feedback on tool results. #2369 cites it as narrower prior work.
 
 - [MCP Discussion #2369](https://github.com/modelcontextprotocol/modelcontextprotocol/discussions/2369) (March 2026), by Darien Kindlund, proposes opt-in client experience feedback and has a full SEP draft. The client's model reviews a session and sends anonymized observations about tool design to the server's maintainers. It is the closest cross-vendor work, and the two proposals are complementary: that one covers anonymous, batched telemetry, and this one covers identified requests that get an answer. This draft adopts several of its privacy rules and uses its own namespace so the two don't collide.
 - [Sanity](https://www.sanity.io/blog/how-to-get-product-feedback-from-agents) (June 2026), [Medusa](https://medusajs.com/blog/two-things-every-mcp-author-should-add) (July 2026), [Netlify](https://www.netlify.com/changelog/2026-11-03-agents-can-send-netlify-feedback/) (November 2026), and [Vercel](https://vercel.com/docs/agent-resources/vercel-mcp/tools/documentation/submit_feedback) each ship a feedback tool on their own MCP server. [Fly.io](https://fly.io/changelog/agents-can-now-send-us-feedback/) (November 2026) does the same through its REST API. [Clerk](https://clerk.com/changelog/2026-10-23-agent-feedback) (October 2026) ships a feedback tool that any MCP server built with Clerk can add. In every case the agent gets an acknowledgment and nothing comes back when a fix ships.
 - [LaunchDarkly](https://launchdarkly.com/blog/stories-from-the-factory-floor-empowering-agents-with-launchdarkly-mcp-tools/) (July 2026) reports more than 100 triaged tickets and merged pull requests from about a week of agent complaints, which shows the build side of the loop at volume.
 - A [friction ledger gist](https://gist.github.com/markalosey/8ea04b76024dcb7824558e365b663253) (November 2026) describes an internal multi-agent system where agents file structured friction reports with FMEA-style severity, detectability, and a reviewed list of failure modes. It is one-way and inside one team, but this draft borrows its `failureMode`, `detectability`, and cause-as-hypothesis fields.
-- [MCP Events (SEP-3415)](https://modelcontextprotocol.io/seps/3415-events-extension) is a general way for servers to deliver events to clients. It isn't about feedback. This draft uses it as the push channel for status changes.
+- [MCP Events (SEP-3415)](https://modelcontextprotocol.io/seps/3415-events-extension), now Final, is a general way for servers to deliver events to clients. It isn't about feedback. This draft uses it as the push channel for status changes. The Tasks extension (SEP-2663, also Final) is the precedent for durable handles that outlive a session.
+- [Pact Broker](https://docs.pact.io/pact_broker/overview) is the closest precedent for the test itself: a consumer publishes the interactions it expects, the provider verifies them, and the broker records the result against the contract and the versions checked. The [OSLC Change Management](https://docs.oasis-open-projects.org/oslc-op/cm/v3.0/os/change-mgt-vocab.html) vocabulary (an OASIS Standard) already keeps `fixed`, `verified`, and `closed` apart, as this draft keeps `shipped` apart from confirmation.
 
 The design also borrows from issue trackers (request and status model), payment APIs (idempotency keys), and the MCP Tasks extension (durable handles that outlive a session).
 
@@ -109,8 +123,10 @@ The design also borrows from issue trackers (request and status model), payment 
 
 - Post in MCP Discussion #2369 to introduce this draft and how it relates to that proposal.
 - Use the server and client packages ([packages/server](packages/server), [packages/client](packages/client)) across more than one app, then propose them upstream as the reference implementation in the official TypeScript SDK, with the [demo server](packages/demo).
+- Ask the TypeScript SDK maintainers early what form of reference implementation they'll accept. The Extensions Track requires one in an official SDK before review.
+- Run the controlled demo described above, then a pilot with server operators and client hosts outside this project.
 - Find a working group home and a maintainer sponsor. The Triggers & Events Working Group, which owns MCP Events, is one candidate.
-- Invite the vendors above to co-author, since they've already proven the demand.
+- Invite the projects above to co-author, since they've already proven the demand, and publish a field mapping from this request object to Standard Support, Emic, and #2369.
 
 ## Feedback
 

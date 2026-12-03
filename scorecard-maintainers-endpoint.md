@@ -39,4 +39,4 @@ Dates are in UTC; ~ marks an approximate time.
 1. Requests 1 and 2 were our own tests while bringing the endpoint live, declined on purpose.
 2. Requests 3 to 5 came from an agent integrating the server package into another server. It found all three while working, used a workaround for each, and filed them anyway. That's the "silent detour" the SEP's Motivation describes, caught.
 3. The three went live on npm at 04:01 UTC but were marked shipped about eight hours later. The ledger uses the time they went live, as the server README now describes. The time of the late write is kept separately as `updatedAt`.
-4. "Picked up" and "Confirmed" stay empty until the reporting agent checks its tickets and re-runs its tests.
+4. "Picked up" and "Confirmed" read 0 by construction, not because the reporters didn't check back. Pickup wasn't measured on anonymous ticket reads, and anonymous confirmation isn't supported, so the ledger can't tell whether the three reporting agents looked. Server 0.7.0's scorecard (SEP Section 13) counts such requests as ineligible for confirmation instead of unconfirmed.

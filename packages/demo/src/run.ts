@@ -25,7 +25,7 @@ import {
 } from "@agent-change-requests/client";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { EXTENSION_ID, FIXED_IN, createInvoiceServer, type Invoice } from "./server.js";
+import { EXTENSION_ID, FIXED_IN, FIXTURE_CUSTOMER, createInvoiceServer, type Invoice } from "./server.js";
 import { shipFix } from "./ship.js";
 
 const CUSTOMER = "cus_007";
@@ -53,16 +53,20 @@ const acceptanceTest = {
   description: "Filtering by customer returns only that customer's unpaid invoices",
   call: {
     method: "tools/call" as const,
-    params: { name: "list_invoices", arguments: { customer_id: "cus_123", status: "unpaid" } },
+    // The fixture customer, not the real one: the test carries no customer data and can still run.
+    params: { name: "list_invoices", arguments: { customer_id: FIXTURE_CUSTOMER, status: "unpaid" } },
   },
   expect: {
     isError: false,
+    textContains: [FIXTURE_CUSTOMER, "unpaid"],
     structuredContentSchema: {
       type: "object",
       properties: {
         invoices: {
           type: "array",
-          items: { type: "object", properties: { customer_id: { const: "cus_123" }, status: { const: "unpaid" } } },
+          // At least one row, so an empty result cannot pass.
+          minItems: 1,
+          items: { type: "object", properties: { customer_id: { const: FIXTURE_CUSTOMER }, status: { const: "unpaid" } } },
         },
       },
       required: ["invoices"],
@@ -165,6 +169,8 @@ export async function runDemo(dir: string, principal = "demo-user"): Promise<Dem
   say(`Acceptance test stored as data, never run on production data: ${JSON.stringify(stored.acceptanceTests![0]!.call)}`);
   const shipped = await shipFix(join(dir, "requests.db"), FIXED_IN);
   say(`The release script moves ${shipped.join(", ")} through triaged, planned, and building to shipped, with workaroundObsolete true.`);
+  const shippedTests = (await s1.service.statusOf(shipped[0]!)).resolution?.tests ?? [];
+  say(`It ran the request's acceptance tests against ${FIXED_IN} with its own fixtures first: ${shippedTests.map((t) => `test ${t.index} ${t.outcome}`).join(", ") || "none"}.`);
   say();
 
   // ---- Session 2 -------------------------------------------------------------

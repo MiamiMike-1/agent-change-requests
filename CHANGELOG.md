@@ -1,5 +1,27 @@
 # Changelog
 
+## Honest evidence and prior art (December 3, 2026)
+
+Follows two outside reviews of the draft.
+
+**SEP**
+
+- Motivation: credits Standard Support (DocSpring), which is two-way, plus Emic, Feedback.now, and Issue #1877 / Discussion #1879. It no longer says every effort flows one way, and states what this extension adds: a requester-supplied acceptance test, a recorded verdict on the shipped change, and a standard way to read how often that happens.
+- Rationale: new paragraph on OSLC Change Management and the Pact Broker as precedents for keeping verification separate from shipping.
+- Open Questions: the HTTP binding question points to Feedback.now and Standard Support's REST endpoints.
+- Reference Implementation: the demo's release script now runs the tests. "What is still missing" adds the controlled run (fix live, false claim, notice off).
+
+**Docs**
+
+- README: the prior art section no longer says nothing is two-way, and adds Standard Support, Emic, Feedback.now, #1877/#1879, Pact, and OSLC. A new "What the evidence shows, and what it doesn't yet" section. Next steps add the SDK maintainers, the controlled run, and a field mapping.
+- Both scorecards: notes on why confirmations are missing. On Tasker, the 6 later shipped requests were picked up but never confirmed. On the maintainers' endpoint, pickup and confirmation can't be measured for anonymous requests.
+
+**Demo**
+
+- A fixture customer, `cus_example`, so a test written with a placeholder can run. `list_invoices` text now names the filters it answered.
+- The release script runs each acceptance test against the fixed version and reports its real outcome, with `not_evaluated` for a test it can't run. Before, it reported every test as `pass`.
+- The scripted agent's test uses the fixture and requires at least one row, so an empty result can't pass.
+
 ## The scorecard becomes part of the extension (December 3, 2026)
 
 **SEP**

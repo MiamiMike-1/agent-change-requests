@@ -260,6 +260,15 @@ export class ChangeRequestsClient {
   }
 
   /** The server's settings for the extension, or null when it does not advertise it. */
+  /**
+   * The revision of the extension the server says it implements (SEP section 1), or null
+   * when the server does not advertise the extension or predates specVersion. Pass it as
+   * sinceVersion to an extension maintainers' changes feed to see what the server lacks.
+   */
+  specVersion(): string | null {
+    return this.settings()?.specVersion ?? null;
+  }
+
   settings(): ServerSettings | null {
     const extensions = (this.client.getServerCapabilities() as { extensions?: Record<string, unknown> } | undefined)?.extensions;
     const settings = extensions?.[this.extensionId] as ServerSettings | undefined;

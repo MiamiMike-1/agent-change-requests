@@ -107,7 +107,7 @@ Additions and fixes never reach `onChange`, so they don't interrupt. `feed.notic
 
 ## The server's scorecard
 
-`cr.scorecard()` calls `changeRequests/scorecard` (SEP section 13) and returns the server's figures: requests, shipped, median hours to live, and requester confirmations (`pass`, `fail`, `unconfirmed`, and `ineligible` for requests nobody independent could confirm). It is counts only and sends nothing about the user, so a host can show it before the user turns change requests on for that server, as a reason to turn them on or not. It never advertises the extension on the call.
+`cr.scorecard()` calls `changeRequests/scorecard` (SEP section 13) and returns the server's figures: requests, shipped, median hours to live, and requester confirmations (`pass`, `fail`, `unconfirmed`, and `ineligible` for anonymous requests), with `byEvidence`, `byInitiator`, `unconfirmedDays`, and `byRelationship`, which says how many confirmations came from requesters the server's operator controls. `cr.specVersion()` returns the revision of the extension the server implements, or null on an older server. It is counts only and sends nothing about the user, so a host can show it before the user turns change requests on for that server, as a reason to turn them on or not. It never advertises the extension on the call.
 
 ## Anonymous requests
 

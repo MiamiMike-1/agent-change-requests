@@ -131,6 +131,20 @@ export type Evidence = (typeof EVIDENCE)[number];
  * scheduled verification job ran it, the requester saw the result in ordinary use, or an
  * agent acted on the reminder on its own.
  */
+/**
+ * The revision of the Agent Change Requests draft this package implements (SEP section 1,
+ * `specVersion`). Revisions are listed in spec-revisions.json at the repository root.
+ */
+export const SPEC_VERSION = "2026.12.03";
+
+/**
+ * Who controls a requester, relative to the server being scored (SEP section 13). The
+ * operator's own agents are operator_controlled, whatever the size of the operator.
+ * unknown: the server cannot establish it.
+ */
+export const RELATIONSHIPS = ["operator_controlled", "independently_controlled", "unknown"] as const;
+export type RequesterRelationship = (typeof RELATIONSHIPS)[number];
+
 export const INITIATED_BY = ["user", "schedule", "use", "notice"] as const;
 export type InitiatedBy = (typeof INITIATED_BY)[number];
 

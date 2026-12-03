@@ -109,7 +109,7 @@ describe("computeServerScorecard", () => {
       ...extra,
     });
 
-  it("counts confirmations only from requesters who could give them", () => {
+  it("counts every requester's confirmation and says who controlled the requester", () => {
     const card = computeServerScorecard(
       [
         shipped("a", "user_a", {
@@ -122,7 +122,10 @@ describe("computeServerScorecard", () => {
         shipped("e", "ops_bot", { confirmations: [{ outcome: "pass", confirmedAt: at }] }),
         sampleRecord({ requestId: "f", idempotencyKey: "f", principal: "user_c", status: "received" }),
       ],
-      { isOperatorPrincipal: (p) => p === "ops_bot", now: () => new Date(at) },
+      {
+        requesterRelationship: (p) => (p === "ops_bot" ? "operator_controlled" : p === "user_a" ? "independently_controlled" : "unknown"),
+        now: () => new Date(at),
+      },
     );
     expect(card).toEqual({
       asOf: at,
@@ -132,16 +135,30 @@ describe("computeServerScorecard", () => {
       shipped: 5,
       medianHoursToLive: 10,
       confirmations: {
-        pass: 1,
+        pass: 2,
         fail: 1,
         unconfirmed: 1,
-        ineligible: 2,
-        principals: 2,
-        byEvidence: { replay: 0, observed: 0, judgment: 0, unspecified: 2 },
-        byInitiator: { user: 0, schedule: 0, use: 0, notice: 0, unspecified: 2 },
+        ineligible: 1,
+        principals: 3,
+        byEvidence: { replay: 0, observed: 0, judgment: 0, unspecified: 3 },
+        byInitiator: { user: 0, schedule: 0, use: 0, notice: 0, unspecified: 3 },
+        byRelationship: {
+          operator_controlled: { pass: 1, fail: 0 },
+          independently_controlled: { pass: 1, fail: 0 },
+          unknown: { pass: 0, fail: 1 },
+        },
         unconfirmedDays: { median: 0, oldest: 0 },
       },
       adopted: 1,
+    });
+  });
+
+  it("uses unknown when the server cannot establish the relationship", () => {
+    const card = computeServerScorecard([shipped("a", "user_a", { confirmations: [{ outcome: "pass", confirmedAt: at }] })]);
+    expect(card.confirmations.byRelationship).toEqual({
+      operator_controlled: { pass: 0, fail: 0 },
+      independently_controlled: { pass: 0, fail: 0 },
+      unknown: { pass: 1, fail: 0 },
     });
   });
 

@@ -1,4 +1,4 @@
-import type { ChangeRequestRecord, Evidence, Gap, InitiatedBy, Stage } from "./types.js";
+import type { ChangeRequestRecord, Evidence, Gap, InitiatedBy, RequesterRelationship, Stage } from "./types.js";
 
 const HOUR_MS = 60 * 60 * 1000;
 const GAP_FOLLOW_UP_MS = 30 * 60 * 1000;
@@ -233,8 +233,9 @@ export interface ServerScorecard {
   medianHoursToLive: number | null;
   /**
    * Requester confirmations of shipped requests. A request counts as fixed only when its
-   * latest confirmation is pass. Ineligible requests cannot be confirmed by an independent
-   * requester: anonymous ones, and ones filed by principals the operator controls.
+   * latest confirmation is pass. Confirmations from requesters the operator controls are
+   * counted, and byRelationship says how many there are. Ineligible requests have no
+   * principal that could confirm them: the anonymous ones.
    */
   confirmations: {
     pass: number;
@@ -259,25 +260,41 @@ export interface ServerScorecard {
      * scheduled job, ordinary use, or an agent acting on the reminder. unspecified: not said.
      */
     byInitiator: Record<InitiatedBy | "unspecified", number>;
+    /**
+     * pass and fail by who controls the requester relative to this server. Only
+     * independently_controlled may back a figure labeled "independently confirmed".
+     */
+    byRelationship: Record<RequesterRelationship, { pass: number; fail: number }>;
   };
   /** Eligible shipped requests whose requester reported using the change. */
   adopted: number;
 }
 
 export interface ServerScorecardOptions {
-  /** True for a principal the server operator controls. Its requests are counted but never as confirmed. */
-  isOperatorPrincipal?: (principal: string) => boolean;
+  /** Who controls a principal relative to this server. Default: unknown for every principal. */
+  requesterRelationship?: (principal: string) => RequesterRelationship;
   now?: () => Date;
 }
 
 export function computeServerScorecard(records: ChangeRequestRecord[], options: ServerScorecardOptions = {}): ServerScorecard {
-  const isOperator = options.isOperatorPrincipal ?? (() => false);
+  const relationship = options.requesterRelationship ?? (() => "unknown" as const);
   const anonymous = (r: ChangeRequestRecord) => r.anonymous === true;
   const shipped = records.filter((r) => r.status === "shipped");
-  const eligible = shipped.filter((r) => !anonymous(r) && !isOperator(r.principal));
+  const eligible = shipped.filter((r) => !anonymous(r));
   const latest = (r: ChangeRequestRecord) => r.confirmations.at(-1)?.outcome;
   const pass = eligible.filter((r) => latest(r) === "pass").length;
   const fail = eligible.filter((r) => latest(r) === "fail").length;
+  const byRelationship: ServerScorecard["confirmations"]["byRelationship"] = {
+    operator_controlled: { pass: 0, fail: 0 },
+    independently_controlled: { pass: 0, fail: 0 },
+    unknown: { pass: 0, fail: 0 },
+  };
+  for (const r of eligible) {
+    const outcome = latest(r);
+    if (!outcome) continue;
+    const who = relationship(r.principal);
+    (byRelationship[who] ?? byRelationship.unknown)[outcome] += 1;
+  }
   const byStatus: ServerScorecard["byStatus"] = {};
   for (const r of records) byStatus[r.status] = (byStatus[r.status] ?? 0) + 1;
   const nowDate = options.now?.() ?? new Date();
@@ -306,6 +323,7 @@ export function computeServerScorecard(records: ChangeRequestRecord[], options: 
       principals: new Set(eligible.filter((r) => latest(r) !== undefined).map((r) => r.principal)).size,
       byEvidence: byEvidence(eligible),
       byInitiator: byInitiator(eligible),
+      byRelationship,
       unconfirmedDays: { median: waiting.length ? Math.floor(median(waiting)!) : null, oldest: waiting.length ? Math.max(...waiting) : null },
     },
     adopted: eligible.filter((r) => r.stages.adopted !== undefined).length,

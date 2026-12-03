@@ -123,6 +123,11 @@ export async function runDemo(dir: string, principal = "demo-user"): Promise<Dem
   say(`The agent's acceptance test against 1.0.0: ${before.outcome} (${before.reasons.join("; ")}).`);
   say();
 
+  const before1 = await cr1.scorecard();
+  say(
+    `Before filing, the client reads the server's scorecard (changeRequests/scorecard): ${before1.requests} requests, ${before1.shipped} shipped, ${before1.confirmations.pass} confirmed fixed by the requester.`,
+  );
+
   // The model calls the client's submission tool. The client redacts, dedupes, caps, and sends.
   const filed = await cr1.callSubmissionTool({
     kind: "missing_capability",
@@ -201,11 +206,11 @@ export async function runDemo(dir: string, principal = "demo-user"): Promise<Dem
   const fixedTotal = fixedResult.structuredContent!.invoices.reduce((sum, i) => sum + i.amount, 0);
   say(`The agent drops the workaround: 1 call with customer_id and status, total ${fixedTotal} (was ${calls} calls).`);
 
-  const card = (await s2.client.callTool({ name: "change_requests_scorecard", arguments: {} })) as unknown as {
-    structuredContent: { numbers: { confirmedFixed: { pass: number; of: number } } };
-  };
-  const fixedCount = card.structuredContent.numbers.confirmedFixed;
-  say(`Scorecard: ${fixedCount.pass} of ${fixedCount.of} shipped requests confirmed fixed by the requester.`);
+  const card = await cr2.scorecard();
+  const eligible = card.confirmations.pass + card.confirmations.fail + card.confirmations.unconfirmed;
+  say(
+    `Scorecard: ${card.shipped} of ${card.requests} requests shipped, ${card.confirmations.pass} of ${eligible} confirmed fixed by the requester, ${card.adopted} adopted.`,
+  );
   await s2.client.close();
 
   if (fixedTotal !== total) throw new Error("The fixed call should give the same total as the workaround.");

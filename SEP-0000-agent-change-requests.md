@@ -25,13 +25,14 @@ This SEP proposes an optional extension that gives agents a standard way to tell
 
 Agents routinely hit gaps while using MCP servers: a tool that lacks a parameter, an error that explains nothing, a capability that does not exist. Several server vendors now expose ad hoc feedback tools to capture this. Each uses a different name and schema, and none defines how the agent learns that its request was addressed.
 
-The extension defines five things:
+The extension defines six things:
 
 1. A common request object covering bugs, friction, missing capabilities, and feature requests.
 2. Optional acceptance tests: declarative examples of the call the agent wanted to make and the result it expected.
 3. A status lifecycle from `received` to `shipped` or `declined`.
 4. A principal-scoped inbox, with optional push delivery through the Events extension, so that a later session can learn the outcome after the requesting session has ended.
 5. Requester confirmation: the party that asked reports whether the shipped change worked, which gives third parties evidence the server does not control.
+6. A scorecard: every server reports, in one fixed shape, how many requests it has shipped, how fast, and how many its requesters confirmed fixed, so an agent can tell whether filing is worth it.
 
 The extension is opt-in on both sides and adds no requirements to the core protocol. How a server builds, prioritizes, or ships a change is out of scope.
 
@@ -102,6 +103,7 @@ A client MUST NOT call the methods below unless the server advertises the extens
 | `changeRequests/withdraw` | Withdraw a request the caller no longer needs. |
 | `changeRequests/confirm` | Report whether a shipped change satisfied the request. |
 | `changeRequests/changes` | Read what the server has shipped since a given version or time, whoever asked for it. |
+| `changeRequests/scorecard` | Read the server's figures: requests, shipped, time to live, and requester confirmations. |
 
 ### 3. Submitting a request
 
@@ -352,7 +354,7 @@ A `shipped` status is the server's claim. Confirmation is the requester's verdic
 - A server MUST store the requester's outcome unaltered and MUST return it in the status object as `confirmation`, with `outcome` and `confirmedAt`.
 - A requester MAY confirm again. The server MUST keep the latest confirmation and SHOULD retain earlier ones.
 - A client that submitted acceptance tests SHOULD re-run them against the server after a `shipped` status and confirm with the per-test outcomes. The client makes those calls itself, under its own authorization.
-- A server that publishes or exports responsiveness figures MUST count a request as fixed only when its latest confirmation is `pass`, and MUST report unconfirmed shipped requests separately.
+- A server that publishes or exports responsiveness figures, including the scorecard in Section 13, MUST count a request as fixed only when its latest confirmation is `pass`, and MUST report unconfirmed shipped requests separately.
 
 ### 12. What's new
 
@@ -404,6 +406,36 @@ The inbox tells a requester about the changes it asked for. The people who build
 - A client SHOULD surface `breaking` and `deprecated` entries that affect targets it calls to the user, with the summary and any `removeAfter` date, and SHOULD record them where a later session will find them. A client SHOULD NOT interrupt the user for `added` or `fixed` entries unless the user asked to hear about them.
 - A client that exposes the feed to a model SHOULD do so as one tool, for example `whats_new`, whose input matches the method's parameters.
 
+### 13. Scorecard
+
+An agent that hits a gap has to decide whether filing is worth the effort. Its answer depends on whether this server ships what it is asked for, how fast, and whether those fixes hold up for the people who asked. The scorecard gives every agent that answer in the same shape, from every server.
+
+`changeRequests/scorecard` takes no parameters and returns the server's figures over all of its requests:
+
+```json
+{
+  "asOf": "2026-12-02T20:00:00Z",
+  "requests": 15,
+  "principals": 4,
+  "byStatus": { "shipped": 13, "declined": 1, "building": 1 },
+  "shipped": 13,
+  "medianHoursToLive": 12.3,
+  "confirmations": { "pass": 3, "fail": 0, "unconfirmed": 10, "ineligible": 0, "principals": 1 },
+  "adopted": 4
+}
+```
+
+- Every server that implements this extension MUST answer `changeRequests/scorecard`. It is part of the extension, not an option advertised in the settings object.
+- The method does not require an authenticated principal. A server SHOULD answer anonymous callers and callers that never submitted a request, since they are the ones deciding whether to file. Reading the scorecard sends nothing about the user, so a client MAY call it before the user has enabled the extension for that server (Section 9).
+- `requests` counts every request the server has stored, duplicates included. `principals` counts the distinct principals behind them, with all anonymous callers counted as one. `byStatus` counts requests by their current status (Section 5).
+- `shipped` counts requests whose current status is `shipped`. `medianHoursToLive` is the median time from a request's submission to the time its change became available (Section 6), over shipped requests that have both times, or `null` when there are none.
+- `confirmations` counts shipped requests by their latest confirmation (Section 11): `pass`, `fail`, or `unconfirmed`. A request whose requester cannot give an independent verdict is counted as `ineligible` instead: an anonymous request, which has no principal to confirm it, and a request filed by a principal the server operator controls. `confirmations.principals` is the number of distinct principals whose confirmations are counted.
+- `adopted` counts eligible shipped requests whose requester reported using the change (`adopted: true` on a confirmation).
+- The result MUST NOT contain any request's content, identifier, or principal. It is counts only.
+- A server MAY compute the figures periodically rather than on every call, and MUST then set `asOf` to when they were computed.
+- A server MAY add fields under a vendor prefix. Clients MUST ignore fields they do not recognize.
+- A client that exposes the scorecard to a model SHOULD do so as one read-only tool, for example `change_requests_scorecard`. Publishing these figures on a web page, or comparing them across servers, is outside this extension.
+
 ## Rationale
 
 **Protocol methods, with a tool as the model-facing surface.** Today's implementations are plain tools, which need no client changes. Tools alone cannot carry consent, redaction, or an inbox, because those belong to the client and not the model. The extension therefore defines methods, and Section 9 tells clients to expose submission to the model as one tool. Clients gain a single control point, and models keep the calling pattern they already use.
@@ -423,6 +455,8 @@ The inbox tells a requester about the changes it asked for. The people who build
 **Demand is a count.** Exposing who else asked would leak one customer's activity to another. A bare `demand` number tells the requester the request is not alone and tells nothing else.
 
 **The requester decides whether it worked.** A lifecycle that ends at the server's own `shipped` status measures what vendors say. Third parties such as registries can only trust responsiveness figures built from evidence the vendor does not control. The same friction ledger records a deployment check that passed 22 of 22 tests against cached, pre-deploy output, which is the server-side view of a fix being wrong in exactly this way. Confirmation supplies that evidence, and acceptance tests make it mechanical: the requester re-runs the call it wanted and reports the result. Confirmation is an attribute of a shipped request and not a status, so a missing confirmation never blocks the lifecycle.
+
+**Every server keeps a scorecard.** An agent files when it expects an answer, and the only evidence it can weigh is how this server has answered before. The Tasker test's scorecard keeps time to live, requester confirmation, and adoption apart, because a request marked shipped is not yet a request that worked. An optional scorecard would be missing exactly where it is needed, on servers that do not answer, so the method is required and its shape is fixed. It reports counts only, because the same rules that keep one customer's requests from another (Security Implications) apply to aggregates as much as to `demand`. It counts a fix only on the requester's `pass` and reports what could not be confirmed separately, so that a server cannot raise its own figures by shipping without checking, filing through its own principals, or accepting only anonymous requests nobody can confirm. Publishing figures across servers, as a registry would, is left to the registry: it can read the same method from each server.
 
 **Requests one level up go through the server the agent already uses.** An agent that finds a gap in this extension, or in another one, is talking to a server, not to the extension's maintainers. Two other designs were considered. A central, hosted endpoint for protocol feedback would need its own authentication, moderation, and operator, and an agent would have to know to call it. A well-known address in each extension's settings object would push every client to make outbound calls to a party the user never enabled, which Section 9's per-server consent does not cover. Relaying through the server keeps consent, redaction, the daily cap, and the inbox exactly as they are: the requester files once, with the server it already trusts, and collects the answer the same way. The relay strips identity and task context because the maintainers are a third party to the requester's session. The place the requests land is itself an endpoint of this extension, reached anonymously with a ticket. An earlier draft sent them to the maintainers' issue tracker, which made every implementer hold an account and a credential with one tracker vendor before it could pass a request along. An open standard should not need that. With an endpoint, an implementer needs nothing but the address, the only tracker credential is the maintainers' own, and the extension carries requests about itself with the parts it already defines. Because the base list of target types now includes `extension`, the same path serves any extension, not just this one.
 
@@ -450,24 +484,26 @@ The extension process requires at least one reference implementation in an offic
 
 **What exists today.** The plan has three parts, and each now has a working prototype (MIT):
 
-1. **Server middleware.** [`@agent-change-requests/server`](packages/server) 0.6.0. One call, `installChangeRequests(server, options)`, adds the extension to any `McpServer`:
+1. **Server middleware.** [`@agent-change-requests/server`](packages/server) 0.7.0. One call, `installChangeRequests(server, options)`, adds the extension to any `McpServer`:
    - It advertises the Section 1 settings object under `capabilities.extensions`, in the `initialize` result, because SDK 1.x has no `server/discover` yet.
-   - It answers `changeRequests/submit`, `/get`, `/list`, `/withdraw`, `/confirm`, and `/changes`, with the error reasons in Section 10.
+   - It answers `changeRequests/submit`, `/get`, `/list`, `/withdraw`, `/confirm`, `/changes`, and `/scorecard`, with the error reasons in Section 10.
    - It stores requests in SQLite, with idempotency keys and a daily cap per principal. A Postgres store, a store that goes through a Supabase client, a store interface, and a conformance suite cover other databases.
    - It applies the lifecycle in Section 5 and the principal-scoped inbox in Section 7. The update notice goes into each result's `_meta` and, as one line of text, onto every tool result. Shared credentials get no inbox.
    - It publishes a `changeRequest.updated` event with the status object on every status change (Section 8). The SDK has no Events implementation, so delivery is left to the server's own.
    - It records confirmation as in Section 11, kept apart from the server's own `shipped`.
+   - It answers the scorecard in Section 13 for any caller, with an `isOperatorPrincipal` option that marks the operator's own principals as ineligible to confirm. The `change_requests_scorecard` tool returns the same figures, plus the caller's own requests with each stage's time.
    - It keeps the changes feed in Section 12 and advertises `changes: true`. A release script publishes each entry; the feed answers `sinceVersion` or `since` for any caller, shows each principal only its own `changeRequestIds`, and adds `{ "changes": <count> }` and one fixed line for unread `breaking` and `deprecated` entries. A principal's first call sets where its count starts, and the principal can turn the notice off.
    - It accepts anonymous callers when the server turns `anonymous` on (Section 3). Each submission returns a `ticket` that reads that one request through `changeRequests/get`. Anonymous callers get no inbox, notice, confirmation, or status events, and they share one daily cap and count as one principal toward `demand`, so turning them on cannot inflate demand.
    - It relays requests about an extension itself (`target.type` `extension`) through `UpstreamRelay`, with one sink per extension identifier. `ChangeRequestsEndpointSink` submits to a maintainers' endpoint as an anonymous caller and reads the answer by ticket, with no account or credential. The relay syncs each answer back as `shipped` or `declined`. A maintainers' endpoint is the same middleware with `anonymous` on, and `changeRequestsFetchHandler` serves it as one stateless request handler with a body size limit and a rate limit hook.
    - It keeps seven tools (`change_requests_submit`, `_list`, `_get`, `_withdraw`, `_confirm`, `_scorecard`, and `whats_new`) for clients without the extension. When the server registers none of them, it sends the notice counts in `_meta` only, since the lines would name a tool the client cannot call. Clients that advertise the extension don't see the submit tool, as Backward Compatibility recommends.
-2. **Client support.** [`@agent-change-requests/client`](packages/client) 0.3.0 wraps the SDK's `Client`:
+2. **Client support.** [`@agent-change-requests/client`](packages/client) 0.4.0 wraps the SDK's `Client`:
    - It advertises the extension only with consent, and never from an ephemeral session.
    - It gives the model one submission tool, with a description the client writes.
    - It runs a redaction pass over every model-written field and argument, with an optional review step.
    - It caps submissions per day and does not file a second request for a gap that is already open.
    - It reads the inbox when a response carries an update count, and records shipped results where a later session will find them.
    - It re-runs its own acceptance tests and confirms the outcome.
+   - It reads the server's scorecard, before consent if the host wants to show the user whether enabling the extension is worth it.
    - It keeps an anonymous request's ticket in its ledger and reads the request with it, since an anonymous caller has no inbox.
    - It reads the changes feed from the version it last saw, records `breaking` and `deprecated` entries about the targets it uses where a later session will find them, and offers the model one `whats_new` tool.
 3. **A demonstration server.** [`packages/demo`](packages/demo) has one tool with a deliberate gap: `list_invoices` cannot filter by customer in version 1.0.0. A scripted run files a request with an acceptance test, ships the fix in 1.1.0 and publishes it to the changes feed, and then a second session collects the `shipped` status, re-runs the test, confirms `pass`, finds the fix in the feed with its own request id on it, and drops its workaround. The run is part of CI.
@@ -501,7 +537,7 @@ The packages and the demo use a vendor prefix until the identifier is approved. 
 
 **Cross-tenant disclosure.** `changeRequests/list` and `changeRequests/get` MUST enforce principal ownership. `duplicateOf` and `demand` MUST NOT reveal the content or identity of another principal's request.
 
-**False confirmations.** A vendor could create its own principals to file and confirm requests, and a hostile requester could confirm `fail` on working fixes. Publishers of responsiveness figures SHOULD weight confirmations by distinct principal, SHOULD disclose how many principals contributed, and SHOULD exclude principals controlled by the server operator.
+**False confirmations.** A vendor could create its own principals to file and confirm requests, and a hostile requester could confirm `fail` on working fixes. Publishers of responsiveness figures SHOULD weight confirmations by distinct principal, SHOULD disclose how many principals contributed, and SHOULD exclude principals controlled by the server operator. The scorecard (Section 13) does the last two: it reports `confirmations.principals` and counts the operator's own requests as `ineligible`. A server can still misreport its own figures, so a registry that publishes them SHOULD say they are self-reported.
 
 ## Open Questions
 
@@ -516,7 +552,6 @@ The packages and the demo use a vendor prefix until the identifier is approved. 
 - Should the client record `shipped` results in a standard location, for example alongside AGENTS.md, so that later sessions find them without calling the server?
 - Should the changes feed (Section 12) live in this extension, or become its own small extension that any server can adopt without supporting change requests?
 - Should a change entry say how to migrate, for example by naming the replacement tool in a structured field, rather than only in `summary`?
-- Should the extension define a standard export of aggregate figures (requests, shipped, confirmed, median time to ship), so that registries can publish comparable responsiveness scores?
 - Should a relaying server be able to identify itself to a maintainers' endpoint, so that maintainers can count demand per server and limit one noisy relay without limiting all of them? Version 1 relays anonymously, which needs no arrangement between the two sides.
 - Should the fallback tools for clients without the extension drop `change_requests_get` and let `change_requests_list` take a request id and return full records? Fewer tools leave the model less to confuse, which one server author running such tools in production argues for. The protocol methods would keep `changeRequests/get`.
 - Should this extension and the Discussion #2369 proposal merge, with anonymous session observations and identified requests as two modes of one `feedback` capability? This draft uses its own namespace so that either outcome stays open.

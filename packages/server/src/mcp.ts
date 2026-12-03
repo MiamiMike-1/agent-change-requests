@@ -11,6 +11,7 @@ import { z } from "zod";
 import { ChangeRequestError, isChangeRequestError } from "./errors.js";
 import { applyNotices, type NoticeOptions } from "./notice.js";
 import type { ChangeRequestService } from "./service.js";
+import type { ServerScorecard } from "./scorecard.js";
 import { STATUSES, type ChangesPage } from "./types.js";
 
 /** What the adapter needs from each tool call to work out who is calling. */
@@ -62,6 +63,19 @@ const testSchema = z
 
 function ok(data: Record<string, unknown>, text?: string): ToolResult {
   return { content: [{ type: "text", text: text ?? JSON.stringify(data, null, 2) }], structuredContent: data };
+}
+
+/** The server figures as a few lines the model can read. */
+export function serverScorecardText(card: ServerScorecard): string {
+  const c = card.confirmations;
+  const eligible = c.pass + c.fail + c.unconfirmed;
+  const lines = [
+    `Requests received: ${card.requests}, from ${card.principals} requester${card.principals === 1 ? "" : "s"}.`,
+    `Shipped: ${card.shipped}. Median request to live: ${card.medianHoursToLive === null ? "n/a" : `${card.medianHoursToLive} h`}.`,
+    `Confirmed fixed by the requester: ${c.pass} of ${eligible} that could be confirmed (${c.fail} failed, ${c.unconfirmed} unconfirmed${c.ineligible ? `, ${c.ineligible} not eligible` : ""}).`,
+    `Adopted by the requester: ${card.adopted}.`,
+  ];
+  return lines.join("\n");
 }
 
 function errorResult(error: unknown): ToolResult {
@@ -274,16 +288,22 @@ export function registerChangeRequestTools(server: McpServer, options: McpAdapte
     "change_requests_scorecard",
     {
       description:
-        "The scorecard of all your change requests: each stage with its time (requested, approved, built, merged, published, live, confirmed, adopted), and the running numbers (time to live, build and human time, confirmed fix rate, adoption, contract failures, gaps). As markdown and as data. Read only.",
+        "How this server answers change requests, and your own record with it. `server`: counts over everyone's requests (shipped, median hours to live, confirmed fixed by the requester, adopted), to decide whether filing here is worth it. `ledger` and `numbers`: each of your requests with its stage times, and your running numbers. As markdown and as data. Read only.",
       inputSchema: {},
       annotations: { readOnlyHint: true },
     },
     async (_args, extra) =>
       run(extra, async (principal) => {
-        // A null principal means "every principal" to the service, so refuse it here.
-        if (!principal) throw new ChangeRequestError("unauthenticated", "Change requests need an authenticated caller.");
+        const server = await service.serverScorecard();
+        // A null principal means "every principal" to the service, so give such a caller only the server figures.
+        if (!principal || !service.hasInbox(principal)) {
+          return ok({ server } as unknown as Record<string, unknown>, serverScorecardText(server));
+        }
         const card = await service.scorecard(principal, options.timeZone ? { timeZone: options.timeZone } : {});
-        return ok({ ledger: card.ledger, numbers: card.numbers, markdown: card.markdown } as unknown as Record<string, unknown>);
+        return ok(
+          { server, ledger: card.ledger, numbers: card.numbers, markdown: card.markdown } as unknown as Record<string, unknown>,
+          `${serverScorecardText(server)}\n\nYour requests:\n\n${card.markdown}`,
+        );
       }),
   );
   if (service.changesEnabled) {

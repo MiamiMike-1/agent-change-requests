@@ -149,6 +149,11 @@ describe("the loop, end to end", () => {
     expect(confirmed.outcome).toBe("pass");
     expect(confirmed.status.confirmation).toMatchObject({ outcome: "pass" });
     expect(cr.entries()[0]).toMatchObject({ confirmed: "pass" });
+
+    // The server's scorecard now shows one shipped request confirmed fixed.
+    const card = await cr.scorecard();
+    expect(card).toMatchObject({ requests: 1, shipped: 1, confirmations: { pass: 1, unconfirmed: 0 } });
+    expect(card).not.toHaveProperty("_meta");
   });
 
   it("confirms fail when the shipped change does not do what the test asked", async () => {
@@ -168,6 +173,8 @@ describe("client-side controls", () => {
   it("does not submit or act on notices without consent, and strips the notice line", async () => {
     const { cr, client, service } = await setup({ consent: false });
     expect(await cr.submit(gap)).toEqual({ submitted: false, reason: "not_enabled" });
+    // Reading the server's figures sends nothing about the user, so it works before consent.
+    expect(await cr.scorecard()).toMatchObject({ requests: 0, shipped: 0 });
 
     // The legacy tool still works for this client; the notice reaches it as text.
     const legacy = (await client.callTool({ name: "change_requests_submit", arguments: { ...gap, idempotencyKey: "k1" } })) as unknown as {

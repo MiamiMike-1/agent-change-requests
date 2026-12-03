@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computeScorecard } from "../src/scorecard.js";
+import { computeScorecard, computeServerScorecard } from "../src/scorecard.js";
 import { sampleRecord } from "../src/testing/conformance.js";
 
 // Two of Tasker's real ledger rows, so the math matches the scorecard it already publishes.
@@ -94,5 +94,49 @@ describe("computeScorecard", () => {
       byWeek: { "2026-11-23": { empty_result: 1, validation_error: 1 } },
       followedByRequestWithin30Min: 1,
     });
+  });
+});
+
+describe("computeServerScorecard", () => {
+  const at = "2026-12-01T00:00:00.000Z";
+  const shipped = (id: string, principal: string, extra: Partial<Parameters<typeof sampleRecord>[0]> = {}) =>
+    sampleRecord({
+      requestId: id,
+      idempotencyKey: id,
+      principal,
+      status: "shipped",
+      stages: { requested: "2026-11-30T00:00:00.000Z", live: "2026-11-30T10:00:00.000Z" },
+      ...extra,
+    });
+
+  it("counts confirmations only from requesters who could give them", () => {
+    const card = computeServerScorecard(
+      [
+        shipped("a", "user_a", {
+          confirmations: [{ outcome: "pass", confirmedAt: at }],
+          stages: { requested: "2026-11-30T00:00:00.000Z", live: "2026-11-30T02:00:00.000Z", adopted: at },
+        }),
+        shipped("b", "user_b", { confirmations: [{ outcome: "pass", confirmedAt: at }, { outcome: "fail", confirmedAt: at }] }),
+        shipped("c", "user_b"),
+        shipped("d", "acr:anonymous", { anonymous: true }),
+        shipped("e", "ops_bot", { confirmations: [{ outcome: "pass", confirmedAt: at }] }),
+        sampleRecord({ requestId: "f", idempotencyKey: "f", principal: "user_c", status: "received" }),
+      ],
+      { isOperatorPrincipal: (p) => p === "ops_bot", now: () => new Date(at) },
+    );
+    expect(card).toEqual({
+      asOf: at,
+      requests: 6,
+      principals: 5,
+      byStatus: { shipped: 5, received: 1 },
+      shipped: 5,
+      medianHoursToLive: 10,
+      confirmations: { pass: 1, fail: 1, unconfirmed: 1, ineligible: 2, principals: 2 },
+      adopted: 1,
+    });
+  });
+
+  it("reports no median when nothing has gone live", () => {
+    expect(computeServerScorecard([]).medianHoursToLive).toBeNull();
   });
 });

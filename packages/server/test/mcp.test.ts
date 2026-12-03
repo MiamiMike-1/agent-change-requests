@@ -82,11 +82,13 @@ describe("MCP adapter", () => {
     expect(result.structuredContent.error.data.reason).toBe("not_found");
   });
 
-  it("refuses an unauthenticated caller, including for the scorecard", async () => {
+  it("refuses an unauthenticated caller, and gives it only the server figures from the scorecard", async () => {
     const { client } = await connect(null);
     const submit = (await client.callTool({ name: "change_requests_submit", arguments: request() })) as Result;
     expect(submit.structuredContent.error.data.reason).toBe("unauthenticated");
     const card = (await client.callTool({ name: "change_requests_scorecard", arguments: {} })) as Result;
-    expect(card.structuredContent.error.data.reason).toBe("unauthenticated");
+    expect(card.isError).toBeFalsy();
+    expect(card.structuredContent.server).toMatchObject({ requests: 0, shipped: 0 });
+    expect(card.structuredContent.ledger).toBeUndefined();
   });
 });

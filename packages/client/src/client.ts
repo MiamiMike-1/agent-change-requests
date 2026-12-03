@@ -19,6 +19,7 @@ import { redactSubmission, type RedactOptions, type RedactionFinding } from "./r
 import {
   TERMINAL_STATUSES,
   type ConfirmParams,
+  type ServerScorecard,
   type ServerSettings,
   type Status,
   type StatusObject,
@@ -399,6 +400,18 @@ export class ChangeRequestsClient {
     const status = (await this.call("changeRequests/withdraw", { requestId })) as unknown as StatusObject;
     this.remember([status]);
     return status;
+  }
+
+  /**
+   * The server's scorecard (SEP section 13): how many requests it has shipped, how fast,
+   * and how many its requesters confirmed fixed. It sends nothing about the user and does
+   * not advertise the extension, so it works before consent, for example to show the
+   * user whether enabling change requests for this server is worth it.
+   */
+  async scorecard(): Promise<ServerScorecard> {
+    if (!this.settings()) throw new Error("This server does not advertise the change requests extension.");
+    const { _meta, ...card } = (await this.client.request({ method: "changeRequests/scorecard", params: {} } as never, ResultSchema)) as Record<string, unknown>;
+    return card as unknown as ServerScorecard;
   }
 
   async confirm(params: ConfirmParams): Promise<StatusObject> {

@@ -37,6 +37,7 @@ export const METHODS = {
   withdraw: "changeRequests/withdraw",
   confirm: "changeRequests/confirm",
   changes: "changeRequests/changes",
+  scorecard: "changeRequests/scorecard",
 } as const;
 
 /** The server settings object from SEP section 1. */
@@ -236,6 +237,9 @@ export function installChangeRequests(server: McpServer, options: ChangeRequests
   handle(METHODS.confirm, async (principal, params) => ({
     ...(await service.confirm(principal, { ...params, requestId: stringParam(params, "requestId") } as never)),
   }));
+
+  // Counts only, so any caller may read it, anonymous ones included (SEP section 13).
+  handle(METHODS.scorecard, async () => ({ ...(await service.serverScorecard()) }));
 
   if (service.changesEnabled) {
     handle(METHODS.changes, async (principal, params) => ({ ...(await service.changes(principal, params)) }));

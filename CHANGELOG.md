@@ -1,5 +1,26 @@
 # Changelog
 
+## The scorecard becomes part of the extension (December 3, 2026)
+
+**SEP**
+
+- New Section 13, Scorecard: every server answers `changeRequests/scorecard` with its own figures in a fixed shape, counts only: requests, distinct requesters, requests by status, shipped, median hours to live, requester confirmations (`pass`, `fail`, `unconfirmed`, and `ineligible` for anonymous requests and the operator's own), and adoption. Any caller may read it, before consent too, since it is how an agent decides whether filing is worth it.
+- Abstract, Section 2, Section 11, Rationale ("Every server keeps a scorecard"), Reference Implementation, and Security Implications updated to match.
+- Open Questions: the question about a standard export of aggregate figures is answered by Section 13 and removed.
+
+**Server package 0.7.0**
+
+- `changeRequests/scorecard` method, `ChangeRequestService.serverScorecard()`, and `computeServerScorecard()`. New `isOperatorPrincipal` option.
+- The `change_requests_scorecard` tool returns the server figures as `server`, followed by the caller's own ledger. A caller with no inbox (unauthenticated, anonymous, or a shared credential) now gets the server figures instead of an error.
+
+**Client package 0.4.0**
+
+- `ChangeRequestsClient.scorecard()` reads the server's figures. It works without consent and does not advertise the extension.
+
+**Demo**
+
+- The scripted run reads the scorecard before filing and again after confirming.
+
 ## Second scorecard (December 2, 2026)
 
 **Docs**

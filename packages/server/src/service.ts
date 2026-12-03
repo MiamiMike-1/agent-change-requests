@@ -1,7 +1,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { ChangeRequestError } from "./errors.js";
 import { canTransition, isTerminal } from "./lifecycle.js";
-import { computeScorecard, type Scorecard, type ScorecardOptions } from "./scorecard.js";
+import { computeScorecard, computeServerScorecard, type Scorecard, type ScorecardOptions, type ServerScorecard } from "./scorecard.js";
 import { decodeCursor, encodeCursor, isChangeFeedStore, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, type ChangeFeedStore, type ChangeRequestStore } from "./store.js";
 import { LIMITS, pickImpact, pickTarget, validateChange, validateConfirmTests, validateSubmit } from "./validate.js";
 import { compareVersions as defaultCompareVersions, type CompareVersions } from "./versions.js";
@@ -84,6 +84,11 @@ export interface ServiceOptions {
   compareVersions?: CompareVersions;
   /** Extra target names that mark a request as about the spec. */
   specTargets?: readonly string[];
+  /**
+   * True for a principal the server operator controls, such as its own test or support
+   * agents. The server scorecard (SEP section 13) never counts their requests as confirmed.
+   */
+  isOperatorPrincipal?: (principal: string) => boolean;
   /** Clock and id hooks, for tests. */
   now?: () => Date;
   newId?: () => string;
@@ -168,6 +173,7 @@ export class ChangeRequestService {
   private readonly compare: CompareVersions;
   private readonly dailyCap: number;
   private readonly isShared: (principal: string) => boolean;
+  private readonly isOperatorPrincipal: ((principal: string) => boolean) | undefined;
   private readonly onEvent?: (event: ChangeEvent) => void | Promise<void>;
   private readonly listeners = new Set<(event: ChangeEvent) => void | Promise<void>>();
   private readonly specTargets: Set<string>;
@@ -189,6 +195,7 @@ export class ChangeRequestService {
     this.currentVersionOption = options.currentVersion;
     this.compare = options.compareVersions ?? defaultCompareVersions;
     this.isShared = options.isSharedCredential ?? (() => false);
+    this.isOperatorPrincipal = options.isOperatorPrincipal;
     if (options.onEvent) this.onEvent = options.onEvent;
     this.specTargets = new Set([...EXTENSION_TOOL_NAMES, ...(options.specTargets ?? [])]);
     this.now = options.now ?? (() => new Date());
@@ -459,6 +466,23 @@ export class ChangeRequestService {
     return computeScorecard(records, gaps, options);
   }
 
+  /**
+   * The server-wide scorecard (SEP section 13): counts over every principal's requests,
+   * with no content or identity. Any caller may read it, anonymous ones included.
+   */
+  async serverScorecard(): Promise<ServerScorecard> {
+    const records: ChangeRequestRecord[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await this.store.list(null, cursor ? { cursor } : {});
+      records.push(...page.items);
+      cursor = page.nextCursor;
+    } while (cursor);
+    const options: { now: () => Date; isOperatorPrincipal?: (principal: string) => boolean } = { now: this.now };
+    if (this.isOperatorPrincipal) options.isOperatorPrincipal = this.isOperatorPrincipal;
+    return computeServerScorecard(records, options);
+  }
+
   // ---- Builder side ------------------------------------------------------
 
   /**
@@ -644,7 +668,7 @@ export class ChangeRequestService {
   }
 
   /** A principal that may have an inbox and notices: authenticated, not anonymous, not shared. */
-  private hasInbox(principal: string | null | undefined): principal is string {
+  hasInbox(principal: string | null | undefined): principal is string {
     return Boolean(principal) && principal !== ANONYMOUS_PRINCIPAL && !this.isShared(principal as string);
   }
 

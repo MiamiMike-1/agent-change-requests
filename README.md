@@ -45,12 +45,12 @@ The same protocol runs at two levels. In the first, an agent asks a server to ch
 ```mermaid
 sequenceDiagram
     autonumber
-    box Layer 1, an agent and the MCP server it uses
+    box Layer 1, an agent and the MCP server it uses (MCP layer)
     participant A as Agent and its host
     participant S as MCP server
     participant O as Server operator
     end
-    box Layer 2, the standard itself
+    box Layer 2, the standard itself (SEP layer)
     participant M as Maintainers' endpoint
     end
 

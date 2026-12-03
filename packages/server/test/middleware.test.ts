@@ -37,6 +37,7 @@ describe("installChangeRequests", () => {
       events: false,
       anonymous: false,
       changes: true,
+      specVersion: "2026.12.03",
       policyUri: "https://example.com/policy",
     });
   });

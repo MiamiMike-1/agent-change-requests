@@ -30,7 +30,8 @@ Several vendors have started fixing this on their own by adding a feedback tool 
 2. **Acceptance test (optional).** The agent attaches the exact call it wanted to make and the result it expected. It is data, never code.
 3. **Lifecycle.** The server moves the request through `received`, `needs_info`, `triaged`, `planned`, and `building` to `shipped` (or `declined`, `duplicate`, or `withdrawn`).
 4. **Answer back.** Requests are tied to the authenticated principal, not the session, so any later session can pick up the outcome from its inbox. While an update is waiting, every tool result sent to that principal says so, in `_meta` and in one plain line of text, whatever the client supports. The notice is a count with no request content, and it never goes to anonymous callers or to a credential known to be shared by unrelated users. Servers that support [MCP Events (SEP-3415)](https://modelcontextprotocol.io/seps/3415-events-extension) can also push status changes as a `changeRequest.updated` event. The draft defines no delivery mechanism of its own.
-5. **Confirmation.** The agent that asked re-runs its test and reports whether the fix worked. A server's `shipped` is a claim. The requester's confirmation is the evidence.
+5. **Confirmation.** The requester checks the shipped change and reports whether it worked, saying what the check rests on (a replayed test, ordinary use, or judgment) and what started it. A server's `shipped` is a claim. The requester's confirmation is the evidence. Reading the inbox is not checking, so a shipped request stays pending until it is confirmed: the server reminds the requester about once a day, returns what was asked for so a later session can retry it, and a host can run a scheduled verification job and send a digest to a person.
+6. **Scorecard.** Every server answers one method with its own figures: how much it ships, how fast, how many fixes the requester confirmed, how long the rest have waited, and who controlled the requesters that confirmed.
 
 Two more paths sit alongside the loop:
 
@@ -66,7 +67,8 @@ Numbers as of December 2, 2026 (full ledger and running numbers in [scorecard.md
 | Median time from request to live | 12.3 hours |
 | Median build time (approved to pull request) | 5.9 hours |
 | Median human time (request to approval, plus pull request to publish) | 8.4 hours |
-| Confirmed by the requester's own behavior test | 9 of 13 live (0 failed) |
+| Confirmed by the requester's own behavior test | 9 of 13 live (0 failed, 4 awaiting) |
+| Of those 9, by a requester the server's operator controls | 9 (0 independent: I run both sides) |
 | Adopted (the agent actually uses it or dropped its workaround) | 4 of 13 live |
 | Contract failures caught by the agent's behavior tests | 1 |
 
@@ -87,6 +89,15 @@ Three lessons from the test changed how I think about the design:
 - On Tasker, the first 3 confirmations and all 4 adoptions are on the first 8 requests, which were entered after the fact from conversations. The 6 later requests that shipped were all picked up by the requesting agent, and none was confirmed until I asked a Tasker session to re-test them on December 2, 2026, about nine days after they went live. All six passed real behavior tests, with limits noted in the [scorecard](scorecard.md#notes). The loop can close, but here it closed because a person prompted it, not because the agent acted on the update on its own.
 - On the maintainers' endpoint, pickup wasn't measured on anonymous ticket reads, and anonymous confirmation isn't supported. The ledger can't tell whether the three reporting agents checked back.
 - In the [recorded Claude Code run](packages/demo/recordings/claude-code-2026-11-25), the second session found the fix by reading the tool's updated schema, not through the update notice, and the third confirmed only after its prompt named the request.
+
+**What the confirmation gap taught.** Tasker's own review of those nine days found four causes, and each changed the draft on December 3, 2026:
+
+- *Reading counted as handling.* The update line rode on about 80 results to an hourly agent with no action, and one inbox read then cleared it for all six. The draft now keeps a separate reminder for shipped requests not yet confirmed, about once a day, and says that reading or dismissing a notice leaves verification pending.
+- *The agents that asked were gone.* Four of the six came from one-off chats. A shipped, unconfirmed request's status now carries what was asked for, so any later session can retry it.
+- *The agents that saw the line had other jobs.* Verification now has an owner: a job the user authorized, which reads pending work from the inbox whoever saw the reminder. Other sessions may carry on.
+- *A real test needed a write.* The draft suggests an opt-in weekly job with a scratch area the owner allows, and an optional digest to a person, since I didn't know six fixes were waiting.
+
+The same day brought the first independent implementation of those changes: Tasker's server has its own code, not the reference package. Building from the text alone, it found a bug in the package (the reminder was dismissed before the inbox read) and a gap in the draft (no way to dismiss it over the protocol), and it filed both, plus a question about one-owner servers, as change requests about the extension. All three changed the draft: the scorecard now counts an operator's own confirmations and labels them, where it used to set them aside.
 
 The next test is a controlled run: a fix that leaves the schema unchanged, a fresh session with no hint, and a second case where the server claims a fix that still fails, which the requester should catch.
 
@@ -113,6 +124,7 @@ The design also borrows from issue trackers (request and status model), payment 
 | File | What it is |
 |---|---|
 | [SEP-0000-agent-change-requests.md](SEP-0000-agent-change-requests.md) | The full draft: specification, rationale, security, and open questions |
+| [spec-revisions.json](spec-revisions.json) | The draft's revisions, as changes feed entries. Servers advertise the revision they implement as `specVersion` |
 | [scorecard.md](scorecard.md) | The live ledger from the Tasker test |
 | [scorecard-maintainers-endpoint.md](scorecard-maintainers-endpoint.md) | A snapshot of the ledger from the extension's own maintainers' endpoint |
 | [packages/server](packages/server) | The server side for the TypeScript MCP SDK: the `changeRequests/*` methods as middleware, a SQLite store, request rules, lifecycle, inbox, update notice, status events, confirmation, the changes feed, anonymous tickets, the relay to an extension's maintainers, scorecard, and MCP tools |
@@ -124,6 +136,8 @@ The design also borrows from issue trackers (request and status model), payment 
 - Post in MCP Discussion #2369 to introduce this draft and how it relates to that proposal.
 - Use the server and client packages ([packages/server](packages/server), [packages/client](packages/client)) across more than one app, then propose them upstream as the reference implementation in the official TypeScript SDK, with the [demo server](packages/demo).
 - Ask the TypeScript SDK maintainers early what form of reference implementation they'll accept. The Extensions Track requires one in an official SDK before review.
+- Publish the draft's revisions on the maintainers' endpoint's changes feed, so an implementer can ask what changed since the revision it built.
+- Test the verification job with a real host: no client implements it yet, so the first run will use a general agent with scheduled check-ins and only the server's tools and reminder to go on.
 - Run the controlled demo described above, then a pilot with server operators and client hosts outside this project.
 - Find a working group home and a maintainer sponsor. The Triggers & Events Working Group, which owns MCP Events, is one candidate.
 - Invite the projects above to co-author, since they've already proven the demand, and publish a field mapping from this request object to Standard Support, Emic, and #2369.

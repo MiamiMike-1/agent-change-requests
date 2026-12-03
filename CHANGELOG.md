@@ -1,21 +1,31 @@
 # Changelog
 
-## Dismissing the reminder over the protocol (December 3, 2026)
+## Spec revisions, one-owner servers, and dismissing the reminder (December 3, 2026)
 
-From the first independent implementation of the reminder, which filed both points as change requests.
+From the first independent implementation of the reminder, which filed three points as change requests about the extension.
 
 **SEP**
 
+- Preamble and Section 1: the draft has a revision, `2026.12.03`, and servers advertise the one they implement as `specVersion`. The maintainers publish revisions on their endpoint's changes feed. The SEP announces no package releases.
+- Section 13 (breaking): confirmations from operator-controlled requesters are counted. `confirmations.byRelationship` breaks pass and fail out by `operator_controlled`, `independently_controlled`, and `unknown`. `ineligible` now means anonymous requests only. Rationale and Security Implications updated.
+
 - Section 7: `changeRequests/list` accepts `remind: false`. It covers requests the same call just read, so the response carries no reminder. Dismissal is now a MUST for servers that send the reminder.
 
-**Server package 0.9.1**
+**Server package 0.10.0**
+
+- Advertises `specVersion`; exports `SPEC_VERSION`.
+- Breaking: the scorecard counts operator-controlled confirmations and adds `byRelationship`. New `requesterRelationship` option; `isOperatorPrincipal` still works and maps true to `operator_controlled`.
 
 - Fix: `change_requests_list` with `remind: false` dismissed before reading the inbox, so a request that call picked up still showed the reminder on the reply. It now dismisses after the read.
 - `changeRequests/list` takes `remind: false`.
 
-**Client package 0.6.1**
+**Client package 0.7.0**
 
-- `dismissConfirmReminder()`.
+- `dismissConfirmReminder()`, `specVersion()`, and `byRelationship` on `ServerScorecard`.
+
+**Docs**
+
+- New `spec-revisions.json`. README and scorecard.md record why the six fixes went unconfirmed, what changed, the first independent implementation, and the operator-controlled label on the first server's 9 confirmations.
 
 ## A reminder to confirm after pickup (December 3, 2026)
 

@@ -1,0 +1,90 @@
+{
+  "about": "Revisions of the Agent Change Requests draft, newest first. Each entry has the shape of a changes feed entry (SEP section 12), so the maintainers' endpoint can publish it as is. `version` is the value servers advertise as `specVersion` (SEP section 1). Drafts before 2026.12.03 were not versioned; CHANGELOG.md has their history.",
+  "revisions": [
+    {
+      "version": "2026.12.03",
+      "type": "added",
+      "summary": "Servers advertise specVersion in the settings object (Section 1).",
+      "changed": [
+        {
+          "type": "extension",
+          "name": "io.modelcontextprotocol/change-requests",
+          "component": "spec"
+        }
+      ]
+    },
+    {
+      "version": "2026.12.03",
+      "type": "added",
+      "summary": "changeRequests/scorecard is a required method with a fixed result (Section 13).",
+      "changed": [
+        {
+          "type": "extension",
+          "name": "io.modelcontextprotocol/change-requests",
+          "component": "spec"
+        }
+      ]
+    },
+    {
+      "version": "2026.12.03",
+      "type": "changed",
+      "breaking": true,
+      "summary": "Scorecard: confirmations from operator-controlled requesters are counted, and confirmations.byRelationship breaks pass and fail out by operator_controlled, independently_controlled, and unknown. ineligible now means anonymous requests only (Section 13).",
+      "changed": [
+        {
+          "type": "extension",
+          "name": "io.modelcontextprotocol/change-requests",
+          "component": "spec"
+        }
+      ]
+    },
+    {
+      "version": "2026.12.03",
+      "type": "added",
+      "summary": "Confirmations carry evidence (replay, observed, judgment), initiatedBy (user, schedule, use, notice) and testedVersion; per-test outcomes can be not_evaluated; safe replay rules (Section 11).",
+      "changed": [
+        {
+          "type": "extension",
+          "name": "io.modelcontextprotocol/change-requests",
+          "component": "spec"
+        }
+      ]
+    },
+    {
+      "version": "2026.12.03",
+      "type": "added",
+      "summary": "Reminder to confirm: _meta.unconfirmed and one fixed line about once a day for shipped requests read but not confirmed; changeRequests/list takes remind: false; reading or dismissing a notice leaves verification pending (Section 7).",
+      "changed": [
+        {
+          "type": "extension",
+          "name": "io.modelcontextprotocol/change-requests",
+          "component": "spec"
+        }
+      ]
+    },
+    {
+      "version": "2026.12.03",
+      "type": "added",
+      "summary": "A shipped, unconfirmed request's status object carries its description, target and acceptanceTests for its requester (Section 6).",
+      "changed": [
+        {
+          "type": "extension",
+          "name": "io.modelcontextprotocol/change-requests",
+          "component": "spec"
+        }
+      ]
+    },
+    {
+      "version": "2026.12.03",
+      "type": "added",
+      "summary": "Hosts should offer an opt-in recurring verification job, weekly as a suggested start, and may send a digest of pending verification to a destination the owner selects (Section 11).",
+      "changed": [
+        {
+          "type": "extension",
+          "name": "io.modelcontextprotocol/change-requests",
+          "component": "spec"
+        }
+      ]
+    }
+  ]
+}

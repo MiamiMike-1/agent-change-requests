@@ -107,6 +107,8 @@ export interface ServerSettings {
   policyUri?: string;
   changelogUri?: string;
   changes?: boolean;
+  /** The revision of the extension the server implements, such as "2026.12.03". Absent on servers older than that revision. */
+  specVersion?: string;
 }
 
 /** A per-test result. not_evaluated: the test could not or was not allowed to run. */
@@ -187,6 +189,8 @@ export interface ServerScorecard {
     byEvidence: Record<Evidence | "unspecified", number>;
     /** Median and oldest whole days since going live of eligible requests still unconfirmed. */
     unconfirmedDays?: { median: number | null; oldest: number | null };
+    /** pass and fail by who controls the requester relative to the server. */
+    byRelationship?: Record<"operator_controlled" | "independently_controlled" | "unknown", { pass: number; fail: number }>;
     /** Confirmed requests by what started the latest check. */
     byInitiator?: Record<InitiatedBy | "unspecified", number>;
   };

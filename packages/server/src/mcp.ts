@@ -69,6 +69,7 @@ function ok(data: Record<string, unknown>, text?: string): ToolResult {
 export function serverScorecardText(card: ServerScorecard): string {
   const c = card.confirmations;
   const eligible = c.pass + c.fail + c.unconfirmed;
+  const rel = c.byRelationship;
   const lines = [
     `Requests received: ${card.requests}, from ${card.principals} requester${card.principals === 1 ? "" : "s"}.`,
     `Shipped: ${card.shipped}. Median request to live: ${card.medianHoursToLive === null ? "n/a" : `${card.medianHoursToLive} h`}.`,
@@ -76,6 +77,7 @@ export function serverScorecardText(card: ServerScorecard): string {
     ...(c.unconfirmedDays.oldest !== null
       ? [`Shipped and still unconfirmed: ${c.unconfirmed}, for a median of ${c.unconfirmedDays.median} days (oldest ${c.unconfirmedDays.oldest}).`]
       : []),
+    `Who controlled those requesters: the server's operator ${rel.operator_controlled.pass + rel.operator_controlled.fail}, independent ${rel.independently_controlled.pass + rel.independently_controlled.fail} (${rel.independently_controlled.pass} passed), unknown ${rel.unknown.pass + rel.unknown.fail}.`,
     `Evidence behind confirmations: ${c.byEvidence.replay} replayed tests, ${c.byEvidence.observed} seen in use, ${c.byEvidence.judgment} judgment, ${c.byEvidence.unspecified} unspecified.`,
     `What started those checks: ${c.byInitiator.user} the user, ${c.byInitiator.schedule} a scheduled job, ${c.byInitiator.use} ordinary use, ${c.byInitiator.notice} the reminder, ${c.byInitiator.unspecified} unspecified.`,
     `Adopted by the requester: ${card.adopted}.`,

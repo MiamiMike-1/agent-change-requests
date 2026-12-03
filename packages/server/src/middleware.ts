@@ -22,7 +22,7 @@ import { noticeMeta } from "./notice.js";
 import { ANONYMOUS_PRINCIPAL, ChangeRequestService, type ServiceOptions } from "./service.js";
 import { SqliteStore } from "./sqlite.js";
 import type { ChangeRequestStore } from "./store.js";
-import { STATUSES, type Kind, type StatusObject } from "./types.js";
+import { SPEC_VERSION, STATUSES, type Kind, type StatusObject } from "./types.js";
 
 /** The per-request _meta key a client uses to advertise extensions (SEP section 1). */
 export const CLIENT_CAPABILITIES_META_KEY = "io.modelcontextprotocol/clientCapabilities";
@@ -49,6 +49,8 @@ export interface ServerExtensionSettings {
   policyUri?: string;
   changelogUri?: string;
   changes: boolean;
+  /** The revision of the extension the server implements. */
+  specVersion: string;
 }
 
 /** One changeRequest.updated event, for the server's Events implementation to deliver. */
@@ -177,6 +179,7 @@ export function installChangeRequests(server: McpServer, options: ChangeRequests
     events: Boolean(options.publishEvent),
     anonymous: service.anonymous,
     changes: service.changesEnabled,
+    specVersion: SPEC_VERSION,
   };
   if (options.policyUri) settings.policyUri = options.policyUri;
   if (options.changelogUri) settings.changelogUri = options.changelogUri;

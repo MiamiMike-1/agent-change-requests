@@ -242,8 +242,10 @@ export function registerChangeRequestTools(server: McpServer, options: McpAdapte
     async (args, extra) =>
       run(extra, async (principal) => {
         const { remind, ...query } = args;
-        if (remind === false) await service.dismissConfirmReminder(principal);
         const page = await service.list(principal, query);
+        // After the read, so a request this call just picked up is dismissed too and the
+        // reply that asked to stop the reminder does not carry it.
+        if (remind === false) await service.dismissConfirmReminder(principal);
         return ok({ requests: page.items, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) });
       }),
   );

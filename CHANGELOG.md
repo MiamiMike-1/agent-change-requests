@@ -1,5 +1,22 @@
 # Changelog
 
+## Dismissing the reminder over the protocol (December 3, 2026)
+
+From the first independent implementation of the reminder, which filed both points as change requests.
+
+**SEP**
+
+- Section 7: `changeRequests/list` accepts `remind: false`. It covers requests the same call just read, so the response carries no reminder. Dismissal is now a MUST for servers that send the reminder.
+
+**Server package 0.9.1**
+
+- Fix: `change_requests_list` with `remind: false` dismissed before reading the inbox, so a request that call picked up still showed the reminder on the reply. It now dismisses after the read.
+- `changeRequests/list` takes `remind: false`.
+
+**Client package 0.6.1**
+
+- `dismissConfirmReminder()`.
+
 ## A reminder to confirm after pickup (December 3, 2026)
 
 In the field test the SEP cites, six shipped requests were read and not confirmed until a person asked for a re-test. The server's own review found four causes: reading the inbox cleared the only notice, the requesting sessions were gone, the agents that saw the line were on other jobs, and a real test needed a write the agent had no approval for.

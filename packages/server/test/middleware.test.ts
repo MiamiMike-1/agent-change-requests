@@ -56,6 +56,7 @@ describe("installChangeRequests", () => {
     expect(listed.requests).toHaveLength(1);
     // Reading the inbox cleared the update; the reminder to confirm takes its place.
     expect(listed._meta).toEqual({ [EXT]: { unconfirmed: 1 } });
+    await expect(call("changeRequests/list", { remind: true })).rejects.toMatchObject({ code: -32602 });
 
     const confirmed = await call("changeRequests/confirm", { requestId, outcome: "pass" });
     expect(confirmed.confirmation).toMatchObject({ outcome: "pass" });

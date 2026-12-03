@@ -113,6 +113,22 @@ describe("installChangeRequests", () => {
     expect(listed.requests[0]).toMatchObject({ requestId, status: "shipped" });
   });
 
+  it("answers changeRequests/scorecard with counts over every requester, for any caller", async () => {
+    const a = await session();
+    const { requestId } = await a.call("changeRequests/submit", request());
+    await a.service.transition(requestId, { status: "shipped", resolution: shippedResolution });
+    await a.call("changeRequests/confirm", { requestId, outcome: "pass" });
+    const b = await session({ service: a.service, getPrincipal: () => null });
+    const card = await b.call("changeRequests/scorecard");
+    expect(card).toMatchObject({
+      requests: 1,
+      principals: 1,
+      shipped: 1,
+      confirmations: { pass: 1, fail: 0, unconfirmed: 0, ineligible: 0, principals: 1 },
+    });
+    expect(JSON.stringify(card)).not.toContain("user_a");
+  });
+
   it("answers changeRequests/changes for any caller and puts the changes count in _meta and the notice", async () => {
     const { call, client, service } = await session();
     // Seeing the principal once sets where its unread count starts.

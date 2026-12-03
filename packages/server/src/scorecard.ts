@@ -214,3 +214,74 @@ function renderMarkdown(ledger: ScorecardRow[], n: ScorecardNumbers, options: Sc
   );
   return lines.join("\n");
 }
+
+/**
+ * The server-wide figures from SEP section 13: what `changeRequests/scorecard` returns.
+ * Counts only, never a request's content or who asked, so any caller may read it.
+ */
+export interface ServerScorecard {
+  /** When the figures were computed. */
+  asOf: string;
+  /** Requests this server has received, duplicates included. */
+  requests: number;
+  /** Distinct principals behind those requests. All anonymous callers count as one. */
+  principals: number;
+  /** Requests by current status. */
+  byStatus: Partial<Record<ChangeRequestRecord["status"], number>>;
+  shipped: number;
+  /** Median hours from requested to live, over shipped requests with both times. */
+  medianHoursToLive: number | null;
+  /**
+   * Requester confirmations of shipped requests. A request counts as fixed only when its
+   * latest confirmation is pass. Ineligible requests cannot be confirmed by an independent
+   * requester: anonymous ones, and ones filed by principals the operator controls.
+   */
+  confirmations: {
+    pass: number;
+    fail: number;
+    unconfirmed: number;
+    ineligible: number;
+    /** Distinct principals whose confirmations are counted. */
+    principals: number;
+  };
+  /** Eligible shipped requests whose requester reported using the change. */
+  adopted: number;
+}
+
+export interface ServerScorecardOptions {
+  /** True for a principal the server operator controls. Its requests are counted but never as confirmed. */
+  isOperatorPrincipal?: (principal: string) => boolean;
+  now?: () => Date;
+}
+
+export function computeServerScorecard(records: ChangeRequestRecord[], options: ServerScorecardOptions = {}): ServerScorecard {
+  const isOperator = options.isOperatorPrincipal ?? (() => false);
+  const anonymous = (r: ChangeRequestRecord) => r.anonymous === true;
+  const shipped = records.filter((r) => r.status === "shipped");
+  const eligible = shipped.filter((r) => !anonymous(r) && !isOperator(r.principal));
+  const latest = (r: ChangeRequestRecord) => r.confirmations.at(-1)?.outcome;
+  const pass = eligible.filter((r) => latest(r) === "pass").length;
+  const fail = eligible.filter((r) => latest(r) === "fail").length;
+  const byStatus: ServerScorecard["byStatus"] = {};
+  for (const r of records) byStatus[r.status] = (byStatus[r.status] ?? 0) + 1;
+  const hours = shipped.flatMap((r) => {
+    const h = hoursBetween(r.stages.requested, r.stages.live);
+    return h === null ? [] : [h];
+  });
+  return {
+    asOf: (options.now?.() ?? new Date()).toISOString(),
+    requests: records.length,
+    principals: new Set(records.map((r) => r.principal)).size,
+    byStatus,
+    shipped: shipped.length,
+    medianHoursToLive: round1(median(hours)),
+    confirmations: {
+      pass,
+      fail,
+      unconfirmed: eligible.length - pass - fail,
+      ineligible: shipped.length - eligible.length,
+      principals: new Set(eligible.filter((r) => latest(r) !== undefined).map((r) => r.principal)).size,
+    },
+    adopted: eligible.filter((r) => r.stages.adopted !== undefined).length,
+  };
+}

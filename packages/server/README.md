@@ -16,7 +16,7 @@ It handles the parts every server needs the same way:
 - **Anonymous callers (opt in):** requests without a signed-in principal, each answered with a ticket that reads that one request.
 - **Requests one level up (opt in):** requests about an extension itself, relayed to the endpoint its maintainers name with no account or credential, and the answer synced back to the requester.
 - **Confirmation:** the requester's own verdict on a shipped change, kept separately from the server's claim, plus whether it adopted the change.
-- **Scorecard:** each request's stages and times, and the running numbers (time to live, build time, human time, confirmed fix rate, adoption, gaps).
+- **Scorecard:** `changeRequests/scorecard` (SEP section 13) gives any caller the server's own figures in a fixed shape: requests, shipped, median time to live, and requester confirmations, with anonymous requests and the operator's own (`isOperatorPrincipal`) counted as ineligible. Each caller also gets its own requests' stages and times, and the running numbers (build time, human time, gaps), through the `change_requests_scorecard` tool.
 - **Health check:** a route that needs no credential and says whether the server can reach its store, without returning any data.
 - **MCP tools:** `change_requests_submit`, `_list`, `_get`, `_withdraw`, `_confirm`, `_scorecard`, and `whats_new` on any `McpServer` from `@modelcontextprotocol/sdk`.
 
@@ -160,7 +160,7 @@ The requester sees the update the next time it calls any wrapped tool, reads it 
 
 Every request carries `about`: `app` for the server's own tools, or `spec` for the change request tools and the standard itself. A request that targets one of the `change_requests_*` tools is marked `spec` on its own, and an agent can set it for anything else about the standard.
 
-Because every server that uses this package computes the same scorecard and the same tag, their numbers line up. A periodic job can read each server's `change_requests_scorecard` and `change_requests_list` with `about: "spec"`, and draft one cross-server report for the spec's maintainers: the numbers per server and the lessons about the standard, written without any server's data.
+Because every server that uses this package computes the same scorecard and the same tag, their numbers line up. A periodic job can read each server's `changeRequests/scorecard` (or the `change_requests_scorecard` tool) and `change_requests_list` with `about: "spec"`, and draft one cross-server report for the spec's maintainers: the numbers per server and the lessons about the standard, written without any server's data.
 
 ### Relaying requests to an extension's maintainers
 

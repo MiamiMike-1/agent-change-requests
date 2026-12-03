@@ -23,7 +23,18 @@ export {
   type TransitionInput,
   type ConfirmInput,
 } from "./service.js";
-export { computeScorecard, scorecardRow, median, type Scorecard, type ScorecardRow, type ScorecardNumbers, type ScorecardOptions } from "./scorecard.js";
+export {
+  computeScorecard,
+  computeServerScorecard,
+  scorecardRow,
+  median,
+  type Scorecard,
+  type ScorecardRow,
+  type ScorecardNumbers,
+  type ScorecardOptions,
+  type ServerScorecard,
+  type ServerScorecardOptions,
+} from "./scorecard.js";
 export { applyNotices, applyUpdateNotice, changesNoticeLine, noticeMeta, updateNoticeLine, type NoticeOptions } from "./notice.js";
 export {
   checkHealth,

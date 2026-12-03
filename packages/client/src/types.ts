@@ -135,3 +135,15 @@ export interface ChangesPage {
   changes: ChangeEntry[];
   nextCursor?: string;
 }
+
+/** The server's figures from changeRequests/scorecard (SEP section 13). Counts only. */
+export interface ServerScorecard {
+  asOf: string;
+  requests: number;
+  principals: number;
+  byStatus: Partial<Record<Status, number>>;
+  shipped: number;
+  medianHoursToLive: number | null;
+  confirmations: { pass: number; fail: number; unconfirmed: number; ineligible: number; principals: number };
+  adopted: number;
+}

@@ -60,19 +60,34 @@ describe("MCP adapter", () => {
 
     const inbox = (await client.callTool({ name: "change_requests_list", arguments: {} })) as Result;
     expect(inbox.structuredContent.requests[0]).toMatchObject({ requestId, status: "shipped", version: "2.0.0" });
-    expect(inbox.content).toHaveLength(1);
+    // Reading the inbox clears the update; the reminder to confirm takes its place.
+    expect(inbox.content).toHaveLength(2);
+    expect(inbox.content.at(-1)?.text).toBe(
+      "Note from Demo: 1 of your shipped change requests has not been checked yet. Call change_requests_list to see which, try each one, then confirm it.",
+    );
 
     const after = (await client.callTool({ name: "list_things", arguments: {} })) as Result;
-    expect(after.content).toHaveLength(1);
+    expect(after._meta).toEqual({ "com.example/change-requests": { unconfirmed: 1 } });
 
     const confirmed = (await client.callTool({
       name: "change_requests_confirm",
       arguments: { requestId, outcome: "pass", adopted: true },
     })) as Result;
     expect(confirmed.structuredContent.confirmation).toMatchObject({ outcome: "pass", adopted: true });
+    expect(confirmed.content).toHaveLength(1);
 
     const card = (await client.callTool({ name: "change_requests_scorecard", arguments: {} })) as Result;
     expect(card.structuredContent.numbers.confirmedFixed).toMatchObject({ pass: 1, of: 1 });
+  });
+
+  it("stops the reminder to confirm when the user asks", async () => {
+    const { client, service } = await connect("user_a");
+    const { requestId } = await service.submit("user_a", request());
+    await service.transition(requestId, { status: "shipped", resolution: shippedResolution });
+    await client.callTool({ name: "change_requests_list", arguments: {} });
+    const off = (await client.callTool({ name: "change_requests_list", arguments: { remind: false } })) as Result;
+    expect(off._meta).toBeUndefined();
+    expect(off.content).toHaveLength(1);
   });
 
   it("returns errors as tool errors with the spec's reason", async () => {

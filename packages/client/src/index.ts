@@ -5,6 +5,7 @@ export {
   CLIENT_CAPABILITIES_META_KEY,
   updateNoticeLine,
   changesNoticeLine,
+  unconfirmedNoticeLine,
   type ChangeRequestsClientOptions,
   type ConsentOptions,
   type InboxCheck,

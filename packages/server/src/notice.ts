@@ -24,6 +24,12 @@ export function updateNoticeLine(count: number, options: NoticeOptions): string 
   return `Note from ${options.appName}: ${count} of your change requests ${verb} an update. Call ${tool} to see them.`;
 }
 
+export function unconfirmedNoticeLine(count: number, options: NoticeOptions): string {
+  const tool = options.listToolName ?? "change_requests_list";
+  const subject = count === 1 ? "1 of your shipped change requests has" : `${count} of your shipped change requests have`;
+  return `Note from ${options.appName}: ${subject} not been checked yet. Call ${tool} to see which, try each one, then confirm it.`;
+}
+
 export function changesNoticeLine(count: number, options: NoticeOptions): string {
   const tool = options.changesToolName ?? "whats_new";
   const noun = count === 1 ? "change" : "changes";
@@ -36,21 +42,29 @@ interface ToolResultLike {
   [key: string]: unknown;
 }
 
-/** The _meta value for the counts above zero, or undefined when both are zero. */
-export function noticeMeta(counts: { updates?: number; changes?: number }): { updates?: number; changes?: number } | undefined {
-  const meta: { updates?: number; changes?: number } = {};
+export interface NoticeCountsLike {
+  updates?: number;
+  unconfirmed?: number;
+  changes?: number;
+}
+
+/** The _meta value for the counts above zero, or undefined when all are zero. */
+export function noticeMeta(counts: NoticeCountsLike): NoticeCountsLike | undefined {
+  const meta: NoticeCountsLike = {};
   if ((counts.updates ?? 0) > 0) meta.updates = counts.updates!;
+  if ((counts.unconfirmed ?? 0) > 0) meta.unconfirmed = counts.unconfirmed!;
   if ((counts.changes ?? 0) > 0) meta.changes = counts.changes!;
   return Object.keys(meta).length ? meta : undefined;
 }
 
 /**
- * Adds the notices to a tool result: the request update line (section 7), then the
- * changes line (section 12), each only when its count is above zero. Returns a new object.
+ * Adds the notices to a tool result: the request update line and the reminder to confirm
+ * (section 7), then the changes line (section 12), each only when its count is above zero.
+ * Returns a new object.
  */
 export function applyNotices<T extends ToolResultLike>(
   result: T,
-  counts: { updates?: number; changes?: number },
+  counts: NoticeCountsLike,
   options: NoticeOptions,
 ): T {
   const meta = noticeMeta(counts);
@@ -58,6 +72,7 @@ export function applyNotices<T extends ToolResultLike>(
   const lines: { type: "text"; text: string }[] = [];
   if (!options.metaOnly) {
     if (meta.updates) lines.push({ type: "text", text: updateNoticeLine(meta.updates, options) });
+    if (meta.unconfirmed) lines.push({ type: "text", text: unconfirmedNoticeLine(meta.unconfirmed, options) });
     if (meta.changes) lines.push({ type: "text", text: changesNoticeLine(meta.changes, options) });
   }
   const content = [...(result.content ?? []), ...lines];

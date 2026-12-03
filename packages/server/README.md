@@ -12,6 +12,7 @@ It handles the parts every server needs the same way:
 - **Lifecycle:** `received` through `shipped`, with terminal statuses that never move again.
 - **Inbox:** requests belong to the authenticated caller, not the session. Any later session collects the answer.
 - **Update notice:** a count in `_meta` and one plain line of text on every tool result while an update is unread.
+- **Reminder to confirm:** once a shipped request has been read, `{ "unconfirmed": <count> }` and the line "N of your shipped change requests have not been checked yet. Call change_requests_list to see which, try each one, then confirm it." until the requester confirms, dismisses it (`change_requests_list` with `remind: false`, or `service.dismissConfirmReminder()`), or `confirmReminderDays` (default 30, 0 turns it off) pass after the change went live.
 - **What's new:** a version-keyed changes feed (SEP section 12) of everything the server ships, whoever asked for it, with a notice for unread breaking changes and deprecations that each caller can turn off.
 - **Anonymous callers (opt in):** requests without a signed-in principal, each answered with a ticket that reads that one request.
 - **Requests one level up (opt in):** requests about an extension itself, relayed to the endpoint its maintainers name with no account or credential, and the answer synced back to the requester.

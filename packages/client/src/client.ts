@@ -123,6 +123,10 @@ export interface Inspection<R> {
   changes: number;
   /** The changes line the model should see, or null (SEP section 12). */
   changesNotice: string | null;
+  /** Shipped requests read but not yet confirmed, as the server announced, 0 when none (SEP section 7). */
+  unconfirmed: number;
+  /** The reminder line the model should see, or null (SEP section 7). */
+  confirmNotice: string | null;
   /** What to show the model for this result. See ChangeRequestsClient.modelContent(). */
   modelContent: { type: "text"; text: string }[];
 }
@@ -147,6 +151,15 @@ export function updateNoticeLine(count: number, inboxTool: string): string {
   return `${count} of your change requests ${verb} an update. Call ${inboxTool} to see them.`;
 }
 
+/** The reminder line servers add for shipped requests not yet confirmed. Matches any wording that carries the count. */
+const UNCONFIRMED_LINE = /\b(\d+) of your shipped change requests (?:has|have) not been checked\b/;
+
+/** The fixed reminder line a client adds from the _meta count. It carries no request content. */
+export function unconfirmedNoticeLine(count: number, inboxTool: string): string {
+  const subject = count === 1 ? "1 of your shipped change requests has" : `${count} of your shipped change requests have`;
+  return `${subject} not been checked yet. Call ${inboxTool} to see which, try each one, then confirm it.`;
+}
+
 /** The server's default changes tool (SEP section 12 example). */
 const DEFAULT_CHANGES_TOOL = "whats_new";
 
@@ -169,9 +182,13 @@ function isChangesBlock(c: unknown): boolean {
   return isTextMatching(c, CHANGES_NOTICE_LINE);
 }
 
-/** Either notice line: the update line (section 7) or the changes line (section 12). */
+function isUnconfirmedBlock(c: unknown): boolean {
+  return isTextMatching(c, UNCONFIRMED_LINE);
+}
+
+/** Any notice line: the update line and the reminder (section 7), or the changes line (section 12). */
 function isNoticeBlock(c: unknown): boolean {
-  return isUpdateBlock(c) || isChangesBlock(c);
+  return isUpdateBlock(c) || isUnconfirmedBlock(c) || isChangesBlock(c);
 }
 
 function textBlocks(content: unknown[]): { type: "text"; text: string }[] {
@@ -491,24 +508,27 @@ export class ChangeRequestsClient {
     const updates = this.announced(result);
     // Work out the line before reading the inbox: reading it clears the server's count.
     const notice = await this.noticeLine(result);
+    const confirmNotice = await this.confirmNoticeLine(result);
     const changesNotice = await this.changesNoticeLine(result);
-    const modelContent = this.render(result, [notice, changesNotice]);
+    const modelContent = this.render(result, [notice, confirmNotice, changesNotice]);
     if (!allowed(this.options)) {
       const content = Array.isArray(result.content) ? result.content : [];
       return {
         updates: 0,
+        unconfirmed: 0,
         changes: 0,
         result: { ...result, content: content.filter((c) => !isNoticeBlock(c)) },
         notice,
+        confirmNotice,
         changesNotice,
         modelContent,
       };
     }
     const changes = this.announcedChanges(result);
-    if (updates > 0 && this.enabled()) {
-      return { updates, changes, result, inbox: await this.checkInbox(), notice, changesNotice, modelContent };
-    }
-    return { updates, changes, result, notice, changesNotice, modelContent };
+    const unconfirmed = this.announcedUnconfirmed(result);
+    const base = { updates, unconfirmed, changes, result, notice, confirmNotice, changesNotice, modelContent };
+    if (updates > 0 && this.enabled()) return { ...base, inbox: await this.checkInbox() };
+    return base;
   }
 
   /**
@@ -537,7 +557,29 @@ export class ChangeRequestsClient {
    * content, its text with the notice line removed when the client must withhold it.
    */
   async modelContent(result: ToolResultLike): Promise<{ type: "text"; text: string }[]> {
-    return this.render(result, [await this.noticeLine(result), await this.changesNoticeLine(result)]);
+    return this.render(result, [
+      await this.noticeLine(result),
+      await this.confirmNoticeLine(result),
+      await this.changesNoticeLine(result),
+    ]);
+  }
+
+  /**
+   * The reminder line for shipped requests read but not yet confirmed, or null (SEP
+   * section 7). It follows the rules for the update line: withheld without consent or in an
+   * ephemeral session, the server's own line when present, otherwise built from
+   * _meta.unconfirmed naming the inbox tool. Calling retestAndConfirm for each shipped
+   * request with tests answers it.
+   */
+  async confirmNoticeLine(result: ToolResultLike): Promise<string | null> {
+    if (!allowed(this.options)) return null;
+    const content = Array.isArray(result.content) ? result.content : [];
+    const serverLine = content.find(isUnconfirmedBlock) as { text: string } | undefined;
+    if (serverLine) return serverLine.text;
+    const count = this.announcedUnconfirmed(result);
+    if (count <= 0) return null;
+    const tool = this.options.inboxToolName ?? ((await this.serverHasTool(DEFAULT_INBOX_TOOL)) ? DEFAULT_INBOX_TOOL : null);
+    return tool ? unconfirmedNoticeLine(count, tool) : null;
   }
 
   /**
@@ -573,6 +615,16 @@ export class ChangeRequestsClient {
     const content = Array.isArray(result.content) ? result.content : [];
     const line = content.find(isChangesBlock) as { text: string } | undefined;
     const match = line ? CHANGES_NOTICE_LINE.exec(line.text) : null;
+    return match ? Number(match[1]) : 0;
+  }
+
+  /** The reminder count a result announces, from _meta or else from the text line. */
+  private announcedUnconfirmed(result: ToolResultLike): number {
+    const fromMeta = (result._meta?.[this.extensionId] as { unconfirmed?: unknown } | undefined)?.unconfirmed;
+    if (typeof fromMeta === "number" && fromMeta > 0) return fromMeta;
+    const content = Array.isArray(result.content) ? result.content : [];
+    const line = content.find(isUnconfirmedBlock) as { text: string } | undefined;
+    const match = line ? UNCONFIRMED_LINE.exec(line.text) : null;
     return match ? Number(match[1]) : 0;
   }
 

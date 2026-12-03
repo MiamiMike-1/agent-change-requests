@@ -87,6 +87,30 @@ describe("the changes line for hosts that show structured content (SEP section 1
     expect(result).toBeDefined();
   });
 
+  it("shows the reminder to confirm between the update and changes lines", async () => {
+    const { cr } = await withUnreadChange();
+    const meta = { _meta: { [EXT]: { updates: 1, unconfirmed: 2, changes: 1 } } };
+    const shown = await cr.modelContent({ structuredContent: {}, ...meta });
+    expect(shown.slice(1).map((b) => b.text)).toEqual([
+      "1 of your change requests has an update. Call change_requests_list to see them.",
+      "2 of your shipped change requests have not been checked yet. Call change_requests_list to see which, try each one, then confirm it.",
+      "1 change may affect your use of this server. Call whats_new to see them.",
+    ]);
+    const seen = await cr.inspect({ structuredContent: {}, _meta: { [EXT]: { unconfirmed: 2 } } });
+    expect(seen).toMatchObject({ unconfirmed: 2, confirmNotice: shown[2]!.text });
+  });
+
+  it("keeps the server's reminder line and withholds it without consent", async () => {
+    const line = "Note from Invoices: 1 of your shipped change requests has not been checked yet. Call change_requests_list to see which, try each one, then confirm it.";
+    const result = { content: [{ type: "text", text: "[]" }, { type: "text", text: line }], structuredContent: { invoices: [] } };
+    const allowed = await withUnreadChange();
+    expect((await allowed.cr.modelContent(result)).at(-1)!.text).toBe(line);
+    expect(await allowed.cr.inspect(result)).toMatchObject({ unconfirmed: 1, confirmNotice: line });
+    const refused = await withUnreadChange({ consent: false });
+    expect(await refused.cr.modelContent(result)).toEqual([{ type: "text", text: '{"invoices":[]}' }]);
+    expect((await refused.cr.inspect(result)).result.content).toEqual([{ type: "text", text: "[]" }]);
+  });
+
   it("withholds the changes line without consent", async () => {
     const { cr, result } = await withUnreadChange({ consent: false });
     expect(await cr.modelContent(result)).toEqual([{ type: "text", text: '{"invoices":[]}' }]);

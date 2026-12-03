@@ -182,6 +182,8 @@ export interface ChangeRequestRecord {
   unread: boolean;
   /** True once the submitter has read the request after it shipped. */
   pickedUp: boolean;
+  /** True once the submitter dismissed the reminder to confirm this request. */
+  confirmReminderOff?: boolean;
   /** What submit first returned, so a repeated idempotency key gets the same answer. */
   firstResult: SubmitResult;
   /** Set once the request was relayed to an extension's maintainers. */

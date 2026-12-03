@@ -222,18 +222,24 @@ export function registerChangeRequestTools(server: McpServer, options: McpAdapte
   tools["change_requests_list"] = server.registerTool(
     "change_requests_list",
     {
-      description: `Your inbox: your change requests to ${appName} and their status, newest change first, at most 50 per page. Call it when a result says updates are waiting, or before using a workaround, to see whether a fix has shipped. Pass nextCursor back as cursor for the next page.`,
+      description: `Your inbox: your change requests to ${appName} and their status, newest change first, at most 50 per page. Call it when a result says updates are waiting or shipped requests have not been checked, or before using a workaround, to see whether a fix has shipped. Pass nextCursor back as cursor for the next page.`,
       inputSchema: {
         status: z.array(z.enum(STATUSES)).optional().describe("Only these statuses."),
         updatedSince: z.string().optional().describe("Only requests changed at or after this ISO 8601 time."),
         about: z.enum(["app", "spec"]).optional().describe("Only requests about the app, or only those about the change request standard."),
         limit: z.number().int().min(1).max(50).optional().describe("Page size, at most 50."),
         cursor: z.string().optional().describe("nextCursor from the previous page."),
+        remind: z
+          .literal(false)
+          .optional()
+          .describe("Only when the user asks: false stops the note about shipped requests not yet checked, for the requests it counts now."),
       },
     },
     async (args, extra) =>
       run(extra, async (principal) => {
-        const page = await service.list(principal, args);
+        const { remind, ...query } = args;
+        if (remind === false) await service.dismissConfirmReminder(principal);
+        const page = await service.list(principal, query);
         return ok({ requests: page.items, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) });
       }),
   );

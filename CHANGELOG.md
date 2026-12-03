@@ -1,5 +1,25 @@
 # Changelog
 
+## A reminder to confirm after pickup (December 3, 2026)
+
+In the field test the SEP cites, six shipped requests were read and not confirmed until a person asked for a re-test.
+
+**SEP**
+
+- Section 7: a server may add `{ "unconfirmed": <count> }` for shipped requests the principal has read but not confirmed, with one fixed line that names the inbox tool. Same limits as the update notice. It ends on confirmation or after a fixed window, and the principal should be able to dismiss it.
+- Rationale: why the reminder is a separate count, and why it ends.
+
+**Server package 0.9.0**
+
+- `NoticeCounts` and `noticeMeta()` gain `unconfirmed`. `applyNotices()` adds the reminder line between the update and changes lines. New `unconfirmedNoticeLine()`.
+- `ChangeRequestService`: `confirmReminderDays` (default 30, 0 turns it off), `pendingConfirmations()`, and `dismissConfirmReminder()`. A request still unread counts only as an update, never in both.
+- `change_requests_list` takes `remind: false`, to be used only when the user asks.
+- Behavior change: after a requester reads a shipped request, results carry `_meta.unconfirmed` and the reminder line until it confirms. Set `confirmReminderDays: 0` to keep the old behavior.
+
+**Client package 0.6.0**
+
+- `inspect()` returns `unconfirmed` and `confirmNotice`. `modelContent()` carries the reminder line. New `confirmNoticeLine()` and `unconfirmedNoticeLine()`.
+
 ## Safe replay, evidence kinds, and duplicate hints (December 3, 2026)
 
 **SEP**

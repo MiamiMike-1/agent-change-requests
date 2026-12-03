@@ -148,11 +148,13 @@ describe("the loop, end to end", () => {
     expect(shipped).toEqual([requestId]);
     expect(cr.entries()[0]).toMatchObject({ requestId, status: "shipped", workaroundObsolete: true });
 
-    // The notice is gone once read.
+    // The update notice is gone once read; the reminder to confirm takes its place.
     const after = (await client.callTool({ name: "list_invoices", arguments: {} })) as { _meta?: Record<string, unknown> };
-    expect(after._meta?.[EXT]).toBeUndefined();
+    expect(after._meta?.[EXT]).toEqual({ unconfirmed: 1 });
 
     const confirmed = await cr.retestAndConfirm(requestId);
+    const done = (await client.callTool({ name: "list_invoices", arguments: {} })) as { _meta?: Record<string, unknown> };
+    expect(done._meta?.[EXT]).toBeUndefined();
     expect(confirmed.outcome).toBe("pass");
     expect(confirmed.status?.confirmation).toMatchObject({ outcome: "pass", evidence: "replay", testedVersion: "1.0.0" });
     expect(cr.entries()[0]).toMatchObject({ confirmed: "pass" });

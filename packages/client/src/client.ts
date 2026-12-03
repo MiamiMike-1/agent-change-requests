@@ -4,11 +4,13 @@
  *
  * - Advertises the extension, only with consent and never from an ephemeral session.
  * - Gives the model one submission tool whose description the client writes.
- * - Redacts every model-written field, applies a daily cap, and skips gaps it already filed.
+ * - Redacts every model-written field, applies a daily cap, skips exact retries, and
+ *   points out open requests about the same target instead of silently skipping them.
  * - Reads the inbox when a response carries an update count, and records what shipped.
- * - Re-runs its own acceptance tests and confirms the result.
+ * - Re-runs its own acceptance tests, only when consent and the host's policy allow
+ *   each call, and confirms the result with the kind of evidence it is.
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { ClientCapabilities } from "@modelcontextprotocol/sdk/types.js";
 import { ResultSchema } from "@modelcontextprotocol/sdk/types.js";
@@ -18,11 +20,13 @@ import { MemoryLedger, type Ledger, type LedgerData, type LedgerEntry } from "./
 import { redactSubmission, type RedactOptions, type RedactionFinding } from "./redact.js";
 import {
   TERMINAL_STATUSES,
+  type AcceptanceTest,
   type ConfirmParams,
   type ServerScorecard,
   type ServerSettings,
   type Status,
   type StatusObject,
+  type TestOutcome,
   type SubmitParams,
   type SubmitResult,
 } from "./types.js";
@@ -68,12 +72,35 @@ export interface ChangeRequestsClientOptions extends ConsentOptions {
    * server's whats_new, used only when the server lists it.
    */
   whatsNewToolName?: string;
+  /**
+   * Decides, before each replayed call, whether the client may make it (SEP section 11).
+   * Return true to run it. Default: resources/read and prompts/get run; tools/call runs
+   * only when trustReadOnlyHints is true and the server marks the tool readOnlyHint.
+   * A call the policy refuses is reported not_evaluated, never pass or fail.
+   */
+  replayPolicy?: (test: AcceptanceTest, info: { readOnlyHint: boolean }) => boolean | Promise<boolean>;
+  /**
+   * True when the host trusts this server's tool annotations, so a tool it marks
+   * readOnlyHint may be replayed without asking. Annotations are hints: leave this false
+   * for a server you do not trust. Default false.
+   */
+  trustReadOnlyHints?: boolean;
   now?: () => Date;
+}
+
+/** An open request of this client's about the same target. A hint, not a verdict: it may be a different problem. */
+export interface PossibleDuplicate {
+  requestId: string;
+  title: string;
+  status: Status;
 }
 
 export type SubmitOutcome =
   | { submitted: true; result: SubmitResult; findings: RedactionFinding[] }
+  /** The same request (kind, title, description, target) is already open: an exact retry. */
   | { submitted: false; reason: "already_filed"; requestId: string; status: Status }
+  /** Open requests about the same target exist. Submit again with { newProblem: true } if this is a different problem. */
+  | { submitted: false; reason: "possible_duplicate"; matches: PossibleDuplicate[] }
   | { submitted: false; reason: "cancelled" | "daily_cap" | "not_enabled" | "kind_unsupported" };
 
 export interface InboxCheck {
@@ -173,6 +200,13 @@ function utcDay(date: Date): string {
   return date.toISOString().slice(0, 10);
 }
 
+/** Identifies an exact retry: the same kind, title, description and target. */
+function fingerprintOf(input: SubmitParams): string {
+  const norm = (s: string | undefined) => (s ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+  const target = input.target ? [input.target.type, input.target.name ?? "", input.target.component ?? ""].join("/") : "";
+  return createHash("sha256").update([input.kind, norm(input.title), norm(input.description), target].join("\n")).digest("hex").slice(0, 32);
+}
+
 function sameTarget(a: SubmitParams["target"], b: LedgerEntry["target"]): boolean {
   if (!a || !b) return false;
   return a.type === b.type && (a.name ?? "") === (b.name ?? "") && (a.component ?? "") === (b.component ?? "");
@@ -242,6 +276,10 @@ export class ChangeRequestsClient {
           detectability: { type: "string", enum: ["immediate", "eventual", "hidden"] },
         },
       },
+      newProblem: {
+        type: "boolean",
+        description: "Only after this tool said you have an open request about the same target: true when this is a different problem.",
+      },
     };
     if (settings?.acceptanceTests) {
       properties.acceptanceTests = {
@@ -288,13 +326,20 @@ export class ChangeRequestsClient {
   async callSubmissionTool(args: Record<string, unknown>): Promise<{ content: { type: "text"; text: string }[]; isError?: boolean }> {
     const text = (t: string, isError = false) => ({ content: [{ type: "text" as const, text: t }], ...(isError ? { isError } : {}) });
     try {
-      const outcome = await this.submit(args as SubmitParams);
+      const { newProblem, ...params } = args as SubmitParams & { newProblem?: unknown };
+      const outcome = await this.submit(params as SubmitParams, { newProblem: newProblem === true });
       if (outcome.submitted) {
         return text(`Filed as ${outcome.result.requestId} (${outcome.result.status}). You will hear back through the inbox when it changes.`);
       }
       switch (outcome.reason) {
         case "already_filed":
           return text(`You already filed this gap as ${outcome.requestId}, which is ${outcome.status}. Keep your workaround for now.`);
+        case "possible_duplicate":
+          return text(
+            `Not filed yet. You have open requests about the same target: ${outcome.matches
+              .map((m) => `${m.requestId} "${m.title}" (${m.status})`)
+              .join("; ")}. If one of them is the same problem, don't file again and keep your workaround. If this is a different problem, call this tool again with the same fields and newProblem: true.`,
+          );
         case "daily_cap":
           return text("The daily limit for change requests to this server is reached. Tell the user instead.", true);
         case "cancelled":
@@ -315,7 +360,7 @@ export class ChangeRequestsClient {
    * Submits a request after the client-side checks: consent, kind, daily cap,
    * not already filed for the same target, redaction, and review.
    */
-  async submit(input: SubmitParams): Promise<SubmitOutcome> {
+  async submit(input: SubmitParams, options: { newProblem?: boolean } = {}): Promise<SubmitOutcome> {
     if (!this.enabled()) return { submitted: false, reason: "not_enabled" };
     const settings = this.settings()!;
     if (!settings.kinds.includes(input.kind)) return { submitted: false, reason: "kind_unsupported" };
@@ -325,9 +370,18 @@ export class ChangeRequestsClient {
     const cap = this.options.dailyCap ?? 5;
     if (cap > 0 && (data.submissions[day] ?? 0) >= cap) return { submitted: false, reason: "daily_cap" };
 
-    if (input.target) {
-      const open = await this.findOpen(input.target, data);
-      if (open) return { submitted: false, reason: "already_filed", requestId: open.requestId, status: open.status };
+    // An exact retry is suppressed. A different request about the same target is only
+    // pointed out: two problems can share a tool, so the caller decides.
+    const fingerprint = fingerprintOf(input);
+    const open = await this.openRequests(data, (e) => e.fingerprint === fingerprint || sameTarget(input.target, e.target));
+    const retry = open.find((o) => o.entry.fingerprint === fingerprint);
+    if (retry) return { submitted: false, reason: "already_filed", requestId: retry.status.requestId, status: retry.status.status };
+    if (open.length > 0 && !options.newProblem) {
+      return {
+        submitted: false,
+        reason: "possible_duplicate",
+        matches: open.map((o) => ({ requestId: o.status.requestId, title: o.entry.title, status: o.status.status })),
+      };
     }
 
     const { acceptanceTests, idempotencyKey, ...rest } = input;
@@ -347,7 +401,7 @@ export class ChangeRequestsClient {
     const at = this.now().toISOString();
     const fresh = this.ledger.load();
     fresh.submissions[day] = (fresh.submissions[day] ?? 0) + 1;
-    const entry: LedgerEntry = { requestId: result.requestId, title: params.title, status: result.status, submittedAt: at, updatedAt: at };
+    const entry: LedgerEntry = { requestId: result.requestId, title: params.title, status: result.status, submittedAt: at, updatedAt: at, fingerprint };
     if (params.target) entry.target = params.target;
     // Keep the tests as sent, so the client re-runs exactly what the server stored.
     if (params.acceptanceTests) entry.acceptanceTests = params.acceptanceTests;
@@ -579,20 +633,71 @@ export class ChangeRequestsClient {
 
   /**
    * Re-runs the acceptance tests this client sent with a shipped request, under its own
-   * authorization, and confirms with the per-test outcomes.
+   * authorization, and confirms with the per-test outcomes and evidence "replay".
+   *
+   * Before each call it checks consent again and asks the replay policy (see
+   * replayPolicy). A call it may not make is not_evaluated. It confirms pass only when
+   * every test ran and passed, and fail when any test that ran failed. When no test
+   * failed but some could not run, it does not confirm: the outcome is not_evaluated and
+   * the host can confirm later from normal use ("observed") or the model's judgment.
    */
-  async retestAndConfirm(requestId: string, note?: string): Promise<{ outcome: "pass" | "fail"; status: StatusObject }> {
+  async retestAndConfirm(
+    requestId: string,
+    note?: string,
+  ): Promise<{ outcome: "pass" | "fail" | "not_evaluated"; tests: { index: number; outcome: TestOutcome }[]; status: StatusObject | null }> {
     const entry = this.ledger.load().requests[requestId];
     const tests = entry?.acceptanceTests ?? [];
     if (tests.length === 0) throw new Error("No acceptance tests recorded for this request. Call confirm() with your own outcome.");
-    const runs = [];
-    for (const test of tests) runs.push(await runAcceptanceTest(this.client, test));
-    const outcome = runs.every((r) => r.outcome === "pass") ? "pass" : "fail";
-    const reasons = runs.flatMap((r, i) => r.reasons.map((reason) => `test ${i}: ${reason}`));
-    const params: ConfirmParams = { requestId, outcome, tests: runs.map((r, index) => ({ index, outcome: r.outcome })) };
+    const readOnly = await this.readOnlyTools();
+    const runs: { index: number; outcome: TestOutcome; reasons: string[] }[] = [];
+    for (const [index, test] of tests.entries()) {
+      // Consent can be withdrawn between calls, so check it before each one.
+      if (!this.enabled() || !(await this.mayReplay(test, readOnly))) {
+        runs.push({ index, outcome: "not_evaluated", reasons: [] });
+        continue;
+      }
+      const run = await runAcceptanceTest(this.client, test);
+      runs.push({ index, ...run });
+    }
+    const results = runs.map(({ index, outcome }) => ({ index, outcome }));
+    const anyFail = runs.some((r) => r.outcome === "fail");
+    const allPass = runs.every((r) => r.outcome === "pass");
+    if (!anyFail && !allPass) return { outcome: "not_evaluated", tests: results, status: null };
+    if (!this.enabled()) return { outcome: "not_evaluated", tests: results, status: null };
+
+    const outcome = anyFail ? "fail" : "pass";
+    const params: ConfirmParams = { requestId, outcome, evidence: "replay", tests: results };
+    const version = this.client.getServerVersion()?.version;
+    if (version) params.testedVersion = version;
+    const reasons = runs.flatMap((r) => r.reasons.map((reason) => `test ${r.index}: ${reason}`));
     const text = note ?? (reasons.length ? reasons.join("; ") : undefined);
     if (text) params.note = text.slice(0, 1000);
-    return { outcome, status: await this.confirm(params) };
+    return { outcome, tests: results, status: await this.confirm(params) };
+  }
+
+  /** The default replay policy, or the host's. */
+  private async mayReplay(test: AcceptanceTest, readOnly: Set<string>): Promise<boolean> {
+    const name = (test.call.params as { name?: unknown } | undefined)?.name;
+    const readOnlyHint = test.call.method === "tools/call" && typeof name === "string" && readOnly.has(name);
+    if (this.options.replayPolicy) return Boolean(await this.options.replayPolicy(test, { readOnlyHint }));
+    if (test.call.method !== "tools/call") return true;
+    return this.options.trustReadOnlyHints === true && readOnlyHint;
+  }
+
+  /** Tools the server marks readOnlyHint. Read fresh each time: a new version can change them. */
+  private async readOnlyTools(): Promise<Set<string>> {
+    const names = new Set<string>();
+    let cursor: string | undefined;
+    try {
+      do {
+        const page = await this.client.listTools(cursor ? { cursor } : {});
+        for (const tool of page.tools) if (tool.annotations?.readOnlyHint === true) names.add(tool.name);
+        cursor = page.nextCursor;
+      } while (cursor);
+    } catch {
+      // No tool list: nothing counts as read-only.
+    }
+    return names;
   }
 
   /** What the ledger knows, for showing the user or a later session. */
@@ -608,19 +713,19 @@ export class ChangeRequestsClient {
     return (await this.client.request({ method, params: withMeta } as never, ResultSchema)) as Record<string, unknown>;
   }
 
-  /** An open request of this client's for the same target, checked against the server. */
-  private async findOpen(target: NonNullable<SubmitParams["target"]>, data: LedgerData): Promise<StatusObject | null> {
+  /** This client's open requests that match, each checked against the server. */
+  private async openRequests(data: LedgerData, match: (e: LedgerEntry) => boolean): Promise<{ entry: LedgerEntry; status: StatusObject }[]> {
     const isOpen = (s: Status) => !TERMINAL_STATUSES.includes(s);
-    const candidates = Object.values(data.requests).filter((e) => sameTarget(target, e.target) && isOpen(e.status));
-    for (const candidate of candidates) {
+    const out: { entry: LedgerEntry; status: StatusObject }[] = [];
+    for (const entry of Object.values(data.requests).filter((e) => match(e) && isOpen(e.status))) {
       try {
-        const status = await this.get(candidate.requestId);
-        if (isOpen(status.status)) return status;
+        const status = await this.get(entry.requestId);
+        if (isOpen(status.status)) out.push({ entry, status });
       } catch {
         // Gone from the server: not a reason to skip filing.
       }
     }
-    return null;
+    return out;
   }
 
   private remember(statuses: StatusObject[]): void {

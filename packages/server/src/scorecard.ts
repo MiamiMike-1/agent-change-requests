@@ -1,4 +1,4 @@
-import type { ChangeRequestRecord, Gap, Stage } from "./types.js";
+import type { ChangeRequestRecord, Evidence, Gap, Stage } from "./types.js";
 
 const HOUR_MS = 60 * 60 * 1000;
 const GAP_FOLLOW_UP_MS = 30 * 60 * 1000;
@@ -243,6 +243,12 @@ export interface ServerScorecard {
     ineligible: number;
     /** Distinct principals whose confirmations are counted. */
     principals: number;
+    /**
+     * Confirmed requests (pass or fail) by the evidence of their latest confirmation:
+     * an exact replay of the test, behavior seen in normal use, or the requester's
+     * judgment. unspecified: the confirmation did not say.
+     */
+    byEvidence: Record<Evidence | "unspecified", number>;
   };
   /** Eligible shipped requests whose requester reported using the change. */
   adopted: number;
@@ -281,7 +287,17 @@ export function computeServerScorecard(records: ChangeRequestRecord[], options: 
       unconfirmed: eligible.length - pass - fail,
       ineligible: shipped.length - eligible.length,
       principals: new Set(eligible.filter((r) => latest(r) !== undefined).map((r) => r.principal)).size,
+      byEvidence: byEvidence(eligible),
     },
     adopted: eligible.filter((r) => r.stages.adopted !== undefined).length,
   };
+}
+
+function byEvidence(records: ChangeRequestRecord[]): Record<Evidence | "unspecified", number> {
+  const out: Record<Evidence | "unspecified", number> = { replay: 0, observed: 0, judgment: 0, unspecified: 0 };
+  for (const r of records) {
+    const c = r.confirmations.at(-1);
+    if (c) out[c.evidence ?? "unspecified"] += 1;
+  }
+  return out;
 }

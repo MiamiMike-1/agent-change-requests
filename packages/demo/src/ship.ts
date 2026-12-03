@@ -1,17 +1,46 @@
 #!/usr/bin/env node
 /**
  * The build side of the demo: what a vendor's CI or release script does once the fix
- * is merged. It moves every open request about list_invoices to shipped, with the
- * version the fix is live in, records the build stages for the scorecard, and
- * publishes the change to the changes feed (SEP section 12).
+ * is merged. It runs each request's acceptance tests against the fixed version, in a
+ * throwaway server with the demo's fixtures (SEP section 4), moves every open request
+ * about list_invoices to shipped with those per-test outcomes, records the build
+ * stages for the scorecard, and publishes the change to the changes feed (SEP section 12).
+ * A test that cannot be run is reported as not_evaluated, never as pass.
  *
  *   node dist/ship.js [path/to/requests.db] [version]
  */
-import { ChangeRequestService } from "@agent-change-requests/server";
+import { runAcceptanceTest } from "@agent-change-requests/client";
+import { ChangeRequestService, type AcceptanceTest, type TestOutcome } from "@agent-change-requests/server";
 import { SqliteStore } from "@agent-change-requests/server/sqlite";
-import { FIXED_IN } from "./server.js";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { FIXED_IN, createInvoiceServer } from "./server.js";
 
 const OPEN = ["received", "needs_info", "triaged", "planned", "building"] as const;
+
+/** Runs each test against a fresh server at `version`, with no stored requests and no real user. */
+export async function evaluateTests(tests: AcceptanceTest[], version: string): Promise<{ index: number; outcome: TestOutcome }[]> {
+  const out: { index: number; outcome: TestOutcome }[] = [];
+  for (const [index, test] of tests.entries()) {
+    let outcome: TestOutcome = "not_evaluated";
+    try {
+      const { server } = createInvoiceServer({ version, store: ":memory:", principal: "ci" });
+      const client = new Client({ name: "ship-ci", version: "1.0.0" });
+      const [a, b] = InMemoryTransport.createLinkedPair();
+      await Promise.all([server.connect(a), client.connect(b)]);
+      // Only calls this server can answer without side effects. list_invoices is read-only.
+      const name = (test.call.params as { name?: string } | undefined)?.name;
+      if (test.call.method === "tools/call" && name === "list_invoices") {
+        outcome = (await runAcceptanceTest(client, test as never)).outcome;
+      }
+      await client.close();
+    } catch {
+      outcome = "not_evaluated";
+    }
+    out.push({ index, outcome });
+  }
+  return out;
+}
 
 export async function shipFix(storePath: string, version = FIXED_IN): Promise<string[]> {
   const service = new ChangeRequestService({ store: SqliteStore.open(storePath) });
@@ -39,7 +68,7 @@ export async function shipFix(storePath: string, version = FIXED_IN): Promise<st
         availability: "all",
         changed: [{ type: "tool", name: "list_invoices" }],
         workaroundObsolete: true,
-        tests: (request.acceptanceTests ?? []).map((_, index) => ({ index, outcome: "pass" as const })),
+        tests: await evaluateTests(request.acceptanceTests ?? [], version),
       },
     });
     shipped.push(request.requestId);

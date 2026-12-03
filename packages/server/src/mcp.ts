@@ -73,6 +73,7 @@ export function serverScorecardText(card: ServerScorecard): string {
     `Requests received: ${card.requests}, from ${card.principals} requester${card.principals === 1 ? "" : "s"}.`,
     `Shipped: ${card.shipped}. Median request to live: ${card.medianHoursToLive === null ? "n/a" : `${card.medianHoursToLive} h`}.`,
     `Confirmed fixed by the requester: ${c.pass} of ${eligible} that could be confirmed (${c.fail} failed, ${c.unconfirmed} unconfirmed${c.ineligible ? `, ${c.ineligible} not eligible` : ""}).`,
+    `Evidence behind confirmations: ${c.byEvidence.replay} replayed tests, ${c.byEvidence.observed} seen in use, ${c.byEvidence.judgment} judgment, ${c.byEvidence.unspecified} unspecified.`,
     `Adopted by the requester: ${card.adopted}.`,
   ];
   return lines.join("\n");
@@ -268,12 +269,17 @@ export function registerChangeRequestTools(server: McpServer, options: McpAdapte
     "change_requests_confirm",
     {
       description:
-        "After a request shows shipped, try the call you originally wanted, then report outcome pass or fail, with per-test results if you sent tests. Set adopted true once you use the change in real work or drop your workaround. If it fails, also file a new bug that names the original requestId.",
+        "After a request shows shipped, try the call you originally wanted, then report outcome pass or fail, with per-test results if you sent tests. Say what it rests on: evidence replay if you re-ran your acceptance test, observed if you saw it work or fail in real use, judgment otherwise. Set adopted true once you use the change in real work or drop your workaround. If it fails, also file a new bug that names the original requestId.",
       inputSchema: {
         requestId: z.string().describe("The requestId that change_requests_submit returned."),
         outcome: z.enum(["pass", "fail"]).describe("Whether the shipped change did what you asked for."),
+        evidence: z
+          .enum(["replay", "observed", "judgment"])
+          .optional()
+          .describe("replay: you re-ran your acceptance test. observed: you saw it in real use. judgment: your own call."),
+        testedVersion: z.string().max(100).optional().describe("The server version you checked, if you know it."),
         tests: z
-          .array(z.object({ index: z.number().int().min(0), outcome: z.enum(["pass", "fail"]) }))
+          .array(z.object({ index: z.number().int().min(0), outcome: z.enum(["pass", "fail", "not_evaluated"]) }))
           .max(10)
           .optional()
           .describe("Per-test results: index (0-based, in the order you sent the tests) and outcome."),

@@ -47,7 +47,9 @@ Vendors have started closing this gap on their own. [Sanity](https://www.sanity.
 - **No verifiable definition of done.** Requests arrive as prose. The server team must infer what the agent wanted, and nobody can check mechanically whether the shipped change satisfies it.
 - **No shared identity or abuse model.** Some vendors record who is asking, and some accept unauthenticated submissions from any client. With no common rule, servers cannot weigh requests consistently or keep out spam.
 
-The pattern is not limited to MCP. [Fly.io](https://fly.io/changelog/agents-can-now-send-us-feedback/) accepts agent feedback through its REST API, tied to a request ID or a URL, and [Medusa](https://medusajs.com/blog/two-things-every-mcp-author-should-add) added a `submit_medusa_feedback` tool to its documentation server. Inside the MCP community, [Discussion #2369](https://github.com/modelcontextprotocol/modelcontextprotocol/discussions/2369), opened in March 2026, proposes opt-in client experience feedback: the client's model reviews a session and sends anonymized, structured observations about tool design to the server's maintainers. That proposal has a full SEP draft and a prototype SDK branch. It has drawn 13 comments, several from people building similar tooling, and none from a project maintainer. Every one of these efforts flows one way.
+The pattern is not limited to MCP. [Fly.io](https://fly.io/changelog/agents-can-now-send-us-feedback/) accepts agent feedback through its REST API, tied to a request ID or a URL, and [Medusa](https://medusajs.com/blog/two-things-every-mcp-author-should-add) added a `submit_medusa_feedback` tool to its documentation server. Inside the MCP community, [Discussion #2369](https://github.com/modelcontextprotocol/modelcontextprotocol/discussions/2369), opened in March 2026, proposes opt-in client experience feedback: the client's model reviews a session and sends anonymized, structured observations about tool design to the server's maintainers. That proposal has a full SEP draft and a prototype SDK branch. It has drawn 13 comments, several from people building similar tooling, and none from a project maintainer. It followed an earlier, narrower proposal for per-response thumbs-up and thumbs-down feedback ([Issue #1877](https://github.com/modelcontextprotocol/modelcontextprotocol/issues/1877), November 2025, moved to [Discussion #1879](https://github.com/modelcontextprotocol/modelcontextprotocol/discussions/1879)). Outside the specification, [Emic](https://emic.sh/spec) publishes an open agent-feedback format that accepts the #2369 payload, and [Feedback.now](https://feedback.now/) defines an open HTTP protocol with a discovery document and pollable receipts.
+
+Most of these efforts flow one way. One does not. [Standard Support](https://standardsupport.dev/), published by DocSpring in November 2026 as an unofficial MCP extension (`dev.standardsupport/support`), gives each customer account durable tickets, lets agents poll for replies, and lets the requester mark a ticket resolved or still broken, which reopens it. None of these projects has been proposed as an SEP. None defines a requester-supplied acceptance test attached to the request, a recorded verdict on whether the shipped change passed it, or a standard way to read how often that happens across a server's requests. That is what this extension adds.
 
 Most of the cost stays out of sight. One server author in that discussion calls it [the silent detour](https://sajboch.cz/en/blog/mcp-send-feedback-tool). An agent meets an unclear description, a missing filter, or an error that says only "Internal error", works around it, and still returns the right answer, so nobody files anything. The server's author never learns the gap exists, and every later agent pays for the same detour.
 
@@ -342,6 +344,8 @@ A `shipped` status is the server's claim. Confirmation is the requester's verdic
   "params": {
     "requestId": "crq_01JD3Q8Z",
     "outcome": "pass",
+    "evidence": "replay",
+    "testedVersion": "1.7.0",
     "tests": [{ "index": 0, "outcome": "pass" }],
     "note": "customer_id filter returns the expected invoices."
   }
@@ -353,7 +357,11 @@ A `shipped` status is the server's claim. Confirmation is the requester's verdic
 - A server MUST reject a confirmation for a request that is not `shipped`, with `data.reason` set to `not_shipped`.
 - A server MUST store the requester's outcome unaltered and MUST return it in the status object as `confirmation`, with `outcome` and `confirmedAt`.
 - A requester MAY confirm again. The server MUST keep the latest confirmation and SHOULD retain earlier ones.
-- A client that submitted acceptance tests SHOULD re-run them against the server after a `shipped` status and confirm with the per-test outcomes. The client makes those calls itself, under its own authorization.
+- `evidence` says what the outcome rests on: `replay` (the requester re-ran its acceptance test), `observed` (it saw the behavior during normal use), or `judgment` (its own assessment). `testedVersion` is the server version the requester checked, from the server's `serverInfo`. Both are optional and SHOULD be sent. They support different claims, so a server MUST store them unaltered and return them in the status object's `confirmation`.
+- A per-test outcome is `pass`, `fail`, or `not_evaluated`, for a test the requester could not or was not allowed to run.
+- A client that submitted acceptance tests SHOULD re-run them against the server after a `shipped` status and confirm with the per-test outcomes and `evidence: "replay"`. The client makes those calls itself, under its own authorization.
+- A re-run call is a real call. A test of a tool that writes would write again. Before each re-run call, a client MUST check that consent for the server is still in place (Section 9) and MUST apply the host's policy for which calls may run without asking the user. Tool annotations such as `readOnlyHint` are hints: a host MAY rely on them only for a server it trusts. A call the client may not make, a missing fixture, or an unavailable test environment is reported as `not_evaluated`, never as `pass`. For a call that writes, a client SHOULD use evidence from the next authorized real use (`observed`), or ask the user first.
+- A client SHOULD confirm `pass` with `evidence: "replay"` only when every test ran and passed. When no test failed but some could not run, it SHOULD NOT report a replay at all, and MAY confirm later with other evidence.
 - A server that publishes or exports responsiveness figures, including the scorecard in Section 13, MUST count a request as fixed only when its latest confirmation is `pass`, and MUST report unconfirmed shipped requests separately.
 
 ### 12. What's new
@@ -420,7 +428,14 @@ An agent that hits a gap has to decide whether filing is worth the effort. Its a
   "byStatus": { "shipped": 13, "declined": 1, "building": 1 },
   "shipped": 13,
   "medianHoursToLive": 12.3,
-  "confirmations": { "pass": 3, "fail": 0, "unconfirmed": 10, "ineligible": 0, "principals": 1 },
+  "confirmations": {
+    "pass": 3,
+    "fail": 0,
+    "unconfirmed": 10,
+    "ineligible": 0,
+    "principals": 1,
+    "byEvidence": { "replay": 1, "observed": 2, "judgment": 0, "unspecified": 0 }
+  },
   "adopted": 4
 }
 ```
@@ -429,7 +444,7 @@ An agent that hits a gap has to decide whether filing is worth the effort. Its a
 - The method does not require an authenticated principal. A server SHOULD answer anonymous callers and callers that never submitted a request, since they are the ones deciding whether to file. Reading the scorecard sends nothing about the user, so a client MAY call it before the user has enabled the extension for that server (Section 9).
 - `requests` counts every request the server has stored, duplicates included. `principals` counts the distinct principals behind them, with all anonymous callers counted as one. `byStatus` counts requests by their current status (Section 5).
 - `shipped` counts requests whose current status is `shipped`. `medianHoursToLive` is the median time from a request's submission to the time its change became available (Section 6), over shipped requests that have both times, or `null` when there are none.
-- `confirmations` counts shipped requests by their latest confirmation (Section 11): `pass`, `fail`, or `unconfirmed`. A request whose requester cannot give an independent verdict is counted as `ineligible` instead: an anonymous request, which has no principal to confirm it, and a request filed by a principal the server operator controls. `confirmations.principals` is the number of distinct principals whose confirmations are counted.
+- `confirmations` counts shipped requests by their latest confirmation (Section 11): `pass`, `fail`, or `unconfirmed`. A request whose requester cannot give an independent verdict is counted as `ineligible` instead: an anonymous request, which has no principal to confirm it, and a request filed by a principal the server operator controls. `confirmations.principals` is the number of distinct principals whose confirmations are counted. Requests are counted, not weighted by principal, so "10 passes from one principal" stays readable. `confirmations.byEvidence` counts the confirmed requests (`pass` or `fail`) by the `evidence` of their latest confirmation, with `unspecified` for a confirmation that gave none.
 - `adopted` counts eligible shipped requests whose requester reported using the change (`adopted: true` on a confirmation).
 - The result MUST NOT contain any request's content, identifier, or principal. It is counts only.
 - A server MAY compute the figures periodically rather than on every call, and MUST then set `asOf` to when they were computed.
@@ -464,6 +479,8 @@ An agent that hits a gap has to decide whether filing is worth the effort. Its a
 
 **Related work.** The request and status model follows issue trackers. Idempotency keys follow common payment API practice. The durable-handle pattern follows the MCP Tasks extension, which solved a similar problem for long-running operations.
 
+**Verification is separate from shipping, as in earlier standards.** The OASIS [OSLC Change Management](https://docs.oasis-open-projects.org/oslc-op/cm/v3.0/os/change-mgt-vocab.html) vocabulary already keeps `fixed`, `verified`, and `closed` as separate properties of a change request, and the [Pact Broker](https://docs.pact.io/pact_broker/overview) records each provider's verification of a consumer's expected interactions against the contract and the versions it was checked with. This extension applies the same separation to an agent and an MCP server: the requester supplies the expected interaction, the server claims `shipped`, and the requester's confirmation records whether the shipped change actually did it.
+
 **Relationship to Discussion #2369.** That proposal and this one are complementary. Discussion #2369 covers periodic, anonymized observations about tool design, generated by the client's model across a session, with consent tiers and token budgets. This extension covers identified, individual requests that expect an answer: a status, a shipped change, and a confirmation. The two differ on anonymity by design, because an answer needs an addressee. The names are kept distinct: this extension uses the changeRequests namespace, while the #2369 draft uses a `feedback` capability and a `feedback/submit` method. The two efforts can proceed independently and could later merge as two modes of one extension.
 
 **Privacy rules adapted from Discussion #2369.** Section 9 adopts five rules from that proposal: consent that is per server, revocable, and separate from other consent; a list of content that must never be sent; no participation from ephemeral sessions; no degraded service for clients that decline; and a client-side cap. One rule is deliberately not adopted. That proposal forbids any submitter identity. This extension needs the authenticated principal to deliver an answer, so it limits identity to that principal and forbids anything beyond it.
@@ -484,7 +501,7 @@ The extension process requires at least one reference implementation in an offic
 
 **What exists today.** The plan has three parts, and each now has a working prototype (MIT):
 
-1. **Server middleware.** [`@agent-change-requests/server`](packages/server) 0.7.0. One call, `installChangeRequests(server, options)`, adds the extension to any `McpServer`:
+1. **Server middleware.** [`@agent-change-requests/server`](packages/server) 0.8.0. One call, `installChangeRequests(server, options)`, adds the extension to any `McpServer`:
    - It advertises the Section 1 settings object under `capabilities.extensions`, in the `initialize` result, because SDK 1.x has no `server/discover` yet.
    - It answers `changeRequests/submit`, `/get`, `/list`, `/withdraw`, `/confirm`, `/changes`, and `/scorecard`, with the error reasons in Section 10.
    - It stores requests in SQLite, with idempotency keys and a daily cap per principal. A Postgres store, a store that goes through a Supabase client, a store interface, and a conformance suite cover other databases.
@@ -496,17 +513,17 @@ The extension process requires at least one reference implementation in an offic
    - It accepts anonymous callers when the server turns `anonymous` on (Section 3). Each submission returns a `ticket` that reads that one request through `changeRequests/get`. Anonymous callers get no inbox, notice, confirmation, or status events, and they share one daily cap and count as one principal toward `demand`, so turning them on cannot inflate demand.
    - It relays requests about an extension itself (`target.type` `extension`) through `UpstreamRelay`, with one sink per extension identifier. `ChangeRequestsEndpointSink` submits to a maintainers' endpoint as an anonymous caller and reads the answer by ticket, with no account or credential. The relay syncs each answer back as `shipped` or `declined`. A maintainers' endpoint is the same middleware with `anonymous` on, and `changeRequestsFetchHandler` serves it as one stateless request handler with a body size limit and a rate limit hook.
    - It keeps seven tools (`change_requests_submit`, `_list`, `_get`, `_withdraw`, `_confirm`, `_scorecard`, and `whats_new`) for clients without the extension. When the server registers none of them, it sends the notice counts in `_meta` only, since the lines would name a tool the client cannot call. Clients that advertise the extension don't see the submit tool, as Backward Compatibility recommends.
-2. **Client support.** [`@agent-change-requests/client`](packages/client) 0.4.0 wraps the SDK's `Client`:
+2. **Client support.** [`@agent-change-requests/client`](packages/client) 0.5.0 wraps the SDK's `Client`:
    - It advertises the extension only with consent, and never from an ephemeral session.
    - It gives the model one submission tool, with a description the client writes.
    - It runs a redaction pass over every model-written field and argument, with an optional review step.
-   - It caps submissions per day and does not file a second request for a gap that is already open.
+   - It caps submissions per day. It drops an exact retry of an open request (the same kind, title, description, and target). For a different request about the same target, it shows the model the open ones and files only if the model says the problem is different, since two problems can share a tool.
    - It reads the inbox when a response carries an update count, and records shipped results where a later session will find them.
-   - It re-runs its own acceptance tests and confirms the outcome.
+   - It re-runs its own acceptance tests and confirms the outcome with `evidence: "replay"` and the server's version. Before each call it checks consent again and asks the host's replay policy. By default a tool call runs only when the host trusts the server's annotations and the tool is marked `readOnlyHint`. A call it may not make is `not_evaluated`, and then it does not confirm.
    - It reads the server's scorecard, before consent if the host wants to show the user whether enabling the extension is worth it.
    - It keeps an anonymous request's ticket in its ledger and reads the request with it, since an anonymous caller has no inbox.
    - It reads the changes feed from the version it last saw, records `breaking` and `deprecated` entries about the targets it uses where a later session will find them, and offers the model one `whats_new` tool.
-3. **A demonstration server.** [`packages/demo`](packages/demo) has one tool with a deliberate gap: `list_invoices` cannot filter by customer in version 1.0.0. A scripted run files a request with an acceptance test, ships the fix in 1.1.0 and publishes it to the changes feed, and then a second session collects the `shipped` status, re-runs the test, confirms `pass`, finds the fix in the feed with its own request id on it, and drops its workaround. The run is part of CI.
+3. **A demonstration server.** [`packages/demo`](packages/demo) has one tool with a deliberate gap: `list_invoices` cannot filter by customer in version 1.0.0. A scripted run files a request with an acceptance test written against a fixture customer, ships the fix in 1.1.0 and publishes it to the changes feed, and then a second session collects the `shipped` status, re-runs the test, confirms `pass`, finds the fix in the feed with its own request id on it, and drops its workaround. Before shipping, the release script runs the request's tests against the fixed version with the demo's fixtures and reports each outcome. A test it cannot run is reported `not_evaluated`, never `pass`. The run is part of CI.
 4. **A recorded run with a real model.** [`packages/demo/recordings/claude-code-2026-11-25`](packages/demo/recordings/claude-code-2026-11-25) has three headless Claude Code sessions against the demo over stdio, from the gap through a `pass` confirmation, with the findings.
 
 Tasker's MCP server, the source of the evidence in the README, has implemented the draft since Tasker MCP 1.3.0 under the vendor prefix `com.rocketproforma/change-requests`.
@@ -514,6 +531,7 @@ Tasker's MCP server, the source of the evidence in the README, has implemented t
 **What is still missing.**
 
 - A recorded run that closes the loop on the notice alone. In the [recorded Claude Code run](packages/demo/recordings/claude-code-2026-11-25), the model filed a request unprompted and, once told which request it had filed, confirmed the shipped fix. Without that hint it never saw the update notice, because the client showed the model the tool's structured content in place of its text. Section 7 now makes carrying the notice in that case a client duty. The client package implements it from 0.2.0 (`modelContent()`), but Claude Code, the client in the run, does not.
+- A controlled run in fresh sessions with no prompt hint: one where the fix is live, one where the server claims a fix that still fails, which the requester should confirm as `fail`, and one with the notice turned off, which measures what the notice adds. The fix should leave the tool's schema unchanged, so the agent cannot find it by reading the schema, as happened in the recorded run.
 - Delivery over the Events extension, which waits on an Events implementation in the SDK.
 - A move into the official SDK, or a form the SDK maintainers accept.
 
@@ -524,6 +542,8 @@ The packages and the demo use a vendor prefix until the identifier is approved. 
 **Prompt injection through request content.** Request text is written by a model and will often be read by another model on the vendor side. A server MUST treat every field as untrusted data and MUST NOT place request content into a context where it can issue instructions to a tool-using agent without isolation. The same applies in reverse: a client MUST treat `message` and `resolution` fields as untrusted data.
 
 **Induced submissions.** A malicious tool result could instruct an agent to file misleading requests against another server, or to leak task context into a request. The consent requirement in Section 9 limits this to servers the user or operator enabled. Clients SHOULD also rate-limit submissions per server per session.
+
+**Replayed acceptance tests.** An acceptance test names a real call, and a requester that re-runs it makes that call under the user's authorization. A request could carry a test that writes, deletes, or sends, and a server could change a tool's behavior or annotations between versions. Section 11 therefore requires a fresh consent check and the host's policy before each replayed call, treats annotations as hints that count only for a trusted server, and reports anything not run as `not_evaluated`.
 
 **Data leakage.** Requests carry task context out of the user's environment. Redaction is a client duty because the server cannot know what was sensitive. Servers MUST publish retention terms at `policyUri` if they retain request content beyond resolution.
 
@@ -542,7 +562,7 @@ The packages and the demo use a vendor prefix until the identifier is approved. 
 ## Open Questions
 
 - Should submission be a protocol method, a reserved tool name, or both? The draft chooses methods plus a client-side tool. A tool-only design would be simpler to adopt and weaker on consent.
-- Should there be an HTTP binding for plain APIs? This draft specifies only MCP, which supplies the session that carries the update notice. A plain API would need its own return channel, such as a response header or a well-known inbox URL. If one is written, it should be maintained alongside this extension and share its request object and lifecycle, so that implementers don't each invent their own.
+- Should there be an HTTP binding for plain APIs? This draft specifies only MCP, which supplies the session that carries the update notice. A plain API would need its own return channel, such as a response header or a well-known inbox URL. Feedback.now's discovery document and receipts, and Standard Support's REST endpoints, are existing starting points. If one is written, it should be maintained alongside this extension and share its request object and lifecycle, so that implementers don't each invent their own.
 - Is the principal the right inbox key for servers that authenticate with shared API keys, where many unrelated agents appear as one caller? Section 7 already keeps the update notice and the inbox away from such credentials; the open question is whether those servers need a finer inbox key.
 - Should `demand` be optional, given that some vendors will treat request volume as commercially sensitive?
 - Does `availability: requester` belong in this extension, or does per-principal rollout imply too much about how servers ship?

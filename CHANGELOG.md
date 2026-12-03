@@ -1,5 +1,50 @@
 # Changelog
 
+## Safe replay, evidence kinds, and duplicate hints (December 3, 2026)
+
+**SEP**
+
+- Section 11: a confirmation can say what it rests on, with `evidence` (`replay`, `observed`, or `judgment`) and `testedVersion`. Per-test outcomes can be `not_evaluated`. Before each replayed call, a client checks consent again and applies the host's policy. Annotations such as `readOnlyHint` count only for a trusted server. Anything not run is `not_evaluated`, never `pass`.
+- Section 13: `confirmations.byEvidence`. Requests are counted, not weighted by principal.
+- Security Implications: new paragraph on replayed acceptance tests.
+
+**Server package 0.8.0**
+
+- `confirm` takes and returns `evidence` and `testedVersion`, and accepts `not_evaluated` per test. The `change_requests_confirm` tool takes both.
+- `serverScorecard()` adds `confirmations.byEvidence`, and the scorecard tool's text shows it.
+
+**Client package 0.5.0**
+
+- `retestAndConfirm()` checks consent and a replay policy (`replayPolicy`, `trustReadOnlyHints`) before each call. It confirms with `evidence: "replay"` and the server's version, and returns `not_evaluated` without confirming when a test could not run. Breaking: `status` can be `null`, and `outcome` can be `not_evaluated`.
+- `submit()` drops only exact retries. A different request about a target with an open request returns `possible_duplicate` with the matches. `submit(params, { newProblem: true })` files it anyway, and the model-facing tool takes `newProblem`.
+- `ConfirmParams` gains `evidence`, `testedVersion` and `adopted`.
+
+**Demo**
+
+- The demo's client sets `trustReadOnlyHints`, since `list_invoices` is marked read-only.
+
+## Honest evidence and prior art (December 3, 2026)
+
+Follows two outside reviews of the draft.
+
+**SEP**
+
+- Motivation: credits Standard Support (DocSpring), which is two-way, plus Emic, Feedback.now, and Issue #1877 / Discussion #1879. It no longer says every effort flows one way, and states what this extension adds: a requester-supplied acceptance test, a recorded verdict on the shipped change, and a standard way to read how often that happens.
+- Rationale: new paragraph on OSLC Change Management and the Pact Broker as precedents for keeping verification separate from shipping.
+- Open Questions: the HTTP binding question points to Feedback.now and Standard Support's REST endpoints.
+- Reference Implementation: the demo's release script now runs the tests. "What is still missing" adds the controlled run (fix live, false claim, notice off).
+
+**Docs**
+
+- README: the prior art section no longer says nothing is two-way, and adds Standard Support, Emic, Feedback.now, #1877/#1879, Pact, and OSLC. A new "What the evidence shows, and what it doesn't yet" section. Next steps add the SDK maintainers, the controlled run, and a field mapping.
+- Both scorecards: notes on why confirmations are missing. On Tasker, the 6 later shipped requests were picked up but never confirmed. On the maintainers' endpoint, pickup and confirmation can't be measured for anonymous requests.
+
+**Demo**
+
+- A fixture customer, `cus_example`, so a test written with a placeholder can run. `list_invoices` text now names the filters it answered.
+- The release script runs each acceptance test against the fixed version and reports its real outcome, with `not_evaluated` for a test it can't run. Before, it reported every test as `pass`.
+- The scripted agent's test uses the fixture and requires at least one row, so an empty result can't pass.
+
 ## The scorecard becomes part of the extension (December 3, 2026)
 
 **SEP**

@@ -83,7 +83,7 @@ export interface StatusObject {
   resolution?: Resolution;
   duplicateOf?: string;
   version?: string;
-  confirmation?: { outcome: "pass" | "fail"; confirmedAt: string };
+  confirmation?: { outcome: "pass" | "fail"; confirmedAt: string; adopted?: boolean; evidence?: Evidence; testedVersion?: string };
   [key: string]: unknown;
 }
 
@@ -98,11 +98,25 @@ export interface ServerSettings {
   changes?: boolean;
 }
 
+/** A per-test result. not_evaluated: the test could not or was not allowed to run. */
+export type TestOutcome = "pass" | "fail" | "not_evaluated";
+
+/**
+ * What a confirmation rests on (SEP section 11). replay: the acceptance test was re-run.
+ * observed: the requester saw the behavior in normal use. judgment: the requester's own call.
+ */
+export type Evidence = "replay" | "observed" | "judgment";
+
 export interface ConfirmParams {
   requestId: string;
   outcome: "pass" | "fail";
-  tests?: { index: number; outcome: "pass" | "fail" }[];
+  /** What the outcome rests on. */
+  evidence?: Evidence;
+  /** The server version the requester checked, from serverInfo. */
+  testedVersion?: string;
+  tests?: { index: number; outcome: TestOutcome }[];
   note?: string;
+  adopted?: boolean;
   [key: string]: unknown;
 }
 
@@ -144,6 +158,14 @@ export interface ServerScorecard {
   byStatus: Partial<Record<Status, number>>;
   shipped: number;
   medianHoursToLive: number | null;
-  confirmations: { pass: number; fail: number; unconfirmed: number; ineligible: number; principals: number };
+  confirmations: {
+    pass: number;
+    fail: number;
+    unconfirmed: number;
+    ineligible: number;
+    principals: number;
+    /** Confirmed requests by the evidence of their latest confirmation. */
+    byEvidence: Record<Evidence | "unspecified", number>;
+  };
   adopted: number;
 }

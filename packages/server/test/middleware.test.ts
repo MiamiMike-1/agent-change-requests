@@ -117,14 +117,23 @@ describe("installChangeRequests", () => {
     const a = await session();
     const { requestId } = await a.call("changeRequests/submit", request());
     await a.service.transition(requestId, { status: "shipped", resolution: shippedResolution });
-    await a.call("changeRequests/confirm", { requestId, outcome: "pass" });
+    await expect(a.call("changeRequests/confirm", { requestId, outcome: "pass", evidence: "vibes" })).rejects.toMatchObject({ code: -32602 });
+    const confirmed = await a.call("changeRequests/confirm", { requestId, outcome: "pass", evidence: "replay", testedVersion: "1.0.0" });
+    expect(confirmed.confirmation).toMatchObject({ outcome: "pass", evidence: "replay", testedVersion: "1.0.0" });
     const b = await session({ service: a.service, getPrincipal: () => null });
     const card = await b.call("changeRequests/scorecard");
     expect(card).toMatchObject({
       requests: 1,
       principals: 1,
       shipped: 1,
-      confirmations: { pass: 1, fail: 0, unconfirmed: 0, ineligible: 0, principals: 1 },
+      confirmations: {
+        pass: 1,
+        fail: 0,
+        unconfirmed: 0,
+        ineligible: 0,
+        principals: 1,
+        byEvidence: { replay: 1, observed: 0, judgment: 0, unspecified: 0 },
+      },
     });
     expect(JSON.stringify(card)).not.toContain("user_a");
   });

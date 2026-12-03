@@ -24,18 +24,30 @@ export interface Invoice {
   status: "paid" | "unpaid";
 }
 
-/** 230 invoices across 20 customers, the same every run. */
-export const INVOICES: Invoice[] = Array.from({ length: 230 }, (_, i) => ({
-  id: `inv_${String(i + 1).padStart(4, "0")}`,
-  customer_id: `cus_${String((i % 20) + 1).padStart(3, "0")}`,
-  amount: 100 + ((i * 37) % 900),
-  status: i % 3 === 0 ? "unpaid" : "paid",
-}));
+/**
+ * A fixture customer for acceptance tests. An agent that keeps a real customer out of
+ * its request writes its test with a placeholder id; this one exists, so such a test
+ * can actually run (SEP section 4: the server evaluates tests with fixtures it chooses).
+ */
+export const FIXTURE_CUSTOMER = "cus_example";
+
+/** 230 invoices across 20 customers, plus 3 for the fixture customer, the same every run. */
+export const INVOICES: Invoice[] = [
+  ...Array.from({ length: 230 }, (_, i): Invoice => ({
+    id: `inv_${String(i + 1).padStart(4, "0")}`,
+    customer_id: `cus_${String((i % 20) + 1).padStart(3, "0")}`,
+    amount: 100 + ((i * 37) % 900),
+    status: i % 3 === 0 ? "unpaid" : "paid",
+  })),
+  { id: "inv_fx01", customer_id: FIXTURE_CUSTOMER, amount: 120, status: "unpaid" },
+  { id: "inv_fx02", customer_id: FIXTURE_CUSTOMER, amount: 340, status: "unpaid" },
+  { id: "inv_fx03", customer_id: FIXTURE_CUSTOMER, amount: 560, status: "paid" },
+];
 
 export interface DemoServerOptions {
   /** "1.0.0" has the gap; "1.1.0" has the fix. */
   version: string;
-  /** SQLite file for change requests, shared by every session and by the builder. */
+  /** SQLite file for change requests, shared by every session and by the builder. ":memory:" for a throwaway server. */
   store: string;
   /** The authenticated user. A real server takes it from its auth layer. */
   principal: string;
@@ -44,6 +56,12 @@ export interface DemoServerOptions {
 function hasFix(version: string): boolean {
   const [major = 0, minor = 0] = version.split(".").map(Number);
   return major > 1 || (major === 1 && minor >= 1);
+}
+
+/** Says which filters a page answers, so a test can check the text as well as the data. */
+function filterText(args: { customer_id?: string; status?: string }): string {
+  const parts = [args.customer_id ? `for ${args.customer_id}` : "", args.status ?? ""].filter(Boolean);
+  return parts.length ? ` (${parts.join(", ")})` : "";
 }
 
 export function createInvoiceServer(options: DemoServerOptions) {
@@ -92,7 +110,7 @@ export function createInvoiceServer(options: DemoServerOptions) {
       const next = offset + PAGE_SIZE < rows.length ? String(offset + PAGE_SIZE) : undefined;
       const structuredContent = { invoices: page, ...(next ? { nextCursor: next } : {}) };
       return {
-        content: [{ type: "text" as const, text: `${page.length} invoices${next ? `, more after cursor ${next}` : ""}.` }],
+        content: [{ type: "text" as const, text: `${page.length} invoices${filterText(args)}${next ? `, more after cursor ${next}` : ""}.` }],
         structuredContent,
       };
     },

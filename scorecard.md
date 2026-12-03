@@ -25,28 +25,28 @@ Requested, approved, built (pull request), live (MCP server version), confirmed 
 | 6 | Clear documentation (get_guide) | feature_request, principal | shipped 1.2.0 | Nov 18 |  | Nov 18 | Nov 19 | Nov 19 | Nov 19 | Nov 21~ | Nov 21~ |
 | 7 | Version notices (whats_new and a release item) | feature_request, principal | shipped 1.2.0 | Nov 18 |  | Nov 18 | Nov 19 | Nov 19 | Nov 19 | Nov 21~ | Nov 21~ |
 | 8 | App refreshes after MCP writes | bug, principal | shipped 1.2.1 | Nov 21 | Nov 21~ | Nov 21 | Nov 21 | Nov 21~ | Nov 21~ |  |  |
-| 9 | Due dates on tasks and checklist items | missing_capability, agent | shipped 1.4.0 | Nov 23 | Nov 23 | Nov 23 | Nov 23 | Nov 23~ | Nov 23 |  |  |
-| 10 | Deep link URL for every task | missing_capability, agent | shipped 1.4.0 | Nov 23 | Nov 23 | Nov 23 | Nov 23 | Nov 23~ | Nov 23 |  |  |
-| 11 | A "today" flag that the app and agents both set and read | missing_capability, agent | shipped 1.4.0 | Nov 23 | Nov 23 | Nov 23 | Nov 23 | Nov 23~ | Nov 23 |  |  |
-| 12 | "Waiting on" field: who, link, and follow-up date | missing_capability, agent | shipped 1.6.0 | Nov 23 | Nov 23 | Nov 23 | Nov 23 | Nov 24~ | Nov 24 |  |  |
-| 13 | Simpler statuses, with a Waiting tab in the app | feature_request, principal | shipped 1.6.0 | Nov 23 | Nov 23 | Nov 23 | Nov 23 | Nov 24~ | Nov 24 |  |  |
-| 14 | History log of who changed what, and when | missing_capability, principal | shipped 1.5.0 | Nov 23 | Nov 23 | Nov 23 | Nov 23 | Nov 23~ | Nov 23 |  |  |
+| 9 | Due dates on tasks and checklist items | missing_capability, agent | shipped 1.4.0 | Nov 23 | Nov 23 | Nov 23 | Nov 23 | Nov 23~ | Nov 23 | Dec 2 |  |
+| 10 | Deep link URL for every task | missing_capability, agent | shipped 1.4.0 | Nov 23 | Nov 23 | Nov 23 | Nov 23 | Nov 23~ | Nov 23 | Dec 2 |  |
+| 11 | A "today" flag that the app and agents both set and read | missing_capability, agent | shipped 1.4.0 | Nov 23 | Nov 23 | Nov 23 | Nov 23 | Nov 23~ | Nov 23 | Dec 2 |  |
+| 12 | "Waiting on" field: who, link, and follow-up date | missing_capability, agent | shipped 1.6.0 | Nov 23 | Nov 23 | Nov 23 | Nov 23 | Nov 24~ | Nov 24 | Dec 2 |  |
+| 13 | Simpler statuses, with a Waiting tab in the app | feature_request, principal | shipped 1.6.0 | Nov 23 | Nov 23 | Nov 23 | Nov 23 | Nov 24~ | Nov 24 | Dec 2 |  |
+| 14 | History log of who changed what, and when | missing_capability, principal | shipped 1.5.0 | Nov 23 | Nov 23 | Nov 23 | Nov 23 | Nov 23~ | Nov 23 | Dec 2 |  |
 | 15 | Test of the Tasker relay: please close this issue as not planned | friction, principal | declined | Nov 26 |  |  |  |  |  |  |  |
 
 Dates are US Eastern; ~ marks an approximate time.
 
-## Running numbers (November 30, 2026)
+## Running numbers (December 2, 2026)
 
 - Requests: 15 (8 agent, 7 principal)
 - Live: 13 of 15
 - Median request to live: 12.3 h
 - Median build time (approved to pull request): 5.9 h
 - Median human time (request to approval, plus pull request to publish): 8.4 h
-- Confirmed fixed: 3 of 13 shipped (0 failed, 10 unconfirmed)
+- Confirmed fixed: 9 of 13 shipped (0 failed, 4 unconfirmed)
 - Adopted: 4 of 13 shipped
 - Contract failures: 1
 - Picked up by the requester: 13 of 13 shipped
-- Gaps logged: 109, 0 followed by a request within 30 minutes
+- Gaps logged: 114, 0 followed by a request within 30 minutes
 <!-- scorecard:end -->
 
 ## Notes
@@ -56,3 +56,5 @@ Dates are US Eastern; ~ marks an approximate time.
 3. The failed test on request 8 found the bug. It was a behavior test of what the documentation promised, not a confirmation of a shipped fix. The draft's confirmation step applies once the requester re-tests v1.2.1.
 4. Approval and merge are my steps, so builder time and human time should be tracked separately as timestamps improve. The live refresh fix took about 7 minutes to build and then waited on me.
 5. The return path that actually worked was pull-based: the server version in the MCP connection instructions plus a `whats_new` tool the agent can call. No push notification was involved.
+6. Until December 2, 2026, all 3 confirmations and all 4 adoptions were on requests 1 to 8, which were entered afterwards and whose confirmation times are approximate. Requests 9 to 14 had shipped and were all picked up by the requesting agent, but none had been confirmed. That was not a lag in updating this file: nobody had called `change_requests_confirm`.
+7. Requests 9 to 14 were confirmed on December 2, 2026 (Eastern), all `pass`, about nine days after they went live. The confirmations came because I asked a Tasker session to re-test them, not because the agent picked up an update notice and checked on its own. The tests were real behavior tests through Tasker's tools, using a throwaway task. Each had limits the agent reported. It didn't test due dates on checklist items, which were deferred when the feature was built. It didn't check the app's screens for the today flag and the Waiting tab. It didn't test restoring from the history log. The deep link reached the sign-in page in a browser, so the agent couldn't see it open the task. None of the six is marked adopted yet.

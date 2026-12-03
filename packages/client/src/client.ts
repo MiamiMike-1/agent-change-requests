@@ -757,10 +757,10 @@ export class ChangeRequestsClient {
    * Run it only with the user's say-so: a test of a tool that writes needs a replayPolicy
    * that allows it, such as one limited to a scratch area.
    */
-  async confirmShipped(options: { initiatedBy?: InitiatedBy } = {}): Promise<{ requestId: string; outcome: "pass" | "fail" | "not_evaluated" | "no_tests" }[]> {
+  async confirmShipped(options: { initiatedBy?: InitiatedBy; belongsToProject?: (requestId: string) => boolean } = {}): Promise<{ requestId: string; outcome: "pass" | "fail" | "not_evaluated" | "no_tests" }[]> {
     if (!this.enabled()) return [];
     const results: { requestId: string; outcome: "pass" | "fail" | "not_evaluated" | "no_tests" }[] = [];
-    for (const status of await this.pendingVerification()) {
+    for (const status of await this.pendingVerification(options)) {
       const known = this.ledger.load().requests[status.requestId]?.acceptanceTests ?? status.acceptanceTests ?? [];
       if (known.length === 0) {
         results.push({ requestId: status.requestId, outcome: "no_tests" });
@@ -772,13 +772,18 @@ export class ChangeRequestsClient {
     return results;
   }
 
-  /** This principal's shipped requests with no confirmation, read from the inbox. */
-  async pendingVerification(): Promise<StatusObject[]> {
+  /**
+   * This principal's shipped requests with no confirmation, read from the inbox. Several
+   * projects can share one principal, and so one inbox: a host that serves more than one
+   * passes belongsToProject to keep the ones it owns, or treats the result as account-wide.
+   */
+  async pendingVerification(options: { belongsToProject?: (requestId: string) => boolean } = {}): Promise<StatusObject[]> {
+    if (!this.enabled()) return [];
     const waiting: StatusObject[] = [];
     let cursor: string | undefined;
     do {
       const page = await this.list({ status: ["shipped"], ...(cursor ? { cursor } : {}) });
-      waiting.push(...page.requests.filter((s) => !s.confirmation));
+      waiting.push(...page.requests.filter((s) => !s.confirmation && (options.belongsToProject?.(s.requestId) ?? true)));
       cursor = page.nextCursor;
     } while (cursor);
     return waiting;
@@ -788,10 +793,14 @@ export class ChangeRequestsClient {
    * A short digest of pending verification, for a human or an orchestrating agent at a
    * destination the project owner chose (SEP section 11). It is counts and request ids,
    * with no request content, and is null when nothing is pending, so a host can stay quiet.
-   * Sending it, and where, is the host's job. Reading it leaves every request pending.
+   * Sending it, and where, is the host's job. Reading it leaves every request pending. In a
+   * job that also verifies, collect it after confirmShipped(), so it lists what is left.
    */
-  async verificationDigest(now: Date = new Date()): Promise<VerificationDigest | null> {
-    const pending = await this.pendingVerification();
+  async verificationDigest(
+    options: { now?: Date; belongsToProject?: (requestId: string) => boolean } = {},
+  ): Promise<VerificationDigest | null> {
+    const now = options.now ?? new Date();
+    const pending = await this.pendingVerification(options);
     if (pending.length === 0) return null;
     const days = pending.map((s) => {
       const since = Date.parse(s.updatedAt);

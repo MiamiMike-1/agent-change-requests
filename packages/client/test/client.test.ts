@@ -218,6 +218,19 @@ describe("safe replay (SEP section 11)", () => {
       });
       expect(await verifier.verificationDigest()).toBeNull();
     });
+
+    if (fixed) {
+      it("keeps a shared inbox to the host's own project when asked", async () => {
+        const ctx = await setup();
+        const filed = await ctx.cr.submit(gap);
+        if (!filed.submitted) throw new Error("not submitted");
+        await ctx.service.transition(filed.result.requestId, { status: "shipped", resolution: { availability: "all" } });
+        const own = new Set<string>();
+        expect(await ctx.cr.verificationDigest({ belongsToProject: (id) => own.has(id) })).toBeNull();
+        own.add(filed.result.requestId);
+        expect(await ctx.cr.verificationDigest({ belongsToProject: (id) => own.has(id) })).toMatchObject({ pending: 1 });
+      });
+    }
   }
 
   it("lets a later session with an empty ledger check every shipped request, using the tests the server returns", async () => {

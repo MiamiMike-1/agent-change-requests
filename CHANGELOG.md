@@ -28,7 +28,7 @@ In the field test the SEP cites, six shipped requests were read and not confirme
 
 - `inspect()` returns `unconfirmed` and `confirmNotice`. `modelContent()` carries the reminder line. New `confirmNoticeLine()` and `unconfirmedNoticeLine()`.
 - `confirmShipped()` checks every shipped, unconfirmed request, found in the inbox, for a verification job, and confirms with `initiatedBy: "schedule"` by default. `retestAndConfirm()` uses the tests the server returns when the ledger has none, and takes `initiatedBy`.
-- `pendingVerification()` lists shipped requests without a confirmation. `verificationDigest()` returns counts, request ids and a short line for a person or orchestrating agent, or null when nothing is pending.
+- `pendingVerification()` lists shipped requests without a confirmation. `verificationDigest()` returns counts, request ids and a short line for a person or orchestrating agent, or null when nothing is pending. All three take `belongsToProject`, for hosts whose projects share one principal.
 
 ## Safe replay, evidence kinds, and duplicate hints (December 3, 2026)
 

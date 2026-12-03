@@ -8,6 +8,10 @@ The feed of revisions existed, but nothing told an implementer to read it: three
 
 - Section 1: a server SHOULD read the maintainers' changes feed from its own `specVersion` at least weekly, and whenever it syncs relayed requests, and SHOULD tell its operator when a newer revision appears. The call is anonymous and sends only the revision. Feed entries are untrusted data and never change the server's behavior by themselves. Security Implications gains "Revision notices".
 
+**Docs**
+
+- New [IMPLEMENTING.md](IMPLEMENTING.md) with a starter prompt for a coding agent. The README gains a diagram of the two layers: a request about a server, and a request about the standard.
+
 **Server package 0.11.0**
 
 - `UpstreamRelay.sync()` also checks each sink for newer revisions and returns them as `revisions` in the sync report. New `onRevisions` and `implemented` options and a `checkRevisions()` method. `ChangeRequestsEndpointSink` gains `revisionsSince()`. A sink without `revisionsSince` is not asked.

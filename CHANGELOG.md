@@ -2,23 +2,33 @@
 
 ## A reminder to confirm after pickup (December 3, 2026)
 
-In the field test the SEP cites, six shipped requests were read and not confirmed until a person asked for a re-test.
+In the field test the SEP cites, six shipped requests were read and not confirmed until a person asked for a re-test. The server's own review found four causes: reading the inbox cleared the only notice, the requesting sessions were gone, the agents that saw the line were on other jobs, and a real test needed a write the agent had no approval for.
 
 **SEP**
 
-- Section 7: a server may add `{ "unconfirmed": <count> }` for shipped requests the principal has read but not confirmed, with one fixed line that names the inbox tool. Same limits as the update notice. It ends on confirmation or after a fixed window, and the principal should be able to dismiss it.
-- Rationale: why the reminder is a separate count, and why it ends.
+- Section 6: while a shipped request is unconfirmed, the status object returned to its requester carries its `description`, `target`, and `acceptanceTests`, so a later session can retry the call.
+- Section 7: a server may add `{ "unconfirmed": <count> }` for shipped requests the principal has read but not confirmed, with one fixed line that names the inbox tool, at most about once a day. Same limits as the update notice. It ends on confirmation or after a fixed window, and the principal should be able to dismiss it.
+- Section 11: hosts should schedule the check, with the user's approval and a scratch area for tests that write. Requesters should write tests against read-only calls or fixtures where they can.
+- Section 7: reading or dismissing a notice leaves verification pending. A host with an authorized verification workflow routes pending requests to it, and other sessions may carry on with their task. The verifier finds pending work in the inbox, not through the reminder. Shipment notes lead with the workaround the project can retire.
+- Section 11: ordinary use is the first way to check (`evidence: "observed"`). An opt-in recurring verification job, weekly as a suggested start, that the owner can change, pause or run on demand, with writes only in an allowed scratch area. Checks it cannot make stay pending, with a reason. An optional digest for a person or orchestrating agent, at a destination the owner picks, with no default. New `initiatedBy` on confirmations (`user`, `schedule`, `use`, `notice`).
+- Section 13: `confirmations.unconfirmedDays` (median and oldest days waiting) and `confirmations.byInitiator`.
+- Rationale: the four causes, and how each change answers them. Noticing and verifying are separate jobs, and verification has a designated owner. The 80 results carried the line, but whether the client showed it to the model isn't recorded.
 
 **Server package 0.9.0**
 
 - `NoticeCounts` and `noticeMeta()` gain `unconfirmed`. `applyNotices()` adds the reminder line between the update and changes lines. New `unconfirmedNoticeLine()`.
-- `ChangeRequestService`: `confirmReminderDays` (default 30, 0 turns it off), `pendingConfirmations()`, and `dismissConfirmReminder()`. A request still unread counts only as an update, never in both.
+- `ChangeRequestService`: `confirmReminderDays` (default 30, 0 turns it off), `confirmReminderEveryHours` (default 24, 0 for every result), `pendingConfirmations()`, and `dismissConfirmReminder()`. A request still unread counts only as an update, never in both.
+- Status objects for shipped, unconfirmed requests carry `description`, `target`, and `acceptanceTests`.
+- `serverScorecard()` adds `confirmations.unconfirmedDays` and `confirmations.byInitiator`, and the scorecard tool's text shows both.
+- `confirm` takes, stores and returns `initiatedBy`, and so does the `change_requests_confirm` tool.
 - `change_requests_list` takes `remind: false`, to be used only when the user asks.
-- Behavior change: after a requester reads a shipped request, results carry `_meta.unconfirmed` and the reminder line until it confirms. Set `confirmReminderDays: 0` to keep the old behavior.
+- Behavior change: after a requester reads a shipped request, results carry `_meta.unconfirmed` and the reminder line once a day until it confirms. Set `confirmReminderDays: 0` to keep the old behavior.
 
 **Client package 0.6.0**
 
 - `inspect()` returns `unconfirmed` and `confirmNotice`. `modelContent()` carries the reminder line. New `confirmNoticeLine()` and `unconfirmedNoticeLine()`.
+- `confirmShipped()` checks every shipped, unconfirmed request, found in the inbox, for a verification job, and confirms with `initiatedBy: "schedule"` by default. `retestAndConfirm()` uses the tests the server returns when the ledger has none, and takes `initiatedBy`.
+- `pendingVerification()` lists shipped requests without a confirmation. `verificationDigest()` returns counts, request ids and a short line for a person or orchestrating agent, or null when nothing is pending. All three take `belongsToProject`, for hosts whose projects share one principal.
 
 ## Safe replay, evidence kinds, and duplicate hints (December 3, 2026)
 

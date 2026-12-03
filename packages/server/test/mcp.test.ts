@@ -59,15 +59,16 @@ describe("MCP adapter", () => {
     expect(app._meta).toEqual({ "com.example/change-requests": { updates: 1 } });
 
     const inbox = (await client.callTool({ name: "change_requests_list", arguments: {} })) as Result;
-    expect(inbox.structuredContent.requests[0]).toMatchObject({ requestId, status: "shipped", version: "2.0.0" });
+    expect(inbox.structuredContent.requests[0]).toMatchObject({ requestId, status: "shipped", version: "2.0.0", target: { type: "tool", name: "list_things" } });
     // Reading the inbox clears the update; the reminder to confirm takes its place.
     expect(inbox.content).toHaveLength(2);
     expect(inbox.content.at(-1)?.text).toBe(
       "Note from Demo: 1 of your shipped change requests has not been checked yet. Call change_requests_list to see which, try each one, then confirm it.",
     );
 
+    // The reminder comes at most once a day by default.
     const after = (await client.callTool({ name: "list_things", arguments: {} })) as Result;
-    expect(after._meta).toEqual({ "com.example/change-requests": { unconfirmed: 1 } });
+    expect(after._meta).toBeUndefined();
 
     const confirmed = (await client.callTool({
       name: "change_requests_confirm",

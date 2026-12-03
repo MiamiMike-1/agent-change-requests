@@ -148,9 +148,10 @@ describe("the loop, end to end", () => {
     expect(shipped).toEqual([requestId]);
     expect(cr.entries()[0]).toMatchObject({ requestId, status: "shipped", workaroundObsolete: true });
 
-    // The update notice is gone once read; the reminder to confirm takes its place.
+    // The update notice is gone once read. The reminder to confirm went out on the inbox
+    // read itself and comes back at most once a day, so this result carries nothing.
     const after = (await client.callTool({ name: "list_invoices", arguments: {} })) as { _meta?: Record<string, unknown> };
-    expect(after._meta?.[EXT]).toEqual({ unconfirmed: 1 });
+    expect(after._meta?.[EXT]).toBeUndefined();
 
     const confirmed = await cr.retestAndConfirm(requestId);
     const done = (await client.callTool({ name: "list_invoices", arguments: {} })) as { _meta?: Record<string, unknown> };
@@ -187,6 +188,66 @@ describe("safe replay (SEP section 11)", () => {
     await ctx.service.transition(filed.result.requestId, { status: "shipped", resolution: { availability: "all" } });
     return { ...ctx, requestId: filed.result.requestId };
   }
+
+  // The field-test incident: session A files and disappears, session B (an unrelated
+  // checker) reads the inbox and writes nothing, and session C starts with an empty ledger
+  // and no hint, finds the pending request, and checks it.
+  for (const fixed of [true, false]) {
+    it(`survives the lost requester and the cleared notice, reporting ${fixed ? "pass with the fix" : "fail without it"}`, async () => {
+      const ctx = await setup();
+      const filed = await ctx.cr.submit(gap); // session A
+      if (!filed.submitted) throw new Error("not submitted");
+      ctx.state.fixed = fixed;
+      await ctx.service.transition(filed.result.requestId, { status: "shipped", resolution: { availability: "all", workaroundObsolete: true } });
+      const session = (options: Partial<ChangeRequestsClientOptions> = {}) =>
+        new ChangeRequestsClient(ctx.client, { extensionId: EXT, serverName: "Invoices", ledger: new MemoryLedger(), consent: true, ephemeral: false, ...options });
+
+      const checker = session(); // session B: reads the inbox, clearing the update, and moves on
+      await checker.list({});
+      expect((await ctx.service.notices("user_a")).updates).toBe(0);
+      expect((await ctx.service.listAll()).items[0]!.confirmations).toEqual([]);
+
+      const verifier = session({ trustReadOnlyHints: true }); // session C
+      const digest = await verifier.verificationDigest();
+      expect(digest).toMatchObject({ pending: 1, workaroundsToRetire: 1, requestIds: [filed.result.requestId] });
+      expect(await verifier.confirmShipped()).toEqual([{ requestId: filed.result.requestId, outcome: fixed ? "pass" : "fail" }]);
+      expect((await ctx.service.listAll()).items[0]!.confirmations.at(-1)).toMatchObject({
+        outcome: fixed ? "pass" : "fail",
+        evidence: "replay",
+        initiatedBy: "schedule",
+      });
+      expect(await verifier.verificationDigest()).toBeNull();
+    });
+
+    if (fixed) {
+      it("keeps a shared inbox to the host's own project when asked", async () => {
+        const ctx = await setup();
+        const filed = await ctx.cr.submit(gap);
+        if (!filed.submitted) throw new Error("not submitted");
+        await ctx.service.transition(filed.result.requestId, { status: "shipped", resolution: { availability: "all" } });
+        const own = new Set<string>();
+        expect(await ctx.cr.verificationDigest({ belongsToProject: (id) => own.has(id) })).toBeNull();
+        own.add(filed.result.requestId);
+        expect(await ctx.cr.verificationDigest({ belongsToProject: (id) => own.has(id) })).toMatchObject({ pending: 1 });
+      });
+    }
+  }
+
+  it("lets a later session with an empty ledger check every shipped request, using the tests the server returns", async () => {
+    const { client, service, requestId } = await shippedRequest();
+    const later = new ChangeRequestsClient(client, {
+      extensionId: EXT,
+      serverName: "Invoices",
+      ledger: new MemoryLedger(),
+      consent: true,
+      ephemeral: false,
+      trustReadOnlyHints: true,
+    });
+    expect(await later.confirmShipped()).toEqual([{ requestId, outcome: "pass" }]);
+    expect((await service.listAll()).items[0]!.confirmations.at(-1)).toMatchObject({ outcome: "pass", evidence: "replay" });
+    // Nothing is left waiting, so a second run does nothing.
+    expect(await later.confirmShipped()).toEqual([]);
+  });
 
   it("does not replay a tool call unless the host trusts the server's read-only hint", async () => {
     const { cr, service, requestId } = await shippedRequest();

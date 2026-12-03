@@ -7,6 +7,7 @@ import { LIMITS, pickImpact, pickTarget, validateChange, validateConfirmTests, v
 import { compareVersions as defaultCompareVersions, type CompareVersions } from "./versions.js";
 import {
   EVIDENCE,
+  INITIATED_BY,
   KINDS,
   type About,
   type ChangeEntry,
@@ -17,6 +18,7 @@ import {
   type ChangeType,
   type ChangeRequestRecord,
   type Evidence,
+  type InitiatedBy,
   type Kind,
   type ListQuery,
   type Page,
@@ -99,6 +101,12 @@ export interface ServiceOptions {
    * Default 30. 0 turns the reminder off.
    */
   confirmReminderDays?: number;
+  /**
+   * How often the reminder to confirm appears, in hours. Once a result has carried it,
+   * later results leave it out for this long, unless another request becomes due.
+   * Default 24. 0 puts it on every result.
+   */
+  confirmReminderEveryHours?: number;
   /** Clock and id hooks, for tests. */
   now?: () => Date;
   newId?: () => string;
@@ -119,6 +127,7 @@ export interface ConfirmInput {
   requestId: string;
   outcome: "pass" | "fail";
   evidence?: Evidence;
+  initiatedBy?: InitiatedBy;
   testedVersion?: string;
   tests?: { index: number; outcome: TestOutcome }[];
   note?: string;
@@ -191,6 +200,7 @@ export class ChangeRequestService {
   private readonly isShared: (principal: string) => boolean;
   private readonly isOperatorPrincipal: ((principal: string) => boolean) | undefined;
   private readonly confirmReminderDays: number;
+  private readonly confirmReminderEveryHours: number;
   private readonly onEvent?: (event: ChangeEvent) => void | Promise<void>;
   private readonly listeners = new Set<(event: ChangeEvent) => void | Promise<void>>();
   private readonly specTargets: Set<string>;
@@ -218,6 +228,11 @@ export class ChangeRequestService {
       throw new TypeError("confirmReminderDays must be a number of days, 0 or more.");
     }
     this.confirmReminderDays = days;
+    const every = options.confirmReminderEveryHours ?? 24;
+    if (typeof every !== "number" || !Number.isFinite(every) || every < 0) {
+      throw new TypeError("confirmReminderEveryHours must be a number of hours, 0 or more.");
+    }
+    this.confirmReminderEveryHours = every;
     if (options.onEvent) this.onEvent = options.onEvent;
     this.specTargets = new Set([...EXTENSION_TOOL_NAMES, ...(options.specTargets ?? [])]);
     this.now = options.now ?? (() => new Date());
@@ -355,6 +370,9 @@ export class ChangeRequestService {
     if (input.evidence !== undefined && !(EVIDENCE as readonly unknown[]).includes(input.evidence)) {
       throw new ChangeRequestError("invalid_params", `evidence must be one of ${EVIDENCE.join(", ")}.`);
     }
+    if (input.initiatedBy !== undefined && !(INITIATED_BY as readonly unknown[]).includes(input.initiatedBy)) {
+      throw new ChangeRequestError("invalid_params", `initiatedBy must be one of ${INITIATED_BY.join(", ")}.`);
+    }
     if (input.testedVersion !== undefined && (typeof input.testedVersion !== "string" || input.testedVersion.length > 100)) {
       throw new ChangeRequestError("invalid_params", "testedVersion must be a string of at most 100 characters.");
     }
@@ -368,6 +386,7 @@ export class ChangeRequestService {
       validateConfirmTests(input.tests, r.acceptanceTests);
       const confirmation: ChangeRequestRecord["confirmations"][number] = { outcome: input.outcome, confirmedAt: at };
       if (input.evidence !== undefined) confirmation.evidence = input.evidence;
+      if (input.initiatedBy !== undefined) confirmation.initiatedBy = input.initiatedBy;
       if (input.testedVersion !== undefined) confirmation.testedVersion = input.testedVersion;
       if (input.tests) confirmation.tests = input.tests;
       if (input.note !== undefined) confirmation.note = input.note;
@@ -451,11 +470,35 @@ export class ChangeRequestService {
     return due;
   }
 
-  /** All notice counts at once. */
+  /**
+   * The reminder count to put on this result: pendingConfirmations, but at most once per
+   * confirmReminderEveryHours, unless a request is due that has not been in a reminder
+   * yet. Records when it was sent.
+   */
+  private async confirmReminderDue(principal: string | null | undefined): Promise<number> {
+    if (this.confirmReminderDays === 0 || !this.hasInbox(principal)) return 0;
+    const due = await this.awaitingConfirmation(principal);
+    if (due.length === 0) return 0;
+    const now = this.now();
+    if (this.confirmReminderEveryHours > 0) {
+      const quiet = now.getTime() - this.confirmReminderEveryHours * 3_600_000;
+      const fresh = due.some((r) => !r.confirmRemindedAt || Date.parse(r.confirmRemindedAt) <= quiet);
+      if (!fresh) return 0;
+      const at = now.toISOString();
+      for (const record of due) {
+        await this.mutate(record.requestId, (r) => {
+          r.confirmRemindedAt = at;
+        });
+      }
+    }
+    return due.length;
+  }
+
+  /** All notice counts for one result. The reminder to confirm follows its cadence. */
   async notices(principal: string | null | undefined): Promise<NoticeCounts> {
     return {
       updates: await this.pendingUpdates(principal),
-      unconfirmed: await this.pendingConfirmations(principal),
+      unconfirmed: await this.confirmReminderDue(principal),
       changes: await this.pendingChanges(principal),
     };
   }
@@ -872,11 +915,19 @@ export class ChangeRequestService {
     if (record.resolution) status.resolution = record.resolution;
     if (record.duplicateOf) status.duplicateOf = record.duplicateOf;
     if (record.version) status.version = record.version;
+    // While a shipped request waits for its requester's check, carry what the requester
+    // asked for, so any later session of that principal can retry the call (SEP section 6).
+    if (record.status === "shipped" && record.confirmations.length === 0) {
+      status.description = record.description;
+      if (record.target) status.target = record.target;
+      if (record.acceptanceTests) status.acceptanceTests = record.acceptanceTests;
+    }
     const latest = record.confirmations.at(-1);
     if (latest) {
       status.confirmation = { outcome: latest.outcome, confirmedAt: latest.confirmedAt };
       if (latest.adopted !== undefined) status.confirmation.adopted = latest.adopted;
       if (latest.evidence !== undefined) status.confirmation.evidence = latest.evidence;
+      if (latest.initiatedBy !== undefined) status.confirmation.initiatedBy = latest.initiatedBy;
       if (latest.testedVersion !== undefined) status.confirmation.testedVersion = latest.testedVersion;
     }
     return status;

@@ -22,6 +22,7 @@ import {
   TERMINAL_STATUSES,
   type AcceptanceTest,
   type ConfirmParams,
+  type InitiatedBy,
   type ServerScorecard,
   type ServerSettings,
   type Status,
@@ -102,6 +103,19 @@ export type SubmitOutcome =
   /** Open requests about the same target exist. Submit again with { newProblem: true } if this is a different problem. */
   | { submitted: false; reason: "possible_duplicate"; matches: PossibleDuplicate[] }
   | { submitted: false; reason: "cancelled" | "daily_cap" | "not_enabled" | "kind_unsupported" };
+
+/** What verificationDigest() returns: counts and ids only. */
+export interface VerificationDigest {
+  /** Shipped requests with no confirmation. */
+  pending: number;
+  /** Whole days since the oldest of them last changed (normally when it shipped). */
+  oldestDays: number;
+  /** Of those, the ones whose shipment made the requester's workaround obsolete. */
+  workaroundsToRetire: number;
+  requestIds: string[];
+  /** One or two plain lines for a person or a channel. */
+  text: string;
+}
 
 export interface InboxCheck {
   /** Requests whose status changed since the last check. */
@@ -696,9 +710,14 @@ export class ChangeRequestsClient {
   async retestAndConfirm(
     requestId: string,
     note?: string,
+    options: { initiatedBy?: InitiatedBy } = {},
   ): Promise<{ outcome: "pass" | "fail" | "not_evaluated"; tests: { index: number; outcome: TestOutcome }[]; status: StatusObject | null }> {
     const entry = this.ledger.load().requests[requestId];
-    const tests = entry?.acceptanceTests ?? [];
+    // A later session, or another machine of the same principal, has no ledger entry: the
+    // server returns the tests while the request waits for a check (SEP section 6). They
+    // run under the same replay policy as the client's own.
+    let tests = entry?.acceptanceTests ?? [];
+    if (tests.length === 0) tests = (await this.get(requestId)).acceptanceTests ?? [];
     if (tests.length === 0) throw new Error("No acceptance tests recorded for this request. Call confirm() with your own outcome.");
     const readOnly = await this.readOnlyTools();
     const runs: { index: number; outcome: TestOutcome; reasons: string[] }[] = [];
@@ -719,12 +738,85 @@ export class ChangeRequestsClient {
 
     const outcome = anyFail ? "fail" : "pass";
     const params: ConfirmParams = { requestId, outcome, evidence: "replay", tests: results };
+    if (options.initiatedBy) params.initiatedBy = options.initiatedBy;
     const version = this.client.getServerVersion()?.version;
     if (version) params.testedVersion = version;
     const reasons = runs.flatMap((r) => r.reasons.map((reason) => `test ${r.index}: ${reason}`));
     const text = note ?? (reasons.length ? reasons.join("; ") : undefined);
     if (text) params.note = text.slice(0, 1000);
     return { outcome, tests: results, status: await this.confirm(params) };
+  }
+
+  /**
+   * Checks every shipped request of this principal that has no confirmation yet, for a
+   * scheduled verification job (SEP section 11). It finds pending work in the inbox itself,
+   * so it does not depend on who saw the reminder, whether it was dismissed, or whether its
+   * window ended. Each request with acceptance tests, from the ledger or from the server,
+   * goes through retestAndConfirm under the replay policy, with initiatedBy (default
+   * "schedule"). A request without tests is no_tests and stays pending for other evidence.
+   * Run it only with the user's say-so: a test of a tool that writes needs a replayPolicy
+   * that allows it, such as one limited to a scratch area.
+   */
+  async confirmShipped(options: { initiatedBy?: InitiatedBy; belongsToProject?: (requestId: string) => boolean } = {}): Promise<{ requestId: string; outcome: "pass" | "fail" | "not_evaluated" | "no_tests" }[]> {
+    if (!this.enabled()) return [];
+    const results: { requestId: string; outcome: "pass" | "fail" | "not_evaluated" | "no_tests" }[] = [];
+    for (const status of await this.pendingVerification(options)) {
+      const known = this.ledger.load().requests[status.requestId]?.acceptanceTests ?? status.acceptanceTests ?? [];
+      if (known.length === 0) {
+        results.push({ requestId: status.requestId, outcome: "no_tests" });
+        continue;
+      }
+      const run = await this.retestAndConfirm(status.requestId, undefined, { initiatedBy: options.initiatedBy ?? "schedule" });
+      results.push({ requestId: status.requestId, outcome: run.outcome });
+    }
+    return results;
+  }
+
+  /**
+   * This principal's shipped requests with no confirmation, read from the inbox. Several
+   * projects can share one principal, and so one inbox: a host that serves more than one
+   * passes belongsToProject to keep the ones it owns, or treats the result as account-wide.
+   */
+  async pendingVerification(options: { belongsToProject?: (requestId: string) => boolean } = {}): Promise<StatusObject[]> {
+    if (!this.enabled()) return [];
+    const waiting: StatusObject[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await this.list({ status: ["shipped"], ...(cursor ? { cursor } : {}) });
+      waiting.push(...page.requests.filter((s) => !s.confirmation && (options.belongsToProject?.(s.requestId) ?? true)));
+      cursor = page.nextCursor;
+    } while (cursor);
+    return waiting;
+  }
+
+  /**
+   * A short digest of pending verification, for a human or an orchestrating agent at a
+   * destination the project owner chose (SEP section 11). It is counts and request ids,
+   * with no request content, and is null when nothing is pending, so a host can stay quiet.
+   * Sending it, and where, is the host's job. Reading it leaves every request pending. In a
+   * job that also verifies, collect it after confirmShipped(), so it lists what is left.
+   */
+  async verificationDigest(
+    options: { now?: Date; belongsToProject?: (requestId: string) => boolean } = {},
+  ): Promise<VerificationDigest | null> {
+    const now = options.now ?? new Date();
+    const pending = await this.pendingVerification(options);
+    if (pending.length === 0) return null;
+    const days = pending.map((s) => {
+      const since = Date.parse(s.updatedAt);
+      return Number.isNaN(since) ? 0 : Math.max(0, Math.floor((now.getTime() - since) / 86_400_000));
+    });
+    const workarounds = pending.filter((s) => s.resolution?.workaroundObsolete === true).length;
+    const noun = pending.length === 1 ? "shipped change is" : "shipped changes are";
+    const lines = [`${this.options.serverName ?? "This server"}: ${pending.length} ${noun} awaiting verification, the oldest for ${Math.max(...days)} days.`];
+    if (workarounds > 0) lines.push(`${workarounds} may let you retire a workaround.`);
+    return {
+      pending: pending.length,
+      oldestDays: Math.max(...days),
+      workaroundsToRetire: workarounds,
+      requestIds: pending.map((s) => s.requestId),
+      text: lines.join(" "),
+    };
   }
 
   /** The default replay policy, or the host's. */

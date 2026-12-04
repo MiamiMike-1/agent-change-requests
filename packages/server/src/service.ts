@@ -140,7 +140,15 @@ export interface ConfirmInput {
   tests?: { index: number; outcome: TestOutcome }[];
   note?: string;
   adopted?: boolean;
+  /**
+   * For a request filed without an authenticated principal: the ticket submit returned.
+   * It confirms that one request and carries no identity (SEP sections 3 and 11).
+   */
+  ticket?: string;
 }
+
+/** The most confirmations one ticket may record for its request. The latest one counts. */
+const MAX_TICKET_CONFIRMATIONS = 10;
 
 function defaultId(): string {
   return `crq_${randomBytes(8).toString("hex")}`;
@@ -367,7 +375,11 @@ export class ChangeRequestService {
   }
 
   async confirm(principal: string | null | undefined, input: ConfirmInput): Promise<StatusObject> {
-    const who = this.requireInbox(principal);
+    const byTicket = input.ticket !== undefined;
+    if (byTicket && typeof input.ticket !== "string") {
+      throw new ChangeRequestError("invalid_params", "ticket must be a string.");
+    }
+    const who = byTicket ? ANONYMOUS_PRINCIPAL : this.requireInbox(principal);
     if (input.outcome !== "pass" && input.outcome !== "fail") {
       throw new ChangeRequestError("invalid_params", "outcome must be pass or fail.");
     }
@@ -389,7 +401,17 @@ export class ChangeRequestService {
 
     const at = this.now().toISOString();
     const record = await this.mutate(input.requestId, (r) => {
-      this.assertOwner(who, r);
+      if (byTicket) {
+        // A wrong ticket and an unknown id look the same, so tickets cannot be probed.
+        if (!r.anonymous || !r.ticket || !sameSecret(r.ticket, input.ticket as string)) {
+          throw new ChangeRequestError("not_found", "No such request.");
+        }
+        if (r.confirmations.length >= MAX_TICKET_CONFIRMATIONS) {
+          throw new ChangeRequestError("rate_limited", "This request has been confirmed as many times as a ticket allows.");
+        }
+      } else {
+        this.assertOwner(who, r);
+      }
       if (r.status !== "shipped") {
         throw new ChangeRequestError("not_shipped", "Only a shipped request can be confirmed.");
       }

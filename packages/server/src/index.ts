@@ -73,6 +73,7 @@ export {
   type SyncReport,
   type RevisionNotice,
   type UpstreamRevision,
+  type UpstreamConfirmation,
   type RevisionCheck,
   type RevisionState,
 } from "./upstream.js";

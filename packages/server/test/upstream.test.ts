@@ -433,6 +433,53 @@ describe("ChangeRequestsEndpointSink", () => {
     expect(notice).toMatchObject({ extension: EXT, implemented: "2026.01.01", latest: "2026.02.01", breaking: 1 });
   });
 
+  it("confirms a relayed fix upstream with the ticket, and the maintainers' scorecard counts it as unknown", async () => {
+    const { upstream, call } = await maintainers();
+    const { service } = makeService();
+    const sink = new ChangeRequestsEndpointSink({ call });
+    const relay = new UpstreamRelay({ service, sinks: { [EXT]: sink }, serverName: "Example" });
+    const a = await service.submit("user_a", specRequest({ title: "One" }));
+    const b = await service.submit("user_a", specRequest({ title: "Two" }));
+    await relay.forward(a.requestId);
+    await relay.forward(b.requestId);
+    const byTitle = (t: string) => upstream.listAll().then((p) => p.items.find((r) => r.title === t)!);
+    const one = byTitle("One");
+    const two = byTitle("Two");
+    const shipped = { status: "shipped" as const, resolution: { availability: "all" as const, changelogUri: "https://example.com/changelog" } };
+
+    // Before it ships there is nothing to confirm.
+    await expect(relay.confirmUpstream(a.requestId, { outcome: "pass" })).rejects.toThrow(/shipped/);
+    await upstream.transition((await one).requestId, shipped);
+    await upstream.transition((await two).requestId, shipped);
+
+    // Anonymous and unconfirmed: nobody could have confirmed these, so they are set aside.
+    expect((await upstream.serverScorecard()).confirmations).toMatchObject({ pass: 0, unconfirmed: 0, ineligible: 2 });
+
+    expect(await relay.confirmUpstream(a.requestId, { outcome: "pass", evidence: "replay", testedVersion: "1.2.3", note: "Our tests pass." })).toBe(true);
+    const stored = (await upstream.listAll()).items.find((r) => r.title === "One")!;
+    expect(stored.confirmations.at(-1)).toMatchObject({ outcome: "pass", evidence: "replay", testedVersion: "1.2.3", note: "Our tests pass." });
+    expect(JSON.stringify(stored)).not.toContain("user_a");
+    const card = (await upstream.serverScorecard()).confirmations;
+    expect(card).toMatchObject({ pass: 1, fail: 0, unconfirmed: 0, ineligible: 1 });
+    expect(card.byRelationship.unknown).toEqual({ pass: 1, fail: 0 });
+
+    // A request that was never relayed, and a sink that cannot confirm.
+    const local = await service.submit("user_a", request());
+    expect(await relay.confirmUpstream(local.requestId, { outcome: "pass" })).toBe(false);
+    expect(await relay.confirmUpstream("crq_missing", { outcome: "pass" })).toBe(false);
+  });
+
+  it("refuses a wrong ticket like an unknown request, and bounds how often a ticket confirms", async () => {
+    const { upstream, call } = await maintainers();
+    const filed = await call("changeRequests/submit", { ...specRequest(), context: undefined });
+    await upstream.transition(filed.requestId as string, { status: "shipped", resolution: { availability: "all" } });
+    const confirm = (ticket: unknown) => call("changeRequests/confirm", { requestId: filed.requestId, ticket, outcome: "fail" });
+    await expect(confirm("crt_wrong")).rejects.toMatchObject({ data: { reason: "not_found" } });
+    await expect(call("changeRequests/confirm", { requestId: filed.requestId, outcome: "pass" })).rejects.toMatchObject({ data: { reason: "unauthenticated" } });
+    for (let i = 0; i < 10; i += 1) await confirm(filed.ticket);
+    await expect(confirm(filed.ticket)).rejects.toMatchObject({ data: { reason: "rate_limited" } });
+  });
+
   it("skips the feed when an answer it just read names a revision no newer than its own", async () => {
     const { upstream, call } = await maintainers();
     await upstream.publishChange({ version: "2099.01.01", type: "added", summary: "Later." });

@@ -496,9 +496,14 @@ export class ChangeRequestService {
       if (!fresh) return 0;
       const at = now.toISOString();
       for (const record of due) {
-        await this.mutate(record.requestId, (r) => {
-          r.confirmRemindedAt = at;
-        });
+        // One attempt, and a lost race is left alone: the call that won it wrote the
+        // same thing, and a notice must never fail the work it rides on.
+        try {
+          const expected = record.revision;
+          await this.store.update({ ...record, confirmRemindedAt: at, revision: expected + 1 }, expected);
+        } catch {
+          // The count is still sent. The next due call writes the time.
+        }
       }
     }
     return due.length;

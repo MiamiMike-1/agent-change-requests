@@ -216,7 +216,15 @@ export function installChangeRequests(server: McpServer, options: ChangeRequests
         const result = await fn(principal, withoutMeta(request.params));
         // SEP section 1: every answer names the revision this server implements, so a
         // relaying server learns of a newer one from a call it already makes.
-        const meta = { ...noticeMeta(await service.notices(principal)), specVersion: SPEC_VERSION };
+        // By now the method has done its work. A notice count that cannot be read is left
+        // out, as on the tool path: it must not turn a stored submit into an error.
+        let counts: ReturnType<typeof noticeMeta>;
+        try {
+          counts = noticeMeta(await service.notices(principal));
+        } catch {
+          counts = undefined;
+        }
+        const meta = { ...counts, specVersion: SPEC_VERSION };
         return { ...result, _meta: { [options.extensionId]: meta } };
       } catch (error) {
         throw toMcpError(error);
@@ -287,6 +295,19 @@ export function installChangeRequests(server: McpServer, options: ChangeRequests
       if (submitTool && clientSupports()) submitTool.disable();
       previous?.();
     };
+    // A stateless server is built for one HTTP request and never sees initialize, so the
+    // client's support arrives on the tools/list request itself. Leave the submit tool
+    // out of that one answer. McpServer keeps its handlers in a private map.
+    const handlers = (low as unknown as { _requestHandlers?: Map<string, (request: unknown, extra: unknown) => Promise<unknown>> })._requestHandlers;
+    const listTools = handlers?.get("tools/list");
+    if (handlers && listTools) {
+      handlers.set("tools/list", async (request, extra) => {
+        const result = (await listTools(request, extra)) as { tools?: { name: string }[] };
+        const params = (request as { params?: { _meta?: Record<string, unknown> } }).params;
+        if (!Array.isArray(result.tools) || !clientSupports(params)) return result;
+        return { ...result, tools: result.tools.filter((tool) => tool.name !== "change_requests_submit") };
+      });
+    }
   }
 
   if (options.noticeOnAllTools !== false) {

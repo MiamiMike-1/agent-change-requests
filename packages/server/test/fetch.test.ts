@@ -64,6 +64,37 @@ describe("changeRequestsFetchHandler", () => {
     }
   });
 
+  it("leaves the submit tool out of tools/list when that request says the client has the extension", async () => {
+    const { handler } = endpoint({ legacyTools: true });
+    const names = async (params: Record<string, unknown>) => {
+      const res = await post(handler, { jsonrpc: "2.0", id: 1, method: "tools/list", params });
+      return ((await res.json()) as { result: { tools: { name: string }[] } }).result.tools.map((t) => t.name);
+    };
+    // A stateless server never sees initialize, so the request's own _meta is all it has.
+    expect(await names({})).toContain("change_requests_submit");
+    const withExtension = await names({ _meta: { "io.modelcontextprotocol/clientCapabilities": { extensions: { [EXT]: {} } } } });
+    expect(withExtension).not.toContain("change_requests_submit");
+    expect(withExtension).toContain("change_requests_get");
+  });
+
+  it("answers a stored submit even when the notice counts cannot be read", async () => {
+    const { handler, service } = endpoint();
+    service.notices = async () => {
+      throw new Error("store timed out");
+    };
+    const submit = await post(handler, {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "changeRequests/submit",
+      params: { kind: "friction", title: "t", description: "d", idempotencyKey: "k9", target: { type: "extension", name: EXT } },
+    });
+    const body = (await submit.json()) as { result?: { requestId: string; _meta: Record<string, { specVersion: string }> }; error?: unknown };
+    expect(body.error).toBeUndefined();
+    expect(body.result!.requestId).toBeTypeOf("string");
+    expect(body.result!._meta[EXT]!.specVersion).toBeTypeOf("string");
+    expect((await service.listAll()).items).toHaveLength(1);
+  });
+
   it("answers GET and DELETE with 405, without opening a stream or counting the call", async () => {
     let checked = 0;
     const { handler } = endpoint({ allow: () => ((checked += 1), true) });

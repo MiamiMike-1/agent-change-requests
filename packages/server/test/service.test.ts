@@ -297,4 +297,30 @@ describe("concurrency and edge cases", () => {
       "invalid_transition",
     );
   });
+
+  it("waits for a relationship lookup that reads a database, once per principal, and counts a failed lookup as unknown", async () => {
+    const asked: string[] = [];
+    const roles: Record<string, "operator_controlled" | "independently_controlled"> = { admin_1: "operator_controlled", user_a: "independently_controlled" };
+    const { service } = makeService({
+      requesterRelationship: async (p) => {
+        asked.push(p);
+        await new Promise((r) => setTimeout(r, 1));
+        const role = roles[p];
+        if (!role) throw new Error("database down");
+        return role;
+      },
+    });
+    for (const who of ["admin_1", "admin_1", "user_a", "user_b"]) {
+      const { requestId } = await service.submit(who, request());
+      await service.transition(requestId, { status: "shipped", resolution: shippedResolution });
+      await service.confirm(who, { requestId, outcome: "pass" });
+    }
+    const card = await service.serverScorecard();
+    expect(card.confirmations.byRelationship).toEqual({
+      operator_controlled: { pass: 2, fail: 0 },
+      independently_controlled: { pass: 1, fail: 0 },
+      unknown: { pass: 1, fail: 0 },
+    });
+    expect(asked.sort()).toEqual(["admin_1", "user_a", "user_b"]);
+  });
 });

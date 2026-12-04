@@ -94,9 +94,11 @@ export interface ServiceOptions {
    * Who controls a principal relative to this server, for the scorecard's breakdown (SEP
    * section 13): "operator_controlled" for the operator's own agents, including a sole
    * owner's, "independently_controlled" for outside requesters, "unknown" when the server
-   * cannot tell. Default: unknown for everyone.
+   * cannot tell. Default: unknown for everyone. It may return a promise, for a server
+   * whose roles live in a database; it is asked once per principal for each scorecard,
+   * and a lookup that fails counts as "unknown".
    */
-  requesterRelationship?: (principal: string) => RequesterRelationship;
+  requesterRelationship?: (principal: string) => RequesterRelationship | Promise<RequesterRelationship>;
   /**
    * Deprecated: use requesterRelationship. True marks a principal operator_controlled;
    * anything else stays unknown.
@@ -214,7 +216,7 @@ export class ChangeRequestService {
   private readonly compare: CompareVersions;
   private readonly dailyCap: number;
   private readonly isShared: (principal: string) => boolean;
-  private readonly requesterRelationship: ((principal: string) => RequesterRelationship) | undefined;
+  private readonly requesterRelationship: ((principal: string) => RequesterRelationship | Promise<RequesterRelationship>) | undefined;
   private readonly confirmReminderDays: number;
   private readonly confirmReminderEveryHours: number;
   private readonly onEvent?: (event: ChangeEvent) => void | Promise<void>;
@@ -637,7 +639,23 @@ export class ChangeRequestService {
       cursor = page.nextCursor;
     } while (cursor);
     const options: ServerScorecardOptions = { now: this.now };
-    if (this.requesterRelationship) options.requesterRelationship = this.requesterRelationship;
+    const lookup = this.requesterRelationship;
+    if (lookup) {
+      // Ask once per principal that has a confirmation to count, and wait for the answers,
+      // so the lookup may read a database.
+      const principals = [...new Set(records.filter((r) => r.status === "shipped" && !r.anonymous && r.confirmations.length > 0).map((r) => r.principal))];
+      const answers = await Promise.all(
+        principals.map(async (p): Promise<RequesterRelationship> => {
+          try {
+            return await lookup(p);
+          } catch {
+            return "unknown";
+          }
+        }),
+      );
+      const known = new Map(principals.map((p, i) => [p, answers[i] ?? "unknown"] as const));
+      options.requesterRelationship = (p) => known.get(p) ?? "unknown";
+    }
     return computeServerScorecard(records, options);
   }
 

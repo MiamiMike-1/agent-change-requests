@@ -1,5 +1,14 @@
 # Changelog
 
+## Two server package fixes (December 4, 2026)
+
+Both were filed at the maintainers' endpoint by an implementation that had upgraded to 0.12.0. No change to the SEP.
+
+**Server package 0.12.2**
+
+- Fix: the relay recorded a revision check as made before `onRevisions` ran, so a notice that failed, for example because the operator's channel was down, was not sent again for a week. The check now counts only once the notice succeeds, and a failed one is retried on the next sync.
+- `requesterRelationship` may return a promise, for a server whose roles live in a database. It is asked once per principal for each scorecard, and a lookup that fails counts as `unknown`.
+
 ## The scorecard needs no setup (December 4, 2026)
 
 Revision 2026.12.04.1 told whoever builds a server to ask its operator which principals the operator controls. The first implementation to follow it put that question to its operator, who should never have had to answer it. Adopting the extension must not come with a questionnaire.

@@ -107,11 +107,11 @@ Additions and fixes never reach `onChange`, so they don't interrupt. `feed.notic
 
 ## The server's scorecard
 
-`cr.scorecard()` calls `changeRequests/scorecard` (SEP section 13) and returns the server's figures: requests, shipped, median hours to live, and requester confirmations (`pass`, `fail`, `unconfirmed`, and `ineligible` for anonymous requests), with `byEvidence`, `byInitiator`, `unconfirmedDays`, and `byRelationship`, which says how many confirmations came from requesters the server's operator controls. `cr.specVersion()` returns the revision of the extension the server implements, or null on an older server. It is counts only and sends nothing about the user, so a host can show it before the user turns change requests on for that server, as a reason to turn them on or not. It never advertises the extension on the call.
+`cr.scorecard()` calls `changeRequests/scorecard` (SEP section 13) and returns the server's figures: requests, shipped, median hours to live, and requester confirmations (`pass`, `fail`, `unconfirmed`, and `ineligible` for anonymous requests their ticket has not confirmed), with `byEvidence`, `byInitiator`, `unconfirmedDays`, and `byRelationship`, which says how many confirmations came from requesters the server's operator controls. `cr.specVersion()` returns the revision of the extension the server implements, or null on an older server. It is counts only and sends nothing about the user, so a host can show it before the user turns change requests on for that server, as a reason to turn them on or not. It never advertises the extension on the call.
 
 ## Anonymous requests
 
-Against a server with `anonymous: true` and no signed-in principal, `submit()` gets a ticket back and keeps it in the ledger. `get()` passes it, so the duplicate check works, and `checkTickets()` reads each open anonymous request by its ticket, since there is no inbox and no notice. Shipped requests go to `onShipped` as usual. The ticket is a credential: it stays in the ledger and is never shown to the model.
+Against a server with `anonymous: true` and no signed-in principal, `submit()` gets a ticket back and keeps it in the ledger. `get()` and `confirm()` pass it, so the duplicate check works, a shipped fix can be confirmed, and `checkTickets()` reads each open anonymous request by its ticket, since there is no inbox and no notice. Shipped requests go to `onShipped` as usual. The ticket is a credential: it stays in the ledger and is never shown to the model.
 
 ## The ledger
 

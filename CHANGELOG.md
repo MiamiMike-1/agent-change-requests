@@ -22,6 +22,10 @@ Three independent implementations moved to revision 2026.12.04 within hours and 
 - Scorecard: an anonymous request with a ticket confirmation counts as `pass` or `fail`, under `unknown`.
 - `SPEC_VERSION` is `2026.12.04.1`.
 
+**Client package 0.7.1**
+
+- `confirm()` passes the ledger's ticket for a request filed anonymously, so a client can confirm it once it ships.
+
 **Docs**
 
 - IMPLEMENTING.md: the starter prompt lists "which principals I control" among the operator's decisions.

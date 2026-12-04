@@ -516,8 +516,10 @@ export class ChangeRequestsClient {
     return card as unknown as ServerScorecard;
   }
 
+  /** Reports whether a shipped change worked. Passes the ledger's ticket for a request filed anonymously (SEP section 11). */
   async confirm(params: ConfirmParams): Promise<StatusObject> {
-    const status = (await this.call("changeRequests/confirm", params)) as unknown as StatusObject;
+    const ticket = this.ledger.load().requests[params.requestId]?.ticket;
+    const status = (await this.call("changeRequests/confirm", ticket ? { ...params, ticket } : params)) as unknown as StatusObject;
     const data = this.ledger.load();
     const entry = data.requests[params.requestId];
     if (entry) {

@@ -144,6 +144,12 @@ describe("anonymous tickets", () => {
     expect(second.shipped).toEqual([filed.result.requestId]);
     expect(second.cr.entries()[0]).toMatchObject({ status: "shipped", workaroundObsolete: true });
     expect((await second.cr.checkTickets()).updated).toEqual([]);
+
+    // The ticket also confirms the shipped change (SEP section 11).
+    await second.cr.confirm({ requestId: filed.result.requestId, outcome: "pass", evidence: "replay" });
+    expect(second.cr.entries()[0]!.confirmed).toBe("pass");
+    const card = await first.service.serverScorecard();
+    expect(card.confirmations).toMatchObject({ pass: 1, ineligible: 0 });
   });
 
   it("does not file the same gap twice while the anonymous request is open", async () => {

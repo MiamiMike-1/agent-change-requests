@@ -130,7 +130,7 @@ Three lessons from the test changed how I think about the design:
 **What the evidence shows, and what it doesn't yet.** It is strongest on the first half of the loop: agents find actionable problems, and fixes ship fast. The second half, a later session verifying the fix, is the part still to prove:
 
 - On Tasker, the first 3 confirmations and all 4 adoptions are on the first 8 requests, which were entered after the fact from conversations. The 6 later requests that shipped were all picked up by the requesting agent, and none was confirmed until I asked a Tasker session to re-test them on December 2, 2026, about nine days after they went live. All six passed real behavior tests, with limits noted in the [scorecard](scorecard.md#notes). The loop can close, but here it closed because a person prompted it, not because the agent acted on the update on its own.
-- On the maintainers' endpoint, pickup wasn't measured on anonymous ticket reads, and anonymous confirmation isn't supported. The ledger can't tell whether the three reporting agents checked back.
+- On the maintainers' endpoint, pickup wasn't measured on anonymous ticket reads, and until revision 2026.12.04.1 a ticket could not confirm. The ledger can't tell whether the three reporting agents checked back. A relaying server can now confirm a relayed fix with its ticket; none has yet.
 - In the [recorded Claude Code run](packages/demo/recordings/claude-code-2026-11-25), the second session found the fix by reading the tool's updated schema, not through the update notice, and the third confirmed only after its prompt named the request.
 
 **What the confirmation gap taught.** Tasker's own review of those nine days found four causes, and each changed the draft on December 3, 2026:
@@ -180,7 +180,7 @@ The design also borrows from issue trackers (request and status model), payment 
 - Post in MCP Discussion #2369 to introduce this draft and how it relates to that proposal.
 - Use the server and client packages ([packages/server](packages/server), [packages/client](packages/client)) across more than one app, then propose them upstream as the reference implementation in the official TypeScript SDK, with the [demo server](packages/demo).
 - Ask the TypeScript SDK maintainers early what form of reference implementation they'll accept. The Extensions Track requires one in an official SDK before review.
-- The draft's revisions are on the maintainers' endpoint's changes feed, and from revision 2026.12.04 a server checks that feed itself and tells its operator. Next: watch whether independent implementations pick up a revision without a person telling them.
+- The draft's revisions are on the maintainers' endpoint's changes feed, and from revision 2026.12.04 a server checks that feed itself and tells its operator. Next: watch whether independent implementations pick up a revision without a person telling them, and whether they confirm a relayed fix with their ticket (revision 2026.12.04.1).
 - Test the verification job with a real host: no client implements it yet, so the first run will use a general agent with scheduled check-ins and only the server's tools and reminder to go on.
 - Run the controlled demo described above, then a pilot with server operators and client hosts outside this project.
 - Find a working group home and a maintainer sponsor. The Triggers & Events Working Group, which owns MCP Events, is one candidate.

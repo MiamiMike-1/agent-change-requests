@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { specRevisionLine } from "../src/notice.js";
 import { SPEC_VERSION } from "../src/types.js";
+import { compareVersions } from "../src/versions.js";
 import { makeService } from "./helpers.js";
 
 const root = new URL("../../../", import.meta.url);
@@ -15,6 +16,15 @@ describe("the revision line for a maintainers' endpoint", () => {
       `This endpoint is at revision ${SPEC_VERSION} of the Agent Change Requests extension. If you implement an older revision, call whats_new with sinceVersion set to yours to see what changed.`,
     );
     expect(specRevisionLine({ extensionName: "Example Extension", revision: "1.2", feedToolName: "changes" })).toContain("revision 1.2 of Example Extension");
+  });
+});
+
+describe("revision order (SEP section 1)", () => {
+  it("compares parts as numbers, with a same-day .N newer than the plain date", () => {
+    expect(compareVersions("2026.12.04.1", "2026.12.04")).toBe(1);
+    expect(compareVersions("2026.12.10", "2026.12.9")).toBe(1);
+    expect(compareVersions("2026.12.04", "2026.12.04.0")).toBe(0);
+    expect(compareVersions("2026.12.04.2", "2026.12.05")).toBe(-1);
   });
 });
 

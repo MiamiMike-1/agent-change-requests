@@ -1,5 +1,28 @@
 # Changelog
 
+## Fixes from the first three upgrades (December 4, 2026)
+
+Three independent implementations moved to revision 2026.12.04 within hours and filed seven requests at the maintainers' endpoint. Six are answered here. The seventh, confirming a relayed fix, is open.
+
+**SEP** (revision `2026.12.04.1`)
+
+- Section 1: a revision is `YYYY.MM.DD`, with `.N` for a later one the same day, and revisions compare part by part as numbers.
+- Section 1: the revision check may carry `sinceVersion`, paging parameters and the protocol handshake, and nothing that identifies a principal. It should run no more than weekly while the endpoint is not ahead.
+- Section 13: a server should mark the principals its operator controls as `operator_controlled`, and whoever builds it should ask the operator which those are instead of leaving `unknown`.
+- Backward Compatibility: a client's support for the extension also counts when it is advertised on the request that lists tools.
+
+**Server package 0.12.0**
+
+- Fix: with no open relayed request, the relay read the revision feed on every sync. It now reads it once per `revisionCheckEveryHours` (default 168), follows up at once when an answer names a newer revision, and tells the operator once per revision and then about weekly. `revisionState` keeps the time of the last check somewhere that lasts, for hosts with no memory between runs. `checkRevisions({ force: true })` reads now.
+- Fix: a failed notice count turned a stored `changeRequests/*` result into an error. The counts are now best effort, as on the tool path, and writing the reminder time no longer retries or fails when it loses a race.
+- Fix: a stateless server listed `change_requests_submit` to clients that advertise the extension on the request. It is now left out of that `tools/list` answer.
+- Fix: a hand-written wrapper around a sink turned the revision check off without a sign. New `wrapSink()` keeps it, and the relay reports once through `onError` when the sink for the extension cannot list revisions.
+- `SPEC_VERSION` is `2026.12.04.1`.
+
+**Docs**
+
+- IMPLEMENTING.md: the starter prompt lists "which principals I control" among the operator's decisions.
+
 ## Servers check for new revisions (December 4, 2026)
 
 The feed of revisions existed, but nothing told an implementer to read it: three implementations learned of revision 2026.12.03 only because a person told them.

@@ -4,7 +4,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { ResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { describe, expect, it } from "vitest";
 import { installChangeRequests } from "../src/middleware.js";
-import { ChangeRequestsEndpointSink, GitHubIssueSink, issueBody, UpstreamRelay, upstreamRequest, type UpstreamRequest, type UpstreamSink, type UpstreamState } from "../src/upstream.js";
+import { ChangeRequestsEndpointSink, GitHubIssueSink, issueBody, UpstreamRelay, upstreamRequest, wrapSink, type UpstreamRequest, type UpstreamSink, type UpstreamState } from "../src/upstream.js";
 import { SPEC_VERSION } from "../src/types.js";
 import { makeService, request } from "./helpers.js";
 
@@ -297,11 +297,20 @@ describe("revision check", () => {
     const { service } = makeService();
     const sink = new RevisionSink();
     const told: string[] = [];
-    const relay = new UpstreamRelay({ service, sinks: { [EXT]: sink }, extensionId: EXT, onRevisions: (n) => void told.push(n.latest) });
+    let clock = Date.parse("2027-01-01T00:00:00Z");
+    const relay = new UpstreamRelay({ service, sinks: { [EXT]: sink }, extensionId: EXT, onRevisions: (n) => void told.push(n.latest), now: () => new Date(clock) });
 
     expect((await relay.sync()).revisions).toEqual([]);
     expect(sink.asked).toEqual([SPEC_VERSION]);
     expect(told).toEqual([]);
+
+    // Hourly syncs with nothing new to read leave the feed alone for a week (SEP section 1).
+    for (let hour = 1; hour <= 167; hour += 1) {
+      clock += 3_600_000;
+      await relay.sync();
+    }
+    expect(sink.asked).toHaveLength(1);
+    clock += 3_600_000;
 
     sink.list = [
       { version: "2099.01.02", type: "changed", breaking: true, summary: "A rule changed." },
@@ -310,6 +319,53 @@ describe("revision check", () => {
     const report = await relay.sync();
     expect(report.revisions).toEqual([{ extension: EXT, implemented: SPEC_VERSION, latest: "2099.01.02", breaking: 1, revisions: sink.list }]);
     expect(told).toEqual(["2099.01.02"]);
+
+    // The operator is told again about weekly, not on every sync, and force reads now.
+    clock += 3_600_000;
+    expect((await relay.sync()).revisions).toEqual([]);
+    expect(await relay.checkRevisions({ force: true })).toHaveLength(1);
+    expect(told).toHaveLength(2);
+  });
+
+  it("keeps the time of its last check wherever the host says, so a host with no memory still checks weekly", async () => {
+    const { service } = makeService();
+    const kept = new Map<string, { at: string; latest?: string }>();
+    const state = { get: (e: string) => kept.get(e), set: (e: string, c: { at: string; latest?: string }) => void kept.set(e, c) };
+    const sink = new RevisionSink();
+    // A new relay per run, as on a host that starts fresh each time.
+    const run = () => new UpstreamRelay({ service, sinks: { [EXT]: sink }, extensionId: EXT, revisionState: state }).sync();
+    await run();
+    await run();
+    await run();
+    expect(sink.asked).toHaveLength(1);
+    expect(kept.get(EXT)?.at).toBeTruthy();
+  });
+
+  it("keeps the revision check through wrapSink, and says once when a hand-written wrapper drops it", async () => {
+    const { service } = makeService();
+    const inner = new RevisionSink();
+    const forwarded: string[] = [];
+    const wrapped = wrapSink(inner, {
+      forward: async (request) => {
+        forwarded.push(request.title);
+        return inner.forward(request);
+      },
+    });
+    const relay = new UpstreamRelay({ service, sinks: { [EXT]: wrapped }, extensionId: EXT });
+    await relay.checkRevisions();
+    expect(inner.asked).toEqual([SPEC_VERSION]);
+    const { requestId } = await service.submit("user_a", specRequest());
+    await relay.forward(requestId);
+    expect(forwarded).toHaveLength(1);
+
+    const bare: UpstreamSink = { forward: (r) => inner.forward(r), poll: (ref) => inner.poll(ref) };
+    const errors: string[] = [];
+    const silent = new UpstreamRelay({ service, sinks: { [EXT]: bare }, extensionId: EXT, onError: (e, id) => errors.push(`${id} ${(e as Error).message}`) });
+    await silent.sync();
+    await silent.sync();
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain(`revisions:${EXT}`);
+    expect(errors[0]).toContain("wrapSink");
   });
 
   it("uses the operator's own revision, skips extensions with none, and can be turned off", async () => {
@@ -387,7 +443,8 @@ describe("ChangeRequestsEndpointSink", () => {
     };
     const sink = new ChangeRequestsEndpointSink({ call: counted });
     const { service } = makeService();
-    const relay = new UpstreamRelay({ service, sinks: { [EXT]: sink }, extensionId: EXT });
+    let clock = Date.parse("2027-01-01T00:00:00Z");
+    const relay = new UpstreamRelay({ service, sinks: { [EXT]: sink }, extensionId: EXT, now: () => new Date(clock) });
     const { requestId } = await service.submit("user_a", specRequest());
     await relay.forward(requestId);
 
@@ -395,9 +452,12 @@ describe("ChangeRequestsEndpointSink", () => {
     expect((await relay.sync()).revisions).toEqual([]);
     expect(methods).toEqual(["changeRequests/submit", "changeRequests/get"]);
 
-    // With nothing read since, the relay has to ask the feed.
+    // With nothing read since, the relay asks the feed once the week is up.
     methods.length = 0;
     await service.transition(requestId, { status: "declined", message: "Closed here." });
+    expect((await relay.sync()).revisions).toEqual([]);
+    expect(methods).toEqual([]);
+    clock += 7 * 24 * 3_600_000;
     expect((await relay.sync()).revisions.map((n) => n.latest)).toEqual(["2099.01.01"]);
     expect(methods).toEqual(["changeRequests/changes"]);
 

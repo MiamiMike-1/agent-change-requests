@@ -60,6 +60,35 @@ export interface RevisionNotice {
   revisions: UpstreamRevision[];
 }
 
+/** What the relay remembers about one extension's revision feed. */
+export interface RevisionCheck {
+  /** When the extension's revision was last read, from an answer or from the feed. */
+  at: string;
+  /** The newest revision the operator was told about. */
+  latest?: string;
+}
+
+/** Keeps a RevisionCheck per extension identifier. */
+export interface RevisionState {
+  get(extension: string): Promise<RevisionCheck | undefined> | RevisionCheck | undefined;
+  set(extension: string, check: RevisionCheck): Promise<void> | void;
+}
+
+/**
+ * Wraps a sink to change how it forwards or polls, and keeps everything else the
+ * sink does, such as its revision check. A wrapper written by hand that has only
+ * forward and poll turns the revision check off without saying so.
+ */
+export function wrapSink(sink: UpstreamSink, overrides: Partial<Pick<UpstreamSink, "forward" | "poll">>): UpstreamSink {
+  const wrapped: UpstreamSink = {
+    forward: overrides.forward ?? ((request) => sink.forward(request)),
+    poll: overrides.poll ?? ((ref) => sink.poll(ref)),
+  };
+  if (sink.revisionsSince) wrapped.revisionsSince = (since) => sink.revisionsSince!(since);
+  if (sink.takeRevision) wrapped.takeRevision = () => sink.takeRevision!();
+  return wrapped;
+}
+
 /** Somewhere a relayed request lands, such as an issue tracker. */
 export interface UpstreamSink {
   forward(request: UpstreamRequest): Promise<{ ref: string; url?: string }>;
@@ -109,10 +138,23 @@ export interface UpstreamRelayOptions {
   implemented?: Record<string, string | false>;
   /**
    * Called from sync() for each extension with revisions newer than the one this
-   * server implements, so the operator can be told. It is called on every sync until
-   * the server catches up: keep notice.latest if you want one message per revision.
+   * server implements, so the operator can be told. It is called when a newer revision
+   * is first seen, and then about once per revisionCheckEveryHours until the server
+   * catches up.
    */
   onRevisions?: (notice: RevisionNotice) => void | Promise<void>;
+  /**
+   * How often to read an extension's revision feed when nothing else says it moved
+   * (SEP section 1). Default 168, a week. An answer that names a newer revision is
+   * followed up at once. 0 reads the feed on every sync.
+   */
+  revisionCheckEveryHours?: number;
+  /**
+   * Where the relay keeps the time of its last check per extension. Default: in
+   * memory. A host that keeps nothing between runs passes a place that lasts, such as
+   * a row in its own database, or the feed is read on every run.
+   */
+  revisionState?: RevisionState;
   /**
    * Called when a forward or a sync step fails. The relay never fails a submit. For a
    * failed revision check, requestId is "revisions:" followed by the extension.
@@ -157,6 +199,9 @@ export class UpstreamRelay {
   private readonly maxPerDay: number;
   private readonly implemented: Map<string, string | false>;
   private readonly onRevisions: ((notice: RevisionNotice) => void | Promise<void>) | undefined;
+  private readonly revisionEveryMs: number;
+  private readonly revisionState: RevisionState;
+  private warnedNoRevisions = false;
   private sentAt: number[] = [];
 
   constructor(options: UpstreamRelayOptions) {
@@ -171,6 +216,12 @@ export class UpstreamRelay {
     this.maxPerDay = options.maxPerDay ?? 20;
     this.implemented = new Map(Object.entries(options.implemented ?? {}));
     this.onRevisions = options.onRevisions;
+    this.revisionEveryMs = (options.revisionCheckEveryHours ?? 168) * 3_600_000;
+    const remembered = new Map<string, RevisionCheck>();
+    this.revisionState = options.revisionState ?? {
+      get: (extension) => remembered.get(extension),
+      set: (extension, check) => void remembered.set(extension, check),
+    };
   }
 
   /**
@@ -249,23 +300,48 @@ export class UpstreamRelay {
   }
 
   /**
-   * Asks each sink that publishes revisions for the ones newer than the revision this
-   * server implements (SEP section 1). sync() runs it; call it alone to check without
-   * syncing. It sends the revision string and nothing else.
+   * Looks for revisions newer than the one this server implements (SEP section 1).
+   * sync() runs it; call it alone to check without syncing. An answer sync() just read
+   * names the maintainers' revision, so the feed is read only when that revision is
+   * ahead and the operator has not been told, or when revisionCheckEveryHours have
+   * passed. force reads the feed now. The call sends the revision string, paging
+   * parameters, and nothing about a requester.
    */
-  async checkRevisions(): Promise<RevisionNotice[]> {
+  async checkRevisions(options: { force?: boolean } = {}): Promise<RevisionNotice[]> {
     const notices: RevisionNotice[] = [];
     for (const [extension, sink] of this.sinks) {
-      if (!sink.revisionsSince) continue;
       const set = this.implemented.get(extension);
       const implemented = set ?? (extension === this.extensionId ? SPEC_VERSION : undefined);
       if (!implemented) continue;
+      if (!sink.revisionsSince) {
+        // Said once: a hand-written wrapper around a sink drops the check without a sign.
+        if (!this.warnedNoRevisions && (set !== undefined || extension === this.extensionId)) {
+          this.warnedNoRevisions = true;
+          this.onError(
+            new Error(`The sink for ${extension} cannot list revisions, so new revisions are not checked. Wrap a sink with wrapSink to keep the check, or set implemented to false.`),
+            `revisions:${extension}`,
+          );
+        }
+        continue;
+      }
       try {
-        // The answers sync() just read may already say the maintainers have not moved.
+        const now = this.now();
         const seen = sink.takeRevision?.();
-        if (seen !== undefined && compareVersions(seen, implemented) <= 0) continue;
+        const state = await this.revisionState.get(extension);
+        const due = options.force === true || !state || now.getTime() - Date.parse(state.at) >= this.revisionEveryMs;
+        const ahead = seen !== undefined && compareVersions(seen, implemented) > 0;
+        if (!due && !(ahead && seen !== state?.latest)) continue;
+        // An answer that says the maintainers have not moved is as good as the feed.
+        if (seen !== undefined && !ahead) {
+          await this.revisionState.set(extension, { at: now.toISOString() });
+          continue;
+        }
         const revisions = await sink.revisionsSince(implemented);
         const latest = revisions[0];
+        const check: RevisionCheck = { at: now.toISOString() };
+        const told = latest?.version ?? (ahead ? seen : undefined);
+        if (told) check.latest = told;
+        await this.revisionState.set(extension, check);
         if (!latest) continue;
         const notice: RevisionNotice = {
           extension,

@@ -2,6 +2,42 @@
   "about": "Revisions of the Agent Change Requests draft, newest first. Each entry has the shape of a changes feed entry (SEP section 12), so the maintainers' endpoint can publish it as is. `version` is the value servers advertise as `specVersion` (SEP section 1). Drafts before 2026.12.03 were not versioned; CHANGELOG.md has their history.",
   "revisions": [
     {
+      "version": "2026.12.04.1",
+      "type": "changed",
+      "summary": "Revisions are YYYY.MM.DD with .N for a later one the same day, and are compared part by part as numbers (Section 1).",
+      "changed": [
+        {
+          "type": "extension",
+          "name": "io.modelcontextprotocol/change-requests",
+          "component": "spec"
+        }
+      ]
+    },
+    {
+      "version": "2026.12.04.1",
+      "type": "changed",
+      "summary": "The revision check may carry sinceVersion, paging parameters and the protocol handshake, and nothing that identifies a principal; it should run no more than weekly while the endpoint is not ahead (Section 1). A client's support for the extension also counts when advertised on the request that lists tools (Backward Compatibility).",
+      "changed": [
+        {
+          "type": "extension",
+          "name": "io.modelcontextprotocol/change-requests",
+          "component": "spec"
+        }
+      ]
+    },
+    {
+      "version": "2026.12.04.1",
+      "type": "changed",
+      "summary": "The scorecard: a server should mark the principals its operator controls as operator_controlled, and whoever builds it should ask the operator which those are (Section 13).",
+      "changed": [
+        {
+          "type": "extension",
+          "name": "io.modelcontextprotocol/change-requests",
+          "component": "spec"
+        }
+      ]
+    },
+    {
       "version": "2026.12.04",
       "type": "added",
       "summary": "Servers add specVersion to _meta on the result of every changeRequests method, and a maintainers' endpoint states the current revision in its server instructions (Section 1).",

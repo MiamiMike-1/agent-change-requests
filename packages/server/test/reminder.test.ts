@@ -20,6 +20,22 @@ describe("the reminder to confirm (SEP section 7)", () => {
     expect(await service.notices("user_a")).toEqual({ updates: 0, unconfirmed: 1, changes: 0 });
   });
 
+  it("still sends the count when writing the reminder time fails or loses a race", async () => {
+    const { service, store } = await shippedAndRead();
+    await service.list("user_a", {});
+    const update = store.update.bind(store);
+    let calls = 0;
+    store.update = async (record, expected) => {
+      calls += 1;
+      if (calls === 1) return false; // another call got there first
+      if (calls === 2) throw new Error("store timed out");
+      return update(record, expected);
+    };
+    expect((await service.notices("user_a")).unconfirmed).toBe(1);
+    expect((await service.notices("user_a")).unconfirmed).toBe(1);
+    expect(calls).toBe(2);
+  });
+
   it("stops when the requester confirms, pass or fail", async () => {
     const { service, requestId } = await shippedAndRead();
     await service.list("user_a", {});

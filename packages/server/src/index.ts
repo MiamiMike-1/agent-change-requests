@@ -62,6 +62,7 @@ export {
   ChangeRequestsEndpointSink,
   issueBody,
   upstreamRequest,
+  wrapSink,
   type UpstreamSink,
   type UpstreamRequest,
   type UpstreamState,
@@ -72,4 +73,6 @@ export {
   type SyncReport,
   type RevisionNotice,
   type UpstreamRevision,
+  type RevisionCheck,
+  type RevisionState,
 } from "./upstream.js";

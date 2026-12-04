@@ -10,7 +10,7 @@ import { pickImpact, pickTarget } from "./validate.js";
 import { compareVersions } from "./versions.js";
 import type { ChangeRequestService } from "./service.js";
 import { SPEC_VERSION } from "./types.js";
-import type { ChangeEvent, ChangeRequestRecord, Impact, Kind, Target, UpstreamLink } from "./types.js";
+import type { ChangeEvent, ChangeRequestRecord, Evidence, Impact, Kind, Target, UpstreamLink } from "./types.js";
 
 /**
  * What the relay sends upstream. It is deliberately smaller than the stored record:
@@ -35,6 +35,17 @@ export type UpstreamState =
   | { state: "open" }
   | { state: "shipped"; url?: string; at?: string }
   | { state: "declined"; reason: string; url?: string };
+
+/**
+ * What a relaying server tells the maintainers about a fix it has checked itself. It
+ * carries no identity, and the note is the server's own words, never a requester's.
+ */
+export interface UpstreamConfirmation {
+  outcome: "pass" | "fail";
+  evidence?: Evidence;
+  testedVersion?: string;
+  note?: string;
+}
 
 /** One entry of an extension's revision feed, as the sink reads it. */
 export interface UpstreamRevision {
@@ -84,6 +95,7 @@ export function wrapSink(sink: UpstreamSink, overrides: Partial<Pick<UpstreamSin
     forward: overrides.forward ?? ((request) => sink.forward(request)),
     poll: overrides.poll ?? ((ref) => sink.poll(ref)),
   };
+  if (sink.confirm) wrapped.confirm = (ref, confirmation) => sink.confirm!(ref, confirmation);
   if (sink.revisionsSince) wrapped.revisionsSince = (since) => sink.revisionsSince!(since);
   if (sink.takeRevision) wrapped.takeRevision = () => sink.takeRevision!();
   return wrapped;
@@ -93,6 +105,11 @@ export function wrapSink(sink: UpstreamSink, overrides: Partial<Pick<UpstreamSin
 export interface UpstreamSink {
   forward(request: UpstreamRequest): Promise<{ ref: string; url?: string }>;
   poll(ref: string): Promise<UpstreamState>;
+  /**
+   * Optional. Tells the place whether a shipped change worked, for one relayed request
+   * (SEP sections 3 and 11). A sink without it cannot carry a confirmation.
+   */
+  confirm?(ref: string, confirmation: UpstreamConfirmation): Promise<void>;
   /**
    * Optional. The extension's revisions after sinceVersion, newest first, for a place
    * that publishes them (SEP section 1). A sink without it is never asked.
@@ -297,6 +314,27 @@ export class UpstreamRelay {
     }
     report.revisions = await this.checkRevisions();
     return report;
+  }
+
+  /**
+   * Tells the maintainers whether the change they shipped for a relayed request worked
+   * (SEP sections 3 and 11). Call it after this server's operator has checked the fix
+   * itself, for example by upgrading and re-running its own tests. It is this server's
+   * own result: do not pass along what a requester reported. Returns false when the
+   * request was not relayed or its sink cannot carry a confirmation.
+   */
+  async confirmUpstream(requestId: string, confirmation: UpstreamConfirmation): Promise<boolean> {
+    const record = await this.service.recordOf(requestId).catch(() => undefined);
+    const link = record?.upstream;
+    if (!link) return false;
+    const sink = this.sinks.get(link.extension);
+    if (!sink?.confirm) return false;
+    const sent: UpstreamConfirmation = { outcome: confirmation.outcome };
+    if (confirmation.evidence !== undefined) sent.evidence = confirmation.evidence;
+    if (confirmation.testedVersion !== undefined) sent.testedVersion = confirmation.testedVersion.slice(0, 100);
+    if (confirmation.note !== undefined) sent.note = confirmation.note.slice(0, 1000);
+    await sink.confirm(link.ref, sent);
+    return true;
   }
 
   /**
@@ -520,6 +558,13 @@ export class ChangeRequestsEndpointSink implements UpstreamSink {
       default:
         return { state: "open" };
     }
+  }
+
+  /** Confirms with the ticket, which names that one request and nobody behind it. */
+  async confirm(ref: string, confirmation: UpstreamConfirmation): Promise<void> {
+    const space = ref.indexOf(" ");
+    if (space <= 0) throw new Error("Not an endpoint ref.");
+    await this.call("changeRequests/confirm", { requestId: ref.slice(0, space), ticket: ref.slice(space + 1), ...confirmation });
   }
 
   /** Reads the endpoint's changes feed (SEP section 12) from sinceVersion on. */

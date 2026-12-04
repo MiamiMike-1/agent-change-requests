@@ -280,8 +280,10 @@ export function computeServerScorecard(records: ChangeRequestRecord[], options: 
   const relationship = options.requesterRelationship ?? (() => "unknown" as const);
   const anonymous = (r: ChangeRequestRecord) => r.anonymous === true;
   const shipped = records.filter((r) => r.status === "shipped");
-  const eligible = shipped.filter((r) => !anonymous(r));
   const latest = (r: ChangeRequestRecord) => r.confirmations.at(-1)?.outcome;
+  // An anonymous request has no principal to remind, so it counts only once its ticket
+  // holder has confirmed it (SEP sections 11 and 13). Until then it is ineligible.
+  const eligible = shipped.filter((r) => !anonymous(r) || latest(r) !== undefined);
   const pass = eligible.filter((r) => latest(r) === "pass").length;
   const fail = eligible.filter((r) => latest(r) === "fail").length;
   const byRelationship: ServerScorecard["confirmations"]["byRelationship"] = {
@@ -292,7 +294,8 @@ export function computeServerScorecard(records: ChangeRequestRecord[], options: 
   for (const r of eligible) {
     const outcome = latest(r);
     if (!outcome) continue;
-    const who = relationship(r.principal);
+    // Nobody can say who holds a ticket.
+    const who = anonymous(r) ? "unknown" : relationship(r.principal);
     (byRelationship[who] ?? byRelationship.unknown)[outcome] += 1;
   }
   const byStatus: ServerScorecard["byStatus"] = {};

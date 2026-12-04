@@ -210,7 +210,7 @@ export function registerChangeRequestTools(server: McpServer, options: McpAdapte
         "Never include credentials, personal data, the user's own words, resource contents, or file paths; use made-up example values.",
         "Send a new idempotencyKey for each new request. Returns a requestId: check it later with change_requests_list.",
         service.anonymous
-          ? "Without a signed-in account you also get a ticket: keep it, because only change_requests_get with that ticket can read the request."
+          ? "Without a signed-in account you also get a ticket: keep it, because only that ticket can read the request with change_requests_get and report whether the fix worked with change_requests_confirm."
           : "",
         options.submitGuidance ?? "",
       ]
@@ -303,9 +303,12 @@ export function registerChangeRequestTools(server: McpServer, options: McpAdapte
           .describe("Per-test results: index (0-based, in the order you sent the tests) and outcome."),
         note: z.string().max(1000).optional().describe("What you saw, at most 1000 characters."),
         adopted: z.boolean().optional().describe("True once you use the change in real work or dropped your workaround."),
+        ...(service.anonymous
+          ? { ticket: z.string().optional().describe("The ticket change_requests_submit returned, for a request filed without a signed-in account.") }
+          : {}),
       },
     },
-    async (args, extra) => run(extra, async (principal) => ok({ ...(await service.confirm(principal, args)) })),
+    async (args, extra) => run(extra, async (principal) => ok({ ...(await service.confirm(principal, args as never)) })),
   );
 
   tools["change_requests_scorecard"] = server.registerTool(

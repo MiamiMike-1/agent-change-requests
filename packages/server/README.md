@@ -212,6 +212,14 @@ The sink registered under `extensionId` is checked from this package's `SPEC_VER
 
 If you run a maintainers' endpoint, pass `instructions: specRevisionLine()` to `changeRequestsFetchHandler` (or to your own `McpServer`). It is one fixed line that tells every caller the current revision, once per session.
 
+**Telling the maintainers a fix worked.** After a relayed request ships and you have checked the fix yourself, for example by upgrading and re-running your tests, report it:
+
+```ts
+await relay.confirmUpstream(requestId, { outcome: "pass", evidence: "replay", testedVersion: "1.2.3" });
+```
+
+It confirms with the ticket and sends no identity. It is your server's own result: do not pass along what a requester reported.
+
 The relay sends only `kind`, `title`, `description`, `target`, `failureMode`, and `impact`. It never sends the principal, `context`, or acceptance tests. It forwards at most 20 requests a day by default (`maxPerDay`). On forwarding, a `received` request moves to `triaged`, so the requester knows it was passed on. Say in your policy that you relay (SEP section 3). An extension with no entry in `sinks` is not relayed: its requests stay on this server like any other.
 
 ### Running a maintainers' endpoint

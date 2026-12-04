@@ -2,6 +2,18 @@
   "about": "Revisions of the Agent Change Requests draft, newest first. Each entry has the shape of a changes feed entry (SEP section 12), so the maintainers' endpoint can publish it as is. `version` is the value servers advertise as `specVersion` (SEP section 1). Drafts before 2026.12.03 were not versioned; CHANGELOG.md has their history.",
   "revisions": [
     {
+      "version": "2026.12.04.2",
+      "type": "changed",
+      "summary": "The scorecard needs no setup: unknown for every principal is a conforming answer, a server may mark operator_controlled only from what it already holds (such as an owner or admin role), and must not depend on asking its operator. The 2026.12.04.1 advice to ask the operator is withdrawn (Section 13).",
+      "changed": [
+        {
+          "type": "extension",
+          "name": "io.modelcontextprotocol/change-requests",
+          "component": "spec"
+        }
+      ]
+    },
+    {
       "version": "2026.12.04.1",
       "type": "added",
       "summary": "A ticket confirms its own request: changeRequests/confirm accepts ticket for a request filed anonymously, a relaying server should confirm a relayed fix it has checked itself, and the scorecard counts ticket confirmations under unknown (Sections 3, 11, 13).",

@@ -1,5 +1,21 @@
 # Changelog
 
+## The scorecard needs no setup (December 4, 2026)
+
+Revision 2026.12.04.1 told whoever builds a server to ask its operator which principals the operator controls. The first implementation to follow it put that question to its operator, who should never have had to answer it. Adopting the extension must not come with a questionnaire.
+
+**SEP** (revision `2026.12.04.2`)
+
+- Section 13: `unknown` for every principal is a complete, conforming answer. A server may mark a principal `operator_controlled` when something it already holds shows it, such as an owner or administrator role. It must not depend on asking the operator, and must not mark a principal `independently_controlled` only because it lacks such a role.
+
+**Server package 0.12.1**
+
+- `SPEC_VERSION` is `2026.12.04.2`. No change in behavior: `requesterRelationship` was already optional and defaults to `unknown`.
+
+**Docs**
+
+- IMPLEMENTING.md: the starter prompt no longer asks which principals the operator controls, and says that everything not on its list has a working default.
+
 ## Fixes from the first three upgrades (December 4, 2026)
 
 Three independent implementations moved to revision 2026.12.04 within hours and filed seven requests at the maintainers' endpoint. All seven are answered here.

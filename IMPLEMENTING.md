@@ -7,7 +7,7 @@ There are two ways to add Agent Change Requests to an MCP server or client.
 
 ## A starter prompt
 
-The prompt is short on purpose. It points the agent at the draft and adds nothing the draft does not say, so that what gets built is a test of the draft and not of the prompt. Fill in the bracketed parts, which are the decisions only an operator can make. If you leave one out, the agent should ask you, not pick a default.
+The prompt is short on purpose. It points the agent at the draft and adds nothing the draft does not say, so that what gets built is a test of the draft and not of the prompt. Fill in the bracketed parts, which are the decisions only an operator can make. If you leave one out, the agent should ask you, not pick a default. Everything else has a default in the draft that works with no setup, and the agent should use it without asking.
 
 ```text
 Implement the Agent Change Requests extension in this MCP [server | client].
@@ -25,8 +25,6 @@ Decisions that are mine as the operator:
 - Who may file: [authenticated principals only | also anonymous callers]
 - Relay requests about the extension to its maintainers: [yes | no]
 - How to reach me about new revisions and incoming requests: [channel]
-- Which principals I control (my own accounts, staff, test and service agents),
-  for the scorecard's byRelationship: [list, or a rule that identifies them]
 - Where requests are stored: [your database]
 
 When you are done, show me:

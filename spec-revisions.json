@@ -2,6 +2,18 @@
   "about": "Revisions of the Agent Change Requests draft, newest first. Each entry has the shape of a changes feed entry (SEP section 12), so the maintainers' endpoint can publish it as is. `version` is the value servers advertise as `specVersion` (SEP section 1). Drafts before 2026.12.03 were not versioned; CHANGELOG.md has their history.",
   "revisions": [
     {
+      "version": "2026.12.04.3",
+      "type": "changed",
+      "summary": "Three clarifications, with no change in behavior: status events are optional and a server that leaves them off is conforming (Section 8); a relaying server's own check of a relayed fix may be automatic and needs no person (Section 3); a server whose whole endpoint requires sign-in answers the scorecard for every signed-in caller and need not open an unauthenticated path (Section 13).",
+      "changed": [
+        {
+          "type": "extension",
+          "name": "io.modelcontextprotocol/change-requests",
+          "component": "spec"
+        }
+      ]
+    },
+    {
       "version": "2026.12.04.2",
       "type": "changed",
       "summary": "The scorecard needs no setup: unknown for every principal is a conforming answer, a server may mark operator_controlled only from what it already holds (such as an owner or admin role), and must not depend on asking its operator. The 2026.12.04.1 advice to ask the operator is withdrawn (Section 13).",

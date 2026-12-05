@@ -118,9 +118,10 @@ describe("the reminder to confirm (SEP section 7)", () => {
     expect(waiting).toMatchObject({ target: { type: "tool", name: "list_things" }, acceptanceTests: tests });
     expect(waiting.description).toBeTruthy();
     await service.confirm("user_a", { requestId, outcome: "pass" });
-    const done = await service.get("user_a", requestId);
-    expect(done.acceptanceTests).toBeUndefined();
-    expect(done.description).toBeUndefined();
+    // Once checked, list drops them again; get always carries them (SEP section 6).
+    const [done] = (await service.list("user_a", {})).items;
+    expect(done?.acceptanceTests).toBeUndefined();
+    expect(done?.description).toBeUndefined();
   });
 
   it("adds a count to _meta and one line with no request content", () => {

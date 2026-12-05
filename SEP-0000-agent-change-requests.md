@@ -1,6 +1,6 @@
 # SEP-0000: Agent Change Requests Extension (Draft)
 
-Draft of December 2, 2026 · Mike Lingle
+Draft of December 5, 2026 · Mike Lingle
 
 ## Preamble
 
@@ -11,7 +11,7 @@ Draft of December 2, 2026 · Mike Lingle
 | Author | Mike Lingle (@MiamiMike-1 on GitHub, @miamimike_ on X) |
 | Sponsor | None yet |
 | Status | Idea (not yet submitted) |
-| Revision | 2026.12.04.4 (the value servers advertise as `specVersion`, Section 1) |
+| Revision | 2026.12.05 (the value servers advertise as `specVersion`, Section 1) |
 | Type | Extensions Track |
 | Proposed identifier | `io.modelcontextprotocol/change-requests` |
 | Targets | MCP specification 2026-07-28 and later |
@@ -198,7 +198,7 @@ The server responds with the request's identifier and initial status:
 
 Normative requirements:
 
-- A server MUST return the original result when it receives a repeated `idempotencyKey` from the same caller.
+- A server MUST return the original result when it receives a repeated `idempotencyKey` from the same caller. It SHOULD add `"replayed": true` to that result. The status in it is the one the request had when it was first submitted, and a caller that retried after a timeout would otherwise take it for the current one. A caller that sees `replayed` reads the current status with `changeRequests/get`.
 - A server MAY merge a request into an existing one. It MUST then set `duplicateOf` to the surviving `requestId` and SHOULD return that request's `demand` count.
 - A server MUST return `ticket` when the caller is anonymous. The ticket is a bearer credential for that one request: it reads the request with `changeRequests/get` and reports whether the shipped change worked with `changeRequests/confirm` (Section 11). It does nothing else.
 - A server MUST reject a request whose `kind` it did not advertise.
@@ -282,7 +282,9 @@ A server MUST NOT move a request out of a terminal status. A server MAY skip int
 - `resolution` MUST be present when `status` is `shipped`.
 - `availability` is `requester` when the change is live only for the requesting principal, and `all` when it is generally available.
 - `message` MUST be present when `status` is `declined` or `needs_info`.
-- While a request is `shipped` and has no confirmation, the status object returned to its requester SHOULD also carry the request's own `description`, `target`, and `acceptanceTests`. The session that filed it is often gone by then, and a later session of the same principal cannot check a fix without knowing which call was wanted. These fields go only to the requester, as every status object does.
+- `changeRequests/get` SHOULD also return the request as its requester filed it: `description`, `target`, `failureMode`, `impact`, and `acceptanceTests`, as stored after any redaction (Section 9). It MAY add `stages`, an object that maps each stage the request has reached so far, such as `requested`, `approved`, or `live`, to the time it reached it. A requester needs these to read back what it filed, to check for a near-duplicate before filing again, and to check a fix against its own acceptance test. A server need not return `context`.
+- While a request is `shipped` and has no confirmation, the status objects in `changeRequests/list` SHOULD also carry `description`, `target`, and `acceptanceTests`. The session that filed it is often gone by then, and a later session of the same principal cannot check a fix without knowing which call was wanted.
+- These fields go only to the requester, as every status object does. A ticket holder is the requester of that one request.
 
 ### 7. The inbox
 

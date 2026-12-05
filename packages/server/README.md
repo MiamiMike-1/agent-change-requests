@@ -160,7 +160,7 @@ The requester sees the update the next time it calls any wrapped tool, reads it 
 
 ## Reporting back to the spec
 
-Every request carries `about`: `app` for the server's own tools, or `spec` for the change request tools and the standard itself. A request that targets one of the `change_requests_*` tools is marked `spec` on its own, and an agent can set it for anything else about the standard.
+Every request carries `about`: `app` for the server's own tools, or `spec` for the change request tools and the standard itself. A request that targets one of the `change_requests_*` tools is marked `spec` on its own, and an agent can set it for anything else about the standard. A request that targets `whats_new` stays `app`: that tool lists this server's own changes, so a problem with what it says is the server's to fix, not the extension's maintainers'.
 
 Because every server that uses this package computes the same scorecard and the same tag, their numbers line up. A periodic job can read each server's `changeRequests/scorecard` (or the `change_requests_scorecard` tool) and `change_requests_list` with `about: "spec"`, and draft one cross-server report for the spec's maintainers: the numbers per server and the lessons about the standard, written without any server's data.
 

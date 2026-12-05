@@ -63,6 +63,8 @@ export interface SubmitResult {
   duplicateOf: string | null;
   demand: number;
   ticket?: string;
+  /** True when the idempotencyKey was used before: the status is the first one, so read the current one with get. */
+  replayed?: boolean;
 }
 
 export interface Resolution {
@@ -83,10 +85,14 @@ export interface StatusObject {
   resolution?: Resolution;
   duplicateOf?: string;
   version?: string;
-  /** Shipped and not yet confirmed only: what was asked for, so a later session can retry it. */
+  /** What was filed: get always carries these, list only while shipped and not yet confirmed. */
   description?: string;
   target?: Target;
   acceptanceTests?: AcceptanceTest[];
+  /** get only: the failure mode and impact that were filed, and when each stage was reached. */
+  failureMode?: string;
+  impact?: Record<string, unknown>;
+  stages?: Record<string, string>;
   confirmation?: {
     outcome: "pass" | "fail";
     confirmedAt: string;

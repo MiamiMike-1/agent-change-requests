@@ -2,6 +2,18 @@
   "about": "Revisions of the Agent Change Requests draft, newest first. Each entry has the shape of a changes feed entry (SEP section 12), so the maintainers' endpoint can publish it as is. `version` is the value servers advertise as `specVersion` (SEP section 1). Drafts before 2026.12.03 were not versioned; CHANGELOG.md has their history.",
   "revisions": [
     {
+      "version": "2026.12.05",
+      "type": "added",
+      "summary": "changeRequests/get should return the request as its requester filed it (description, target, failureMode, impact, acceptanceTests) and may add the time of each stage, so a requester can read back what it filed, check for a near-duplicate, and check a fix against its own test (Section 6). A repeated idempotencyKey still returns the original result, now marked replayed: true so the caller knows its status may be stale (Section 3). Both are additions: an older client ignores the new fields.",
+      "changed": [
+        {
+          "type": "extension",
+          "name": "io.modelcontextprotocol/change-requests",
+          "component": "spec"
+        }
+      ]
+    },
+    {
       "version": "2026.12.04.4",
       "type": "changed",
       "summary": "A revision has one canonical spelling: YYYY.MM.DD with a two-digit month and day, and .N a whole number without leading zeros, starting at 1. Servers advertise specVersion in that form. Receivers still compare numerically and should accept another spelling of the same numbers as the same revision (Section 1). No change in behavior.",

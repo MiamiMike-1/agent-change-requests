@@ -24,7 +24,8 @@ describe("submit", () => {
     const { service } = makeService();
     const first = await service.submit("user_a", request({ idempotencyKey: "same" }));
     const again = await service.submit("user_a", request({ idempotencyKey: "same", title: "Different" }));
-    expect(again).toEqual(first);
+    expect(first.replayed).toBeUndefined();
+    expect(again).toEqual({ ...first, replayed: true });
     const other = await service.submit("user_b", request({ idempotencyKey: "same" }));
     expect(other.requestId).not.toBe(first.requestId);
   });
@@ -90,6 +91,47 @@ describe("submit", () => {
     expect((await store.get(spec.requestId))?.about).toBe("spec");
     expect((await store.get(app.requestId))?.about).toBe("app");
     expect((await store.get(told.requestId))?.about).toBe("spec");
+  });
+
+  it("keeps a request about whats_new as about the app, since it lists the server's own changes", async () => {
+    const { service, store } = makeService();
+    const feed = await service.submit("user_a", request({ target: { type: "tool", name: "whats_new" } }));
+    expect((await store.get(feed.requestId))?.about).toBe("app");
+    const told = await service.submit("user_a", request({ about: "spec", target: { type: "tool", name: "whats_new" } }));
+    expect((await store.get(told.requestId))?.about).toBe("spec");
+  });
+});
+
+describe("reading a request back", () => {
+  const filed = {
+    target: { type: "tool", name: "list_things" },
+    failureMode: "capability_missing",
+    impact: { severity: "medium", frequency: "recurring", blocked: false, detectability: "immediate" },
+    acceptanceTests: [{ call: { method: "tools/call", params: { name: "list_things", arguments: { owner: "o_1" } } }, expect: { isError: false } }],
+  };
+
+  it("get returns what the requester filed and the stage times; list does not", async () => {
+    const { service } = makeService();
+    const { requestId } = await service.submit("user_a", request(filed));
+    const got = await service.get("user_a", requestId);
+    expect(got.description).toBe(request().description);
+    expect(got.target).toEqual(filed.target);
+    expect(got.failureMode).toBe("capability_missing");
+    expect(got.impact).toEqual(filed.impact);
+    expect(got.acceptanceTests).toHaveLength(1);
+    expect(got.stages?.requested).toBeDefined();
+    const [listed] = (await service.list("user_a")).items;
+    expect(listed?.description).toBeUndefined();
+    expect(listed?.failureMode).toBeUndefined();
+    expect(listed?.stages).toBeUndefined();
+  });
+
+  it("a ticket reads the filed request too", async () => {
+    const { service } = makeService({ anonymous: true });
+    const { requestId, ticket } = await service.submit(null, request(filed));
+    const got = await service.get(null, requestId, ticket);
+    expect(got.failureMode).toBe("capability_missing");
+    expect(got.target).toEqual(filed.target);
   });
 });
 
@@ -225,7 +267,9 @@ describe("concurrency and edge cases", () => {
     const { service } = makeService();
     const first = await service.submit("user_a", request({ idempotencyKey: "k" }));
     await service.transition(first.requestId, { status: "triaged" });
-    expect(await service.submit("user_a", request({ idempotencyKey: "k" }))).toEqual(first);
+    // The original result, marked as a replay so the caller knows to read the current status.
+    expect(await service.submit("user_a", request({ idempotencyKey: "k" }))).toEqual({ ...first, replayed: true });
+    expect((await service.get("user_a", first.requestId)).status).toBe("triaged");
   });
 
   it("keeps a status change made between another writer's read and write", async () => {

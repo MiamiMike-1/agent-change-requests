@@ -135,7 +135,7 @@ export type Evidence = (typeof EVIDENCE)[number];
  * The revision of the Agent Change Requests draft this package implements (SEP section 1,
  * `specVersion`). Revisions are listed in spec-revisions.json at the repository root.
  */
-export const SPEC_VERSION = "2026.12.04.4";
+export const SPEC_VERSION = "2026.12.05";
 
 /**
  * Who controls a requester, relative to the server being scored (SEP section 13). The
@@ -237,10 +237,19 @@ export interface StatusObject {
   resolution?: Resolution;
   duplicateOf?: string;
   version?: string;
-  /** Shipped and not yet confirmed only: what the requester asked for, so a later session can retry it. */
+  /**
+   * What the requester filed. get always carries these; list carries description, target
+   * and acceptanceTests only while the request is shipped and not yet confirmed, so a later
+   * session can retry the call.
+   */
   description?: string;
   target?: Target;
   acceptanceTests?: AcceptanceTest[];
+  /** get only: the failureMode and impact the requester filed. */
+  failureMode?: string;
+  impact?: Impact;
+  /** get only: when the request reached each stage so far (SEP section 6). */
+  stages?: Stages;
   confirmation?: {
     outcome: "pass" | "fail";
     confirmedAt: string;
@@ -258,6 +267,11 @@ export interface SubmitResult {
   demand: number;
   /** Only for anonymous callers: the bearer credential for changeRequests/get on this one request. */
   ticket?: string;
+  /**
+   * True when the idempotencyKey was used before and this is the first answer again. Its
+   * status is the status at that time: read the current one with changeRequests/get.
+   */
+  replayed?: boolean;
 }
 
 export interface Gap {

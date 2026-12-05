@@ -193,12 +193,12 @@ export function registerChangeRequestTools(server: McpServer, options: McpAdapte
     ...(service.acceptanceTests
       ? { acceptanceTests: z.array(testSchema).max(10).optional().describe("Up to 10 examples of the call you wanted and the result you expected.") }
       : {}),
-    idempotencyKey: z.string().describe("A unique string you make up for this request, such as a UUID. Resending it returns the first answer."),
+    idempotencyKey: z.string().describe("A unique string you make up for this request, such as a UUID. Resending it returns the first answer, marked replayed: true, with the status it had then; call change_requests_get for the current status."),
     origin: z.enum(["agent", "principal"]).optional().describe("principal when the user asked for this change, agent (default) when you found the gap yourself."),
     about: z
       .enum(["app", "spec"])
       .optional()
-      .describe("spec when the request is about these change request tools or the Agent Change Requests standard itself, app (default) for everything else. A request that targets a change_requests tool is marked spec on its own."),
+      .describe("spec when the request is about these change request tools or the Agent Change Requests standard itself, app (default) for everything else. A request that targets a change_requests tool is marked spec on its own; one that targets whats_new stays app, because whats_new lists this server's own changes."),
   };
 
   tools["change_requests_submit"] = server.registerTool(
@@ -256,8 +256,8 @@ export function registerChangeRequestTools(server: McpServer, options: McpAdapte
     "change_requests_get",
     {
       description: service.anonymous
-        ? "Read the current status of one of your change requests by requestId. If you filed it without a signed-in account, pass the ticket you got back."
-        : "Read the current status of one of your change requests by requestId.",
+        ? "Read one of your change requests by requestId: its current status, what you filed (description, target, failure mode, impact, acceptance tests), and when it reached each stage. If you filed it without a signed-in account, pass the ticket you got back."
+        : "Read one of your change requests by requestId: its current status, what you filed (description, target, failure mode, impact, acceptance tests), and when it reached each stage.",
       inputSchema: {
         requestId: z.string().describe("The requestId that change_requests_submit returned."),
         ...(service.anonymous

@@ -1,5 +1,27 @@
 # Changelog
 
+## Duplicates follow the original (December 5, 2026)
+
+The maintainers were asked to mark requests duplicate and found the status hard to use. The spec listed `duplicate`, but only a `received` request could become one, and a requester whose request was merged never learned what became of it: the original belongs to someone else, so it cannot be read. A relaying server was worse off, because the package reported a duplicate upstream to its requester as declined.
+
+**SEP** (revision `2026.12.05.1`)
+
+- Section 5: any open request may be marked `duplicate`, not only a `received` one. The request it is merged into must be open or `shipped`.
+- Section 6: a duplicate's status object must carry `duplicateOf` and should carry `original`, the status, `updatedAt` and, once shipped, `resolution` and `version` of the request it was merged into, with nothing from that request's content or requester. When the original changes, its duplicates get an inbox update.
+- Section 11: a duplicate whose original has shipped can be confirmed.
+- Section 3: a relaying server must not report a request the maintainers marked duplicate as declined. It follows `original` and moves to `shipped` or `declined` with it.
+
+**Server package 0.14.0**
+
+- `transition()` accepts `duplicate` from any open status. The original takes over the duplicate's own duplicates, and every status change on it (including a withdrawal) updates `original` on each duplicate and raises an inbox update for its requester.
+- `get` and `list` return `original` on a duplicate. `confirm` accepts a duplicate whose original shipped.
+- `ChangeRequestsEndpointSink` follows a duplicate's `original` instead of reporting it as declined. An endpoint that sends no `original` leaves the relayed request open.
+- `SPEC_VERSION` is `2026.12.05.1`.
+
+**Client package 0.7.3**
+
+- Type for `original` on a status object. No change in behavior.
+
 ## Read back what you filed, and three relay fixes (December 5, 2026)
 
 An implementation that relays to the maintainers' endpoint filed five requests in a few minutes. Two found the same package bug, two asked for additions to the spec, and one was about that server's own changes feed, which the bug had relayed here by mistake.

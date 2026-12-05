@@ -84,6 +84,8 @@ export interface StatusObject {
   message?: string;
   resolution?: Resolution;
   duplicateOf?: string;
+  /** A duplicate only: where the request it was merged into stands now, with none of its content. */
+  original?: { status: Status; updatedAt: string; resolution?: Resolution; version?: string };
   version?: string;
   /** What was filed: get always carries these, list only while shipped and not yet confirmed. */
   description?: string;

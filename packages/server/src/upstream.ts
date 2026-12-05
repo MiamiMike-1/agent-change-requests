@@ -562,8 +562,24 @@ export class ChangeRequestsEndpointSink implements UpstreamSink {
       }
       case "declined":
         return { state: "declined", reason: message ?? "no reason given" };
-      case "duplicate":
-        return { state: "declined", reason: "it duplicates a request the maintainers already have" };
+      case "duplicate": {
+        // The maintainers merged it into a request they already had. Its outcome is that
+        // request's outcome, so follow it rather than telling the requester no (SEP section 3).
+        const original = status.original as { status?: unknown; resolution?: { changelogUri?: unknown } } | undefined;
+        if (original?.status === "shipped") {
+          const shipped: UpstreamState = { state: "shipped" };
+          const uri = original.resolution?.changelogUri;
+          if (typeof uri === "string") shipped.url = uri;
+          return shipped;
+        }
+        if (original?.status === "declined") {
+          return { state: "declined", reason: "it duplicates a request the maintainers declined" };
+        }
+        if (original?.status === "withdrawn") {
+          return { state: "declined", reason: "it duplicates a request that was withdrawn" };
+        }
+        return { state: "open" };
+      }
       case "withdrawn":
         return { state: "declined", reason: "it was withdrawn" };
       default:

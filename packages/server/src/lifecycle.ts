@@ -10,15 +10,14 @@ export function isTerminal(status: Status): boolean {
 /**
  * Whether the server may move a request from one status to another.
  * The spec lets a server skip intermediate statuses, so any forward move is allowed.
- * declined can end any open request, and duplicate only a received one, as in the
- * spec's table. Withdrawn is reserved for the submitter (see ChangeRequestService.withdraw).
+ * declined and duplicate can end any open request, as in the spec's table. Withdrawn is reserved for the submitter (see ChangeRequestService.withdraw).
  * Nothing leaves a terminal status.
  */
 export function canTransition(from: Status, to: Status): boolean {
   if (isTerminal(from)) return false;
   if (to === "withdrawn") return false;
   if (to === "declined") return true;
-  if (to === "duplicate") return from === "received";
+  if (to === "duplicate") return true;
   const a = ORDER.indexOf(from);
   const b = ORDER.indexOf(to);
   return a >= 0 && b > a;

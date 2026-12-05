@@ -135,7 +135,7 @@ export type Evidence = (typeof EVIDENCE)[number];
  * The revision of the Agent Change Requests draft this package implements (SEP section 1,
  * `specVersion`). Revisions are listed in spec-revisions.json at the repository root.
  */
-export const SPEC_VERSION = "2026.12.05";
+export const SPEC_VERSION = "2026.12.05.1";
 
 /**
  * Who controls a requester, relative to the server being scored (SEP section 13). The
@@ -193,6 +193,10 @@ export interface ChangeRequestRecord {
   message?: string;
   resolution?: Resolution;
   duplicateOf?: string;
+  /** A duplicate only: the outcome of the request it was merged into, kept current (SEP section 6). */
+  original?: OriginalOutcome;
+  /** Requests merged into this one, directly or through a chain. Never returned to callers. */
+  duplicates?: string[];
   /** Distinct principals counted toward demand, the submitter first. Never returned to callers. */
   demandFrom: string[];
   /** The server version the change went live in, when shipped. */
@@ -223,6 +227,14 @@ export interface ChangeRequestRecord {
   updatedAt: string;
 }
 
+/** The outcome of the request a duplicate was merged into (SEP section 6). */
+export interface OriginalOutcome {
+  status: Status;
+  updatedAt: string;
+  resolution?: Resolution;
+  version?: string;
+}
+
 /** What callers get back from get and list (SEP section 6, plus a few additions). */
 export interface StatusObject {
   requestId: string;
@@ -236,6 +248,11 @@ export interface StatusObject {
   message?: string;
   resolution?: Resolution;
   duplicateOf?: string;
+  /**
+   * A duplicate only: where the request it was merged into stands now. It carries no
+   * content or identity from that request (SEP section 6).
+   */
+  original?: OriginalOutcome;
   version?: string;
   /**
    * What the requester filed. get always carries these; list carries description, target

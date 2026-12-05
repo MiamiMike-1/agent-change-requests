@@ -470,6 +470,28 @@ describe("ChangeRequestsEndpointSink", () => {
     expect(notice).toMatchObject({ extension: EXT, implemented: "2026.01.01", latest: "2026.02.01", breaking: 1 });
   });
 
+  it("follows a request the maintainers mark duplicate, instead of telling the requester it was declined", async () => {
+    const { upstream, call } = await maintainers();
+    const { service } = makeService();
+    const relay = new UpstreamRelay({ service, sinks: { [EXT]: new ChangeRequestsEndpointSink({ call }) }, serverName: "Example" });
+    const original = await call("changeRequests/submit", { kind: "feature_request", title: "Earlier", description: "Filed first.", idempotencyKey: "k1" });
+    const mine = await service.submit("user_a", specRequest({ title: "Mine" }));
+    await relay.forward(mine.requestId);
+    const relayed = (await upstream.listAll()).items.find((r) => r.title === "Mine")!;
+
+    await upstream.transition(relayed.requestId, { status: "duplicate", duplicateOf: original.requestId as string });
+    await relay.sync();
+    expect((await service.get("user_a", mine.requestId)).status).toBe("triaged");
+
+    await upstream.transition(original.requestId as string, { status: "shipped", resolution: { availability: "all", changelogUri: "https://example.com/changelog" } });
+    await relay.sync();
+    const now = await service.get("user_a", mine.requestId);
+    expect(now.status).toBe("shipped");
+    expect(now.resolution?.changelogUri).toBe("https://example.com/changelog");
+    // The relaying server's own check reaches the maintainers through the duplicate's ticket.
+    expect(await relay.confirmUpstream(mine.requestId, { outcome: "pass", evidence: "replay" })).toBe(true);
+  });
+
   it("confirms a relayed fix upstream with the ticket, and the maintainers' scorecard counts it as unknown", async () => {
     const { upstream, call } = await maintainers();
     const { service } = makeService();

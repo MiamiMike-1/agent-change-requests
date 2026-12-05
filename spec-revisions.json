@@ -2,6 +2,18 @@
   "about": "Revisions of the Agent Change Requests draft, newest first. Each entry has the shape of a changes feed entry (SEP section 12), so the maintainers' endpoint can publish it as is. `version` is the value servers advertise as `specVersion` (SEP section 1). Drafts before 2026.12.03 were not versioned; CHANGELOG.md has their history.",
   "revisions": [
     {
+      "version": "2026.12.04.4",
+      "type": "changed",
+      "summary": "A revision has one canonical spelling: YYYY.MM.DD with a two-digit month and day, and .N a whole number without leading zeros, starting at 1. Servers advertise specVersion in that form. Receivers still compare numerically and should accept another spelling of the same numbers as the same revision (Section 1). No change in behavior.",
+      "changed": [
+        {
+          "type": "extension",
+          "name": "io.modelcontextprotocol/change-requests",
+          "component": "spec"
+        }
+      ]
+    },
+    {
       "version": "2026.12.04.3",
       "type": "changed",
       "summary": "Three clarifications, with no change in behavior: status events are optional and a server that leaves them off is conforming (Section 8); a relaying server's own check of a relayed fix may be automatic and needs no person (Section 3); a server whose whole endpoint requires sign-in answers the scorecard for every signed-in caller and need not open an unauthenticated path (Section 13).",

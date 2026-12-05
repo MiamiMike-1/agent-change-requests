@@ -11,7 +11,7 @@ Draft of December 2, 2026 · Mike Lingle
 | Author | Mike Lingle (@MiamiMike-1 on GitHub, @miamimike_ on X) |
 | Sponsor | None yet |
 | Status | Idea (not yet submitted) |
-| Revision | 2026.12.04.3 (the value servers advertise as `specVersion`, Section 1) |
+| Revision | 2026.12.04.4 (the value servers advertise as `specVersion`, Section 1) |
 | Type | Extensions Track |
 | Proposed identifier | `io.modelcontextprotocol/change-requests` |
 | Targets | MCP specification 2026-07-28 and later |
@@ -93,9 +93,10 @@ A client that supports the extension advertises it in `_meta["io.modelcontextpro
 | `policyUri` | string, optional | A human-readable page describing how requests are used and retained. |
 | `changelogUri` | string, optional | A human-readable page listing the server's shipped changes. See Section 12. |
 | `changes` | boolean, default false | The server answers `changeRequests/changes` (Section 12). |
-| `specVersion` | string, recommended | The revision of this extension the server implements, from this document's Preamble, for example `2026.12.04`. A revision is the date it was published, `YYYY.MM.DD`, with `.N` added for a later revision on the same day (`2026.12.04.1`). |
+| `specVersion` | string, recommended | The revision of this extension the server implements, from this document's Preamble, for example `2026.12.04`. A revision is the date it was published, `YYYY.MM.DD`, with `.N` added for a later revision on the same day (`2026.12.04.1`). The month and day are always two digits, and `N` is a whole number written without leading zeros, starting at 1. |
 
-- Revisions are ordered by comparing their dot-separated parts as numbers, left to right, with a missing part counted as 0. So `2026.12.04.1` is newer than `2026.12.04`, and `2026.12.10` is newer than `2026.12.9`. A revision has no other suffix, and a server MUST NOT compare revisions as plain text.
+- Revisions are ordered by comparing their dot-separated parts as numbers, left to right, with a missing part counted as 0. So `2026.12.04.1` is newer than `2026.12.04`, and `2026.12.04.10` is newer than `2026.12.04.9`. A revision has no other suffix, and a server MUST NOT compare revisions as plain text.
+- The form above is the only one the maintainers publish, and a server MUST advertise its `specVersion` in that form. A receiver SHOULD still accept another spelling of the same numbers, such as `2026.12.4` or `2026.12.04.03`, and treat it as the same revision, since the comparison is numeric. It SHOULD NOT reject or rewrite a feed entry only because of its spelling.
 - A server SHOULD advertise `specVersion`. Implementations keep their own pace, and without it a client cannot tell a server that lacks a newer rule from one that broke it. A client MUST treat a missing `specVersion` as a revision older than the first one that defined it, and MUST ignore settings it does not recognize.
 - The maintainers of this extension publish each revision as entries in the changes feed (Section 12) of their own endpoint, the one named in the Preamble, with `version` set to the revision and `changed` naming the extension. An implementer, or its agent, calls `changeRequests/changes` there with `sinceVersion` set to the revision it implements to learn what it lacks, and whether any of it is `breaking`. This extension defines no other channel for announcing its own revisions, and none for announcing releases of any package that implements it: a package's releases are its registry's business.
 - A server SHOULD also add `"specVersion"` to `_meta` under the extension identifier (the key Section 7 uses for notices) on the result of every `changeRequests/*` method. It is the same value as in the settings object. On a maintainers' endpoint it is the extension's current revision, so a server that relays there learns of a new revision from an answer it already reads.
@@ -534,7 +535,7 @@ The extension process requires at least one reference implementation in an offic
 
 **What exists today.** The plan has three parts, and each now has a working prototype (MIT):
 
-1. **Server middleware.** [`@agent-change-requests/server`](packages/server) 0.12.3. One call, `installChangeRequests(server, options)`, adds the extension to any `McpServer`:
+1. **Server middleware.** [`@agent-change-requests/server`](packages/server) 0.12.4. One call, `installChangeRequests(server, options)`, adds the extension to any `McpServer`:
    - It advertises the Section 1 settings object under `capabilities.extensions`, in the `initialize` result, because SDK 1.x has no `server/discover` yet.
    - It answers `changeRequests/submit`, `/get`, `/list`, `/withdraw`, `/confirm`, `/changes`, and `/scorecard`, with the error reasons in Section 10.
    - It stores requests in SQLite, with idempotency keys and a daily cap per principal. A Postgres store, a store that goes through a Supabase client, a store interface, and a conformance suite cover other databases.

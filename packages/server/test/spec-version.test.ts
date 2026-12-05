@@ -26,6 +26,12 @@ describe("revision order (SEP section 1)", () => {
     expect(compareVersions("2026.12.04", "2026.12.04.0")).toBe(0);
     expect(compareVersions("2026.12.04.2", "2026.12.05")).toBe(-1);
   });
+
+  it("treats another spelling of the same numbers as the same revision", () => {
+    expect(compareVersions("2026.12.04.3", "2026.12.04.03")).toBe(0);
+    expect(compareVersions("2026.12.4", "2026.12.04")).toBe(0);
+    expect(compareVersions("2026.12.04.10", "2026.12.04.9")).toBe(1);
+  });
 });
 
 describe("the spec revision", () => {

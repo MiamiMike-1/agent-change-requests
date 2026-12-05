@@ -1,5 +1,18 @@
 # Changelog
 
+## One spelling for a revision (December 4, 2026)
+
+An implementation that validates feed entries asked which spellings of a revision are valid. Section 1 ordered revisions numerically but never said how one is written, and its own example was unpadded.
+
+**SEP** (revision `2026.12.04.4`)
+
+- Section 1: a revision is written `YYYY.MM.DD` with a two-digit month and day, and `.N` is a whole number without leading zeros, starting at 1. Servers advertise `specVersion` in that form. Receivers still compare numerically, should treat another spelling of the same numbers as the same revision, and should not reject a feed entry for its spelling.
+- The ordering example now uses canonical revisions.
+
+**Server package 0.12.4**
+
+- `SPEC_VERSION` is `2026.12.04.4`. No change in behavior: `compareVersions` already compares numerically.
+
 ## Three clarifications from skipped SHOULDs (December 4, 2026)
 
 Two implementations listed the SHOULDs they had skipped and why. Three of the reasons showed wording that was unclear, not a rule that was wrong. No change in behavior.

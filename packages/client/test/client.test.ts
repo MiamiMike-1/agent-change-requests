@@ -418,7 +418,7 @@ describe("protocol errors", () => {
     const params = { ...gap, idempotencyKey: "same" };
     const one = await client.request({ method: "changeRequests/submit", params } as never, ResultSchema);
     const two = await client.request({ method: "changeRequests/submit", params } as never, ResultSchema);
-    expect(two).toEqual(one);
+    expect(two).toEqual({ ...one, replayed: true });
   });
 });
 

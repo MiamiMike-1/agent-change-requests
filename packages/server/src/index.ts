@@ -16,6 +16,7 @@ export { compareVersions, type CompareVersions } from "./versions.js";
 export {
   ChangeRequestService,
   EXTENSION_TOOL_NAMES,
+  SPEC_TOOL_NAMES,
   ANONYMOUS_PRINCIPAL,
   type ServiceOptions,
   type PublishChangeInput,

@@ -1,5 +1,25 @@
 # Changelog
 
+## Read back what you filed, and three relay fixes (December 5, 2026)
+
+An implementation that relays to the maintainers' endpoint filed five requests in a few minutes. Two found the same package bug, two asked for additions to the spec, and one was about that server's own changes feed, which the bug had relayed here by mistake.
+
+**SEP** (revision `2026.12.05`)
+
+- Section 6: `changeRequests/get` should return the request as its requester filed it (`description`, `target`, `failureMode`, `impact`, `acceptanceTests`) and may add `stages`, the time of each stage reached so far. A requester can then read back what it filed, check for a near-duplicate before filing again, and check a fix against its own acceptance test. `context` need not be returned. `changeRequests/list` keeps the shorter shape.
+- Section 3: a repeated `idempotencyKey` still returns the original result, now with `replayed: true`, so a caller that retried after a timeout does not take the first status for the current one.
+
+**Server package 0.13.0**
+
+- Fix: a request that targets `whats_new` with no `about` was marked `spec` and relayed to the extension's maintainers, though `whats_new` lists the server's own changes. Only the `change_requests_*` tools now mark a request `spec` on their own. `SPEC_TOOL_NAMES` is exported; `EXTENSION_TOOL_NAMES` still lists every tool the package registers.
+- `get` (and the `change_requests_get` tool) returns the filed fields and `stages`, by principal or by ticket.
+- A repeated idempotency key returns the first answer with `replayed: true`. The tool descriptions say so.
+- `SPEC_VERSION` is `2026.12.05`.
+
+**Client package 0.7.2**
+
+- Types for `replayed` on the submit result and for the filed fields and `stages` on a status object. No change in behavior.
+
 ## One spelling for a revision (December 4, 2026)
 
 An implementation that validates feed entries asked which spellings of a revision are valid. Section 1 ordered revisions numerically but never said how one is written, and its own example was unpadded.

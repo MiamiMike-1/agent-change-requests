@@ -33,7 +33,7 @@ import {
   type UpstreamLink,
 } from "./types.js";
 
-/** The tool names this package registers. A request that targets one is about the spec. */
+/** The tool names this package registers. */
 export const EXTENSION_TOOL_NAMES = [
   "change_requests_submit",
   "change_requests_list",
@@ -43,6 +43,13 @@ export const EXTENSION_TOOL_NAMES = [
   "change_requests_scorecard",
   "whats_new",
 ] as const;
+
+/**
+ * The registered tools whose behavior this extension defines, so a request that targets one
+ * is about the spec. whats_new is left out: it serves the server's own changes feed, and a
+ * problem with what the feed says belongs to the server, not to the extension's maintainers.
+ */
+export const SPEC_TOOL_NAMES: readonly string[] = EXTENSION_TOOL_NAMES.filter((name) => name.startsWith("change_requests_"));
 
 /**
  * The principal stored on requests from anonymous callers. They share it, so the
@@ -254,7 +261,7 @@ export class ChangeRequestService {
     }
     this.confirmReminderEveryHours = every;
     if (options.onEvent) this.onEvent = options.onEvent;
-    this.specTargets = new Set([...EXTENSION_TOOL_NAMES, ...(options.specTargets ?? [])]);
+    this.specTargets = new Set([...SPEC_TOOL_NAMES, ...(options.specTargets ?? [])]);
     this.now = options.now ?? (() => new Date());
     this.newId = options.newId ?? defaultId;
   }
@@ -272,7 +279,7 @@ export class ChangeRequestService {
     const params = validateSubmit(input, { kinds: this.kinds, acceptanceTests: this.acceptanceTests });
 
     const existing = await this.store.findByIdempotencyKey(who, params.idempotencyKey);
-    if (existing) return { ...existing.firstResult };
+    if (existing) return { ...existing.firstResult, replayed: true };
 
     const now = this.now();
     const cap = anonymous ? this.anonymousDailyCap : this.dailyCap;
@@ -331,7 +338,7 @@ export class ChangeRequestService {
     } catch (error) {
       // A concurrent submit with the same key won the race: return its answer.
       const raced = await this.store.findByIdempotencyKey(who, params.idempotencyKey);
-      if (raced) return { ...raced.firstResult };
+      if (raced) return { ...raced.firstResult, replayed: true };
       throw error;
     }
     await this.emit({ type: "submitted", requestId, principal: who, status: "received", at });
@@ -347,7 +354,7 @@ export class ChangeRequestService {
     const who = this.requireInbox(principal);
     const record = await this.ownRecord(who, requestId);
     await this.markSeen([record]);
-    return this.toStatus(record);
+    return this.toStatus(record, { submitted: true });
   }
 
   /** The caller's inbox. Reading a page clears the updates of the requests on it. */
@@ -825,7 +832,8 @@ export class ChangeRequestService {
   // ---- Helpers -----------------------------------------------------------
 
   /**
-   * A request is about the spec when it targets one of this package's tools, a name in
+   * A request is about the spec when it targets one of this package's change_requests_*
+   * tools (not whats_new, which serves this server's own feed), a name in
    * specTargets, or the change requests extension itself under any vendor prefix.
    */
   private inferAbout(target: Target | undefined): About {
@@ -854,7 +862,7 @@ export class ChangeRequestService {
     if (!record || !record.anonymous || !record.ticket || typeof ticket !== "string" || !sameSecret(record.ticket, ticket)) {
       throw new ChangeRequestError("not_found", "No such request.");
     }
-    return this.toStatus(record);
+    return this.toStatus(record, { submitted: true });
   }
 
   private visibleTo(change: ChangeRecord, principal: string | null): boolean {
@@ -955,7 +963,11 @@ export class ChangeRequestService {
     }
   }
 
-  private toStatus(record: ChangeRequestRecord): StatusObject {
+  /**
+   * The status object. With submitted, as get returns it, it also carries the request as
+   * the requester filed it and the times of its stages (SEP section 6).
+   */
+  private toStatus(record: ChangeRequestRecord, options: { submitted?: boolean } = {}): StatusObject {
     const status: StatusObject = {
       requestId: record.requestId,
       title: record.title,
@@ -972,10 +984,15 @@ export class ChangeRequestService {
     if (record.version) status.version = record.version;
     // While a shipped request waits for its requester's check, carry what the requester
     // asked for, so any later session of that principal can retry the call (SEP section 6).
-    if (record.status === "shipped" && record.confirmations.length === 0) {
+    if (options.submitted || (record.status === "shipped" && record.confirmations.length === 0)) {
       status.description = record.description;
       if (record.target) status.target = record.target;
       if (record.acceptanceTests) status.acceptanceTests = record.acceptanceTests;
+    }
+    if (options.submitted) {
+      if (record.failureMode !== undefined) status.failureMode = record.failureMode;
+      if (record.impact) status.impact = record.impact;
+      status.stages = { ...record.stages };
     }
     const latest = record.confirmations.at(-1);
     if (latest) {

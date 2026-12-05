@@ -37,7 +37,7 @@ describe("anonymous callers (SEP section 3)", () => {
   it("get the same answer, ticket included, for a repeated idempotency key", async () => {
     const { service } = makeService({ anonymous: true });
     const first = await service.submit(null, request({ idempotencyKey: "same" }));
-    expect(await service.submit(null, request({ idempotencyKey: "same" }))).toEqual(first);
+    expect(await service.submit(null, request({ idempotencyKey: "same" }))).toEqual({ ...first, replayed: true });
   });
 
   it("have no inbox, cannot withdraw or confirm, and get no notice", async () => {

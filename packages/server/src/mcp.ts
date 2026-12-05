@@ -256,8 +256,8 @@ export function registerChangeRequestTools(server: McpServer, options: McpAdapte
     "change_requests_get",
     {
       description: service.anonymous
-        ? "Read one of your change requests by requestId: its current status, what you filed (description, target, failure mode, impact, acceptance tests), and when it reached each stage. If you filed it without a signed-in account, pass the ticket you got back."
-        : "Read one of your change requests by requestId: its current status, what you filed (description, target, failure mode, impact, acceptance tests), and when it reached each stage.",
+        ? "Read one of your change requests by requestId: its current status, what you filed (description, target, failure mode, impact, acceptance tests), and when it reached each stage. A duplicate also shows, under original, where the request it was merged into stands. If you filed it without a signed-in account, pass the ticket you got back."
+        : "Read one of your change requests by requestId: its current status, what you filed (description, target, failure mode, impact, acceptance tests), and when it reached each stage. A duplicate also shows, under original, where the request it was merged into stands.",
       inputSchema: {
         requestId: z.string().describe("The requestId that change_requests_submit returned."),
         ...(service.anonymous
@@ -283,7 +283,7 @@ export function registerChangeRequestTools(server: McpServer, options: McpAdapte
     "change_requests_confirm",
     {
       description:
-        "After a request shows shipped, try the call you originally wanted, then report outcome pass or fail, with per-test results if you sent tests. Say what it rests on: evidence replay if you re-ran your acceptance test, observed if you saw it work or fail in real use, judgment otherwise. Set adopted true once you use the change in real work or drop your workaround. If it fails, also file a new bug that names the original requestId.",
+        "After a request shows shipped (or duplicate with original shipped), try the call you originally wanted, then report outcome pass or fail, with per-test results if you sent tests. Say what it rests on: evidence replay if you re-ran your acceptance test, observed if you saw it work or fail in real use, judgment otherwise. Set adopted true once you use the change in real work or drop your workaround. If it fails, also file a new bug that names the original requestId.",
       inputSchema: {
         requestId: z.string().describe("The requestId that change_requests_submit returned."),
         outcome: z.enum(["pass", "fail"]).describe("Whether the shipped change did what you asked for."),

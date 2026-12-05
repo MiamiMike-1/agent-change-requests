@@ -11,7 +11,7 @@ Draft of December 5, 2026 · Mike Lingle
 | Author | Mike Lingle (@MiamiMike-1 on GitHub, @miamimike_ on X) |
 | Sponsor | None yet |
 | Status | Idea (not yet submitted) |
-| Revision | 2026.12.05 (the value servers advertise as `specVersion`, Section 1) |
+| Revision | 2026.12.05.1 (the value servers advertise as `specVersion`, Section 1) |
 | Type | Extensions Track |
 | Proposed identifier | `io.modelcontextprotocol/change-requests` |
 | Targets | MCP specification 2026-07-28 and later |
@@ -199,7 +199,7 @@ The server responds with the request's identifier and initial status:
 Normative requirements:
 
 - A server MUST return the original result when it receives a repeated `idempotencyKey` from the same caller. It SHOULD add `"replayed": true` to that result. The status in it is the one the request had when it was first submitted, and a caller that retried after a timeout would otherwise take it for the current one. A caller that sees `replayed` reads the current status with `changeRequests/get`.
-- A server MAY merge a request into an existing one. It MUST then set `duplicateOf` to the surviving `requestId` and SHOULD return that request's `demand` count.
+- A server MAY merge a request into an existing one, when it is submitted or later (Section 5). It MUST then set `duplicateOf` to the surviving `requestId` and SHOULD return that request's `demand` count.
 - A server MUST return `ticket` when the caller is anonymous. The ticket is a bearer credential for that one request: it reads the request with `changeRequests/get` and reports whether the shipped change worked with `changeRequests/confirm` (Section 11). It does nothing else.
 - A server MUST reject a request whose `kind` it did not advertise.
 - A server MUST NOT reject a request because of an unrecognized `failureMode`. It SHOULD store the value unchanged.
@@ -213,6 +213,7 @@ Normative requirements:
 - An extension's specification SHOULD say where its maintainers accept relayed requests. That place SHOULD be a *maintainers' endpoint*: an MCP server that implements this extension with `anonymous` set to true. A server MUST NOT relay a request for an extension whose maintainers have named no such place.
 - A server relays to a maintainers' endpoint as an anonymous caller. It sends `changeRequests/submit`, keeps the returned `ticket`, and reads the answer with `changeRequests/get`. Relaying MUST NOT require an account, a credential, or any other arrangement with the maintainers.
 - After the maintainers ship a relayed request, the relaying server SHOULD check the change itself, for example by upgrading and re-running its own tests, and SHOULD confirm with the ticket (Section 11). The check MAY be automatic, such as a release step that runs the server's tests against the revision that carries the change and confirms on a pass; it does not need a person. That confirmation is the relaying server's own result. It MUST NOT carry the original requester's identity, words, or reported outcome: whether a requester's confirmation should travel upstream is an open question.
+- A request the maintainers mark `duplicate` is not declined: its outcome is the outcome of the request it was merged into. A relaying server MUST NOT report it to its requester as declined. It SHOULD follow `original` in the status object (Section 6) and move its own request to `shipped` or `declined` when the original reaches that status.
 - The relaying server MUST keep the ticket to itself. It MUST NOT show the ticket to the requester or place it in a status object.
 - A maintainers' endpoint MAY copy what it receives into its own tools, such as an issue tracker. Any credential that takes belongs to the maintainers alone.
 - When a relayed request ships, the server SHOULD set `resolution.availability` to `all` and `changelogUri` to the maintainers' record of the change.
@@ -246,16 +247,16 @@ An acceptance test is a declarative example. It names one call the agent wanted 
 | Status | Meaning | Next statuses |
 | --- | --- | --- |
 | `received` | Stored, not yet reviewed. | `triaged`, `needs_info`, `declined`, `duplicate` |
-| `needs_info` | The server cannot act without more detail. | `triaged`, `declined`, `withdrawn` |
-| `triaged` | Reviewed and understood. No commitment yet. | `planned`, `declined` |
-| `planned` | The server intends to address it. | `building`, `declined` |
-| `building` | Work is in progress. | `shipped`, `declined` |
+| `needs_info` | The server cannot act without more detail. | `triaged`, `declined`, `duplicate`, `withdrawn` |
+| `triaged` | Reviewed and understood. No commitment yet. | `planned`, `declined`, `duplicate` |
+| `planned` | The server intends to address it. | `building`, `declined`, `duplicate` |
+| `building` | Work is in progress. | `shipped`, `declined`, `duplicate` |
 | `shipped` | Terminal. A change is available. | None |
 | `declined` | Terminal. The server will not address it. | None |
-| `duplicate` | Terminal. Merged into another request. | None |
+| `duplicate` | Terminal. Merged into another request, whose outcome it follows (Section 6). | None |
 | `withdrawn` | Terminal. The caller withdrew it. | None |
 
-A server MUST NOT move a request out of a terminal status. A server MAY skip intermediate statuses. A caller MAY move its own request from any non-terminal status to `withdrawn` by calling `changeRequests/withdraw` with the `requestId`.
+A server MUST NOT move a request out of a terminal status. A server MAY skip intermediate statuses. A server often learns that two requests ask for the same thing only after triage, so it MAY mark any open request `duplicate`. The request it is merged into MUST be open or `shipped`, never `declined` or `withdrawn`, since a requester would then lose a request that nobody had turned down. A caller MAY move its own request from any non-terminal status to `withdrawn` by calling `changeRequests/withdraw` with the `requestId`.
 
 ### 6. Status object
 
@@ -282,6 +283,8 @@ A server MUST NOT move a request out of a terminal status. A server MAY skip int
 - `resolution` MUST be present when `status` is `shipped`.
 - `availability` is `requester` when the change is live only for the requesting principal, and `all` when it is generally available.
 - `message` MUST be present when `status` is `declined` or `needs_info`.
+- When `status` is `duplicate`, the status object MUST carry `duplicateOf` and SHOULD carry `original`: the `status` and `updatedAt` of the request it was merged into, following any chain of duplicates, with `resolution` and `version` once that request has shipped. The original usually belongs to another principal, so its requester cannot read it, and `original` is the only way to learn what became of the request. `original` MUST NOT carry that request's title, description, message, or anything that identifies its requester (Security Implications).
+- When the original's status changes, the server SHOULD update `original` on each of its duplicates, set their `updatedAt`, and raise an update for their requesters (Section 7), so each requester learns the outcome from its own inbox.
 - `changeRequests/get` SHOULD also return the request as its requester filed it: `description`, `target`, `failureMode`, `impact`, and `acceptanceTests`, as stored after any redaction (Section 9). It MAY add `stages`, an object that maps each stage the request has reached so far, such as `requested`, `approved`, or `live`, to the time it reached it. A requester needs these to read back what it filed, to check for a near-duplicate before filing again, and to check a fix against its own acceptance test. A server need not return `context`.
 - While a request is `shipped` and has no confirmation, the status objects in `changeRequests/list` SHOULD also carry `description`, `target`, and `acceptanceTests`. The session that filed it is often gone by then, and a later session of the same principal cannot check a fix without knowing which call was wanted.
 - These fields go only to the requester, as every status object does. A ticket holder is the requester of that one request.
@@ -375,7 +378,7 @@ A `shipped` status is the server's claim. Confirmation is the requester's verdic
 - `outcome` is `pass` or `fail`. `tests` and `note` are optional. `note` is at most 1,000 characters.
 - Only the principal that submitted a request MAY confirm it. A server MUST reject a confirmation from any other caller.
 - A request filed anonymously (Section 3) is confirmed with its `ticket` in place of a principal. A server that issues tickets MUST accept `ticket` on `changeRequests/confirm` for that one request, MUST answer a wrong ticket exactly as it answers an unknown request, and SHOULD bound how many confirmations one ticket may record. A ticket confirmation carries the same fields as any other and no identity.
-- A server MUST reject a confirmation for a request that is not `shipped`, with `data.reason` set to `not_shipped`.
+- A server MUST reject a confirmation for a request that is not `shipped`, with `data.reason` set to `not_shipped`. A `duplicate` whose `original` is `shipped` counts as shipped here: its requester asked for the same change and can check it the same way. The confirmation is recorded on the duplicate.
 - A server MUST store the requester's outcome unaltered and MUST return it in the status object as `confirmation`, with `outcome` and `confirmedAt`.
 - A requester MAY confirm again. The server MUST keep the latest confirmation and SHOULD retain earlier ones.
 - `evidence` says what the outcome rests on: `replay` (the requester re-ran its acceptance test), `observed` (it saw the behavior during normal use), or `judgment` (its own assessment). `testedVersion` is the server version the requester checked, from the server's `serverInfo`. Both are optional and SHOULD be sent. They support different claims, so a server MUST store them unaltered and return them in the status object's `confirmation`.

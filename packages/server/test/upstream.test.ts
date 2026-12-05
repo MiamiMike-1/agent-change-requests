@@ -327,6 +327,43 @@ describe("revision check", () => {
     expect(told).toHaveLength(2);
   });
 
+  it("leaves the check due when telling the operator fails, and tells them on the next sync", async () => {
+    const { service } = makeService();
+    const sink = new RevisionSink();
+    sink.list = [{ version: "2099.01.02", type: "changed", breaking: false, summary: "A rule changed." }];
+    const told: string[] = [];
+    const errors: string[] = [];
+    let down = true;
+    let clock = Date.parse("2027-01-01T00:00:00Z");
+    const relay = new UpstreamRelay({
+      service,
+      sinks: { [EXT]: sink },
+      extensionId: EXT,
+      now: () => new Date(clock),
+      onError: (e) => void errors.push(String((e as Error).message)),
+      onRevisions: (n) => {
+        if (down) throw new Error("channel down");
+        told.push(n.latest);
+      },
+    });
+
+    await relay.sync();
+    expect(told).toEqual([]);
+    expect(errors).toEqual(["channel down"]);
+
+    // An hour later, not a week: the failed notice did not count as a check.
+    clock += 3_600_000;
+    down = false;
+    await relay.sync();
+    expect(told).toEqual(["2099.01.02"]);
+    expect(sink.asked).toHaveLength(2);
+
+    // Once told, the weekly pace is back.
+    clock += 3_600_000;
+    await relay.sync();
+    expect(sink.asked).toHaveLength(2);
+  });
+
   it("keeps the time of its last check wherever the host says, so a host with no memory still checks weekly", async () => {
     const { service } = makeService();
     const kept = new Map<string, { at: string; latest?: string }>();

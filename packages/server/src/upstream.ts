@@ -379,8 +379,10 @@ export class UpstreamRelay {
         const check: RevisionCheck = { at: now.toISOString() };
         const told = latest?.version ?? (ahead ? seen : undefined);
         if (told) check.latest = told;
-        await this.revisionState.set(extension, check);
-        if (!latest) continue;
+        if (!latest) {
+          await this.revisionState.set(extension, check);
+          continue;
+        }
         const notice: RevisionNotice = {
           extension,
           implemented,
@@ -389,7 +391,16 @@ export class UpstreamRelay {
           revisions,
         };
         notices.push(notice);
-        if (this.onRevisions) await this.onRevisions(notice);
+        // The check counts as made only once the operator has been told. If the notice
+        // fails, for example because the operator's channel is down, the check is left due,
+        // so the next sync tries again instead of waiting out the week.
+        try {
+          if (this.onRevisions) await this.onRevisions(notice);
+        } catch (error) {
+          await this.revisionState.set(extension, { at: new Date(0).toISOString() });
+          throw error;
+        }
+        await this.revisionState.set(extension, check);
       } catch (error) {
         this.onError(error, `revisions:${extension}`);
       }

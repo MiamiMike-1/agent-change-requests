@@ -1,5 +1,19 @@
 # Changelog
 
+## Three clarifications from skipped SHOULDs (December 4, 2026)
+
+Two implementations listed the SHOULDs they had skipped and why. Three of the reasons showed wording that was unclear, not a rule that was wrong. No change in behavior.
+
+**SEP** (revision `2026.12.04.3`)
+
+- Section 8: status events are optional. A server that leaves `events` off, for example because its SDK has no Events support, is fully conforming, and the section's rules apply only when `events` is true.
+- Section 3: a relaying server's own check of a relayed fix may be automatic, such as a release step that runs its tests on the new revision and confirms on a pass. It does not need a person.
+- Section 13: a server whose whole endpoint requires sign-in answers the scorecard for every signed-in caller, including one that never filed, and is not expected to open an unauthenticated path.
+
+**Server package 0.12.3**
+
+- `SPEC_VERSION` is `2026.12.04.3`. No change in behavior.
+
 ## Two server package fixes (December 4, 2026)
 
 Both were filed at the maintainers' endpoint by an implementation that had upgraded to 0.12.0. No change to the SEP.

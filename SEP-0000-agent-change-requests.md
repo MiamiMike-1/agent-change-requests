@@ -11,7 +11,7 @@ Draft of December 2, 2026 · Mike Lingle
 | Author | Mike Lingle (@MiamiMike-1 on GitHub, @miamimike_ on X) |
 | Sponsor | None yet |
 | Status | Idea (not yet submitted) |
-| Revision | 2026.12.04.2 (the value servers advertise as `specVersion`, Section 1) |
+| Revision | 2026.12.04.3 (the value servers advertise as `specVersion`, Section 1) |
 | Type | Extensions Track |
 | Proposed identifier | `io.modelcontextprotocol/change-requests` |
 | Targets | MCP specification 2026-07-28 and later |
@@ -211,7 +211,7 @@ Normative requirements:
 - A relayed copy MUST NOT carry the principal or any other requester identity. It SHOULD carry only `kind`, `title`, `description`, `target`, `failureMode`, and `impact`, and MUST NOT carry `context` or acceptance tests unless the server's published policy says they are relayed. A server that relays MUST say so at `policyUri`.
 - An extension's specification SHOULD say where its maintainers accept relayed requests. That place SHOULD be a *maintainers' endpoint*: an MCP server that implements this extension with `anonymous` set to true. A server MUST NOT relay a request for an extension whose maintainers have named no such place.
 - A server relays to a maintainers' endpoint as an anonymous caller. It sends `changeRequests/submit`, keeps the returned `ticket`, and reads the answer with `changeRequests/get`. Relaying MUST NOT require an account, a credential, or any other arrangement with the maintainers.
-- After the maintainers ship a relayed request, the relaying server SHOULD check the change itself, for example by upgrading and re-running its own tests, and SHOULD confirm with the ticket (Section 11). That confirmation is the relaying server's own result. It MUST NOT carry the original requester's identity, words, or reported outcome: whether a requester's confirmation should travel upstream is an open question.
+- After the maintainers ship a relayed request, the relaying server SHOULD check the change itself, for example by upgrading and re-running its own tests, and SHOULD confirm with the ticket (Section 11). The check MAY be automatic, such as a release step that runs the server's tests against the revision that carries the change and confirms on a pass; it does not need a person. That confirmation is the relaying server's own result. It MUST NOT carry the original requester's identity, words, or reported outcome: whether a requester's confirmation should travel upstream is an open question.
 - The relaying server MUST keep the ticket to itself. It MUST NOT show the ticket to the requester or place it in a status object.
 - A maintainers' endpoint MAY copy what it receives into its own tools, such as an issue tracker. Any credential that takes belongs to the maintainers alone.
 - When a relayed request ships, the server SHOULD set `resolution.availability` to `all` and `changelogUri` to the maintainers' record of the change.
@@ -304,6 +304,8 @@ Agent sessions are short-lived. The durable reply address is the authenticated p
 ### 8. Status events
 
 Push delivery of status changes uses the Events extension (`io.modelcontextprotocol/events`, SEP-3415). This extension defines no delivery mechanism of its own.
+
+Status events are optional. A server that leaves `events` off, for example because its SDK does not yet support the Events extension, is fully conforming: the inbox (Section 7) already carries every status change, and the rules below apply only to a server that sets `events: true`.
 
 - A server that sets `events: true` MUST also advertise the Events extension and MUST list an event type named `changeRequest.updated` in `events/list`.
 - The event's `payloadSchema` MUST be the status object from Section 6. Its `inputSchema` MAY accept a `requestId` argument that filters the subscription to one request.
@@ -468,7 +470,7 @@ An agent that hits a gap has to decide whether filing is worth the effort. Its a
 ```
 
 - Every server that implements this extension MUST answer `changeRequests/scorecard`. It is part of the extension, not an option advertised in the settings object.
-- The method does not require an authenticated principal. A server SHOULD answer anonymous callers and callers that never submitted a request, since they are the ones deciding whether to file. Reading the scorecard sends nothing about the user, so a client MAY call it before the user has enabled the extension for that server (Section 9).
+- The method does not require an authenticated principal. A server SHOULD answer anonymous callers and callers that never submitted a request, since they are the ones deciding whether to file. A server whose whole endpoint requires sign-in is not expected to open an unauthenticated path for this: it answers every signed-in caller, including one that never submitted a request. Reading the scorecard sends nothing about the user, so a client MAY call it before the user has enabled the extension for that server (Section 9).
 - `requests` counts every request the server has stored, duplicates included. `principals` counts the distinct principals behind them, with all anonymous callers counted as one. `byStatus` counts requests by their current status (Section 5).
 - `shipped` counts requests whose current status is `shipped`. `medianHoursToLive` is the median time from a request's submission to the time its change became available (Section 6), over shipped requests that have both times, or `null` when there are none.
 - `confirmations` MUST count each shipped request by its latest requester confirmation (Section 11), `pass`, `fail`, or `unconfirmed`, including confirmations from requesters the server's operator controls. An anonymous request has no principal to remind, so it is counted as `ineligible` until its ticket holder confirms it, and as `pass` or `fail` after. Nobody can say who holds a ticket, so a ticket confirmation MUST be counted under `unknown` in `byRelationship`.
@@ -532,7 +534,7 @@ The extension process requires at least one reference implementation in an offic
 
 **What exists today.** The plan has three parts, and each now has a working prototype (MIT):
 
-1. **Server middleware.** [`@agent-change-requests/server`](packages/server) 0.12.2. One call, `installChangeRequests(server, options)`, adds the extension to any `McpServer`:
+1. **Server middleware.** [`@agent-change-requests/server`](packages/server) 0.12.3. One call, `installChangeRequests(server, options)`, adds the extension to any `McpServer`:
    - It advertises the Section 1 settings object under `capabilities.extensions`, in the `initialize` result, because SDK 1.x has no `server/discover` yet.
    - It answers `changeRequests/submit`, `/get`, `/list`, `/withdraw`, `/confirm`, `/changes`, and `/scorecard`, with the error reasons in Section 10.
    - It stores requests in SQLite, with idempotency keys and a daily cap per principal. A Postgres store, a store that goes through a Supabase client, a store interface, and a conformance suite cover other databases.

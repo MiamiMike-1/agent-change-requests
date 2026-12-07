@@ -22,6 +22,7 @@ import {
   type RequesterRelationship,
   type Kind,
   type ListQuery,
+  type OriginalOutcome,
   type Page,
   type Resolution,
   type Stage,
@@ -379,6 +380,7 @@ export class ChangeRequestService {
       r.updatedAt = at;
       r.unread = false;
     });
+    await this.updateDuplicates(record, at);
     await this.emit({ type: "withdrawn", requestId, principal: who, status: "withdrawn", at });
     return this.toStatus(record);
   }
@@ -421,8 +423,8 @@ export class ChangeRequestService {
       } else {
         this.assertOwner(who, r);
       }
-      if (r.status !== "shipped") {
-        throw new ChangeRequestError("not_shipped", "Only a shipped request can be confirmed.");
+      if (r.status !== "shipped" && !(r.status === "duplicate" && r.original?.status === "shipped")) {
+        throw new ChangeRequestError("not_shipped", "Only a shipped request, or a duplicate of one, can be confirmed.");
       }
       validateConfirmTests(input.tests, r.acceptanceTests);
       const confirmation: ChangeRequestRecord["confirmations"][number] = { outcome: input.outcome, confirmedAt: at };
@@ -752,12 +754,12 @@ export class ChangeRequestService {
     const now = this.now().toISOString();
     const stageAt = input.at ?? now;
 
-    let survivorId: string | undefined;
+    let survivor: ChangeRequestRecord | undefined;
     if (input.status === "duplicate") {
       if (!input.duplicateOf || input.duplicateOf === requestId) {
         throw new ChangeRequestError("invalid_params", "A duplicate needs duplicateOf naming another request.");
       }
-      survivorId = await this.resolveSurvivor(input.duplicateOf, requestId);
+      survivor = await this.resolveSurvivor(input.duplicateOf, requestId);
     }
 
     const record = await this.mutate(requestId, (r) => {
@@ -772,18 +774,25 @@ export class ChangeRequestService {
       else delete r.message;
       if (input.resolution) r.resolution = input.resolution;
       if (input.version) r.version = input.version;
-      if (survivorId) r.duplicateOf = survivorId;
+      if (survivor) {
+        r.duplicateOf = survivor.requestId;
+        r.original = outcomeOf(survivor);
+      }
       if (input.status === "shipped" && !r.stages.live) r.stages.live = stageAt;
       r.unread = true;
       r.updatedAt = now;
     });
 
-    if (survivorId) {
-      // Demand counts distinct principals, never submissions.
-      await this.mutate(survivorId, (s) => {
+    if (survivor) {
+      // Demand counts distinct principals, never submissions. The survivor also takes over
+      // this request's own duplicates, so a later change to it reaches all of them.
+      const merged = [requestId, ...(record.duplicates ?? [])];
+      await this.mutate(survivor.requestId, (s) => {
         for (const p of record.demandFrom) if (!s.demandFrom.includes(p)) s.demandFrom.push(p);
+        s.duplicates = [...new Set([...(s.duplicates ?? []), ...merged])];
       });
     }
+    await this.updateDuplicates(record, now);
     await this.emit({ type: "status_changed", requestId, principal: record.principal, status: record.status, at: now });
     return record;
   }
@@ -933,8 +942,29 @@ export class ChangeRequestService {
     throw new Error("The request kept changing while it was being updated. Try again.");
   }
 
+  /**
+   * Gives every request merged into this one its new outcome and an inbox update, so each
+   * duplicate's requester learns what became of the original (SEP section 6).
+   */
+  private async updateDuplicates(record: ChangeRequestRecord, at: string): Promise<void> {
+    const outcome = record.status === "duplicate" ? record.original : outcomeOf(record);
+    if (!outcome) return;
+    for (const id of record.duplicates ?? []) {
+      try {
+        await this.mutate(id, (d) => {
+          if (d.status !== "duplicate") return;
+          d.original = outcome;
+          d.unread = true;
+          d.updatedAt = at;
+        });
+      } catch (error) {
+        if (!(error instanceof ChangeRequestError && error.reason === "not_found")) throw error;
+      }
+    }
+  }
+
   /** Follows duplicateOf to the open (or shipped) request that will carry the demand. */
-  private async resolveSurvivor(startId: string, requestId: string): Promise<string> {
+  private async resolveSurvivor(startId: string, requestId: string): Promise<ChangeRequestRecord> {
     let id = startId;
     for (let hops = 0; hops < 10; hops += 1) {
       if (id === requestId) throw new ChangeRequestError("invalid_params", "A request cannot be a duplicate of itself.");
@@ -947,7 +977,7 @@ export class ChangeRequestService {
       if (survivor.status === "declined" || survivor.status === "withdrawn") {
         throw new ChangeRequestError("terminal_status", `duplicateOf names a ${survivor.status} request.`);
       }
-      return id;
+      return survivor;
     }
     throw new ChangeRequestError("invalid_params", "duplicateOf leads through too many duplicates.");
   }
@@ -981,6 +1011,7 @@ export class ChangeRequestService {
     if (record.message !== undefined) status.message = record.message;
     if (record.resolution) status.resolution = record.resolution;
     if (record.duplicateOf) status.duplicateOf = record.duplicateOf;
+    if (record.original) status.original = { ...record.original };
     if (record.version) status.version = record.version;
     // While a shipped request waits for its requester's check, carry what the requester
     // asked for, so any later session of that principal can retry the call (SEP section 6).
@@ -1015,4 +1046,12 @@ export class ChangeRequestService {
       }
     }
   }
+}
+
+/** What a duplicate shows of the request it was merged into: its outcome, never its content. */
+function outcomeOf(record: ChangeRequestRecord): OriginalOutcome {
+  const outcome: OriginalOutcome = { status: record.status, updatedAt: record.updatedAt };
+  if (record.resolution) outcome.resolution = record.resolution;
+  if (record.version) outcome.version = record.version;
+  return outcome;
 }

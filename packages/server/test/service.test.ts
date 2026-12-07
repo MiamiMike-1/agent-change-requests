@@ -332,14 +332,44 @@ describe("concurrency and edge cases", () => {
     );
   });
 
-  it("only marks a received request as a duplicate", async () => {
+  it("marks a request duplicate from any open status, never from a final one", async () => {
     const { service } = makeService();
     const a = await service.submit("user_a", request());
     const b = await service.submit("user_b", request());
+    const c = await service.submit("user_c", request());
     await service.transition(b.requestId, { status: "triaged" });
-    expect(await reason(service.transition(b.requestId, { status: "duplicate", duplicateOf: a.requestId }))).toBe(
-      "invalid_transition",
-    );
+    await service.transition(b.requestId, { status: "planned" });
+    expect((await service.transition(b.requestId, { status: "duplicate", duplicateOf: a.requestId })).status).toBe("duplicate");
+    await service.transition(c.requestId, { status: "declined", message: "No." });
+    expect(await reason(service.transition(c.requestId, { status: "duplicate", duplicateOf: a.requestId }))).toBe("terminal_status");
+  });
+
+  it("shows a duplicate's requester the original's outcome, with an update, and lets it confirm once the original ships", async () => {
+    const { service } = makeService();
+    const a = await service.submit("user_a", request({ title: "The original, by user a" }));
+    const b = await service.submit("user_b", request());
+    const c = await service.submit("user_c", request());
+    await service.transition(c.requestId, { status: "duplicate", duplicateOf: b.requestId });
+    await service.transition(a.requestId, { status: "triaged" });
+    // b, which already carries c, is merged into a: c now follows a too.
+    await service.transition(b.requestId, { status: "duplicate", duplicateOf: a.requestId });
+    for (const [who, id] of [["user_b", b.requestId], ["user_c", c.requestId]] as const) {
+      const dup = await service.get(who, id);
+      expect(dup.status).toBe("duplicate");
+      expect(dup.original).toMatchObject({ status: "triaged" });
+      expect(JSON.stringify(dup)).not.toContain("The original");
+      expect(JSON.stringify(dup)).not.toContain("user_a");
+    }
+    expect(await reason(service.confirm("user_b", { requestId: b.requestId, outcome: "pass" }))).toBe("not_shipped");
+
+    await service.transition(a.requestId, { status: "shipped", resolution: shippedResolution, version: "1.4.0" });
+    expect(await service.pendingUpdates("user_b")).toBe(1);
+    expect(await service.pendingUpdates("user_c")).toBe(1);
+    const [listed] = (await service.list("user_c")).items;
+    expect(listed!.original).toMatchObject({ status: "shipped", version: "1.4.0", resolution: shippedResolution });
+    expect(await service.pendingUpdates("user_c")).toBe(0);
+    const confirmed = await service.confirm("user_b", { requestId: b.requestId, outcome: "pass", evidence: "observed" });
+    expect(confirmed.confirmation).toMatchObject({ outcome: "pass", evidence: "observed" });
   });
 
   it("waits for a relationship lookup that reads a database, once per principal, and counts a failed lookup as unknown", async () => {

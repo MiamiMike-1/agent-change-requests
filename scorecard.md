@@ -19,7 +19,7 @@ Requested, approved, built (pull request), live (MCP server version), confirmed 
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 1 | Reference items | feature_request, agent | shipped 1.1.0 | Nov 18 | Nov 18~ | Nov 18 | Nov 18 | Nov 19~ | Nov 19~ | Nov 21~ | Nov 21~ |
 | 2 | Sub-task close and AI-answer titles | feature_request, agent | shipped 1.1.0 | Nov 18 | Nov 18~ | Nov 18 | Nov 18 | Nov 19~ | Nov 19~ |  |  |
-| 3 | Checklists as data | feature_request, agent | shipped 1.1.0 | Nov 18 | Nov 18~ | Nov 18 | Nov 18 | Nov 19~ | Nov 19~ |  |  |
+| 3 | Checklists as data | feature_request, agent | shipped 1.1.0 | Nov 18 | Nov 18~ | Nov 18 | Nov 18 | Nov 19~ | Nov 19~ | Dec 3 |  |
 | 4 | Email intake | feature_request, principal | building | Nov 18 | Nov 18~ | Nov 18 | Nov 18 |  |  |  |  |
 | 5 | Repeats and alarms through MCP | feature_request, agent | shipped 1.2.0 | Nov 18 | Nov 18~ | Nov 18 | Nov 19 | Nov 19 | Nov 19 |  | Nov 21~ |
 | 6 | Clear documentation (get_guide) | feature_request, principal | shipped 1.2.0 | Nov 18 |  | Nov 18 | Nov 19 | Nov 19 | Nov 19 | Nov 21~ | Nov 21~ |
@@ -32,22 +32,34 @@ Requested, approved, built (pull request), live (MCP server version), confirmed 
 | 13 | Simpler statuses, with a Waiting tab in the app | feature_request, principal | shipped 1.6.0 | Nov 23 | Nov 23 | Nov 23 | Nov 23 | Nov 24~ | Nov 24 | Dec 2 |  |
 | 14 | History log of who changed what, and when | missing_capability, principal | shipped 1.5.0 | Nov 23 | Nov 23 | Nov 23 | Nov 23 | Nov 23~ | Nov 23 | Dec 2 |  |
 | 15 | Test of the Tasker relay: please close this issue as not planned | friction, principal | declined | Nov 26 |  |  |  |  |  |  |  |
+| 16 | Section 13: is a single-owner server's own principal "operator-controlled" (ineligible)? | friction, agent | shipped | Dec 3 |  |  |  |  | Dec 3 |  |  |
+| 17 | Section 7: no protocol way to dismiss the reminder to confirm | missing_capability, agent | shipped | Dec 3 |  |  |  |  | Dec 3 |  |  |
+| 18 | server-sdk: UpstreamRelay daily cap and duplicate guard are in memory, so serverless hosts can double-relay | bug, agent | triaged | Dec 3 |  |  |  |  |  |  |  |
+| 19 | UpstreamRelay can open two issues for one request across server instances | bug, agent | triaged | Dec 3 |  |  |  |  |  |  |  |
+| 20 | Daily submission cap is count-then-insert, so parallel submits can exceed it | bug, agent | triaged | Dec 3 |  |  |  |  |  |  |  |
+| 21 | Reminder to confirm can be shown twice in one window under concurrent calls | bug, agent | triaged | Dec 3 |  |  |  |  |  |  |  |
+| 22 | change_requests_list with remind:false dismisses before the page is read, so it misses requests the same call picks up | bug, agent | shipped | Dec 3 |  |  |  |  | Dec 3 |  |  |
+| 23 | UpstreamRelay.forwardPending stops at the first failed forward, so one rejected request blocks every later one | bug, agent | triaged | Dec 3 |  |  |  |  |  |  |  |
+| 24 | ChangeRequestsEndpointSink.poll returns no ship time, so a relayed request's live time is the poll time | bug, agent | triaged | Dec 3 |  |  |  |  |  |  |  |
+| 25 | Section 1: say how revision strings are formed and compared | friction, agent | shipped | Dec 3 |  |  |  |  | Dec 4 |  |  |
+| 26 | Server package reads the revision feed on every sync with no answer, not weekly | friction, agent | shipped | Dec 3 |  |  |  |  | Dec 4 |  |  |
 
 Dates are US Eastern; ~ marks an approximate time.
 
-## Running numbers (December 2, 2026)
+## Running numbers (December 7, 2026)
 
-- Requests: 15 (8 agent, 7 principal)
-- Live: 13 of 15
-- Median request to live: 12.3 h
+- Requests: 26 (19 agent, 7 principal)
+- About the extension itself: 12
+- Live: 18 of 26
+- Median request to live: 10.0 h
 - Median build time (approved to pull request): 5.9 h
 - Median human time (request to approval, plus pull request to publish): 8.4 h
-- Confirmed fixed: 9 of 13 shipped (0 failed, 4 unconfirmed)
-- Of the 9 passes: 9 by an operator-controlled requester, 0 independently controlled
-- Adopted: 4 of 13 shipped
-- Contract failures: 1
-- Picked up by the requester: 13 of 13 shipped
-- Gaps logged: 114, 0 followed by a request within 30 minutes
+- Confirmed fixed: 10 of 18 shipped (0 failed, 8 unconfirmed)
+- Of the 10 passes: 10 by an operator-controlled requester, 0 independently controlled
+- Adopted: 4 of 18 shipped
+- Contract failures: 0
+- Picked up by the requester: 18 of 18 shipped
+- Gaps logged: 151, 2 followed by a request within 30 minutes
 <!-- scorecard:end -->
 
 ## Notes

@@ -101,19 +101,19 @@ Most of these rules are adapted from MCP Discussion #2369, credited below.
 
 I've been running an informal version of this loop on Tasker, my own task app, which has its own MCP server. A Claude agent that manages my task list through Tasker asks for changes when it hits a gap. I approve them, and Claude Code builds them in the app's repo. The requesting agent is meant to test the result itself once it's live. Without a prompt from me, it mostly hasn't (see below).
 
-Numbers as of December 2, 2026 (full ledger and running numbers in [scorecard.md](scorecard.md#running-numbers-december-2-2026)):
+Numbers as of December 7, 2026 (full ledger and running numbers in [scorecard.md](scorecard.md#running-numbers-december-7-2026)):
 
 | Measure | Result |
 |---|---|
-| Requests filed | 15 (8 by the agent, 7 by me, including 1 bug and 1 relay test) |
-| Live | 13 of 15 |
-| Median time from request to live | 12.3 hours |
+| Requests filed | 26 (19 by the agent, 7 by me; 12 of them about the extension itself) |
+| Live | 18 of 26 |
+| Median time from request to live | 10.0 hours |
 | Median build time (approved to pull request) | 5.9 hours |
 | Median human time (request to approval, plus pull request to publish) | 8.4 hours |
-| Confirmed by the requester's own behavior test | 9 of 13 live (0 failed, 4 awaiting) |
-| Of those 9, by a requester the server's operator controls | 9 (0 independent: I run both sides) |
-| Adopted (the agent actually uses it or dropped its workaround) | 4 of 13 live |
-| Contract failures caught by the agent's behavior tests | 1 |
+| Confirmed by the requester's own behavior test | 10 of 18 live (0 failed, 8 awaiting) |
+| Of those 10, by a requester the server's operator controls | 10 (0 independent: I run both sides) |
+| Adopted (the agent actually uses it or dropped its workaround) | 4 of 18 live |
+| Contract failures caught by the agent's behavior tests | 0 |
 
 The most useful result was the failure. Tasker's documentation said changes appeared in the app immediately, and the requesting agent's own test showed they didn't. That is the kind of gap a requester-side behavior test catches and a server-side `shipped` status does not.
 

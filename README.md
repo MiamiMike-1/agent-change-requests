@@ -113,9 +113,9 @@ Numbers as of December 7, 2026 (full ledger and running numbers in [scorecard.md
 | Confirmed by the requester's own behavior test | 10 of 18 live (0 failed, 8 awaiting) |
 | Of those 10, by a requester the server's operator controls | 10 (0 independent: I run both sides) |
 | Adopted (the agent actually uses it or dropped its workaround) | 4 of 18 live |
-| Contract failures caught by the agent's behavior tests | 0 |
+| Shipped fixes that failed the requester's confirmation | 0 |
 
-The most useful result was the failure. Tasker's documentation said changes appeared in the app immediately, and the requesting agent's own test showed they didn't. That is the kind of gap a requester-side behavior test catches and a server-side `shipped` status does not.
+The most useful result was a bug the agent caught with its own behavior test. On November 21, 2026, Tasker's documentation said changes made through its MCP server appeared in the app immediately, and the requesting agent's test showed they didn't. The agent filed it as a bug (request 8), and the fix was live in Tasker MCP 1.2.1 about an hour later. That is the kind of gap a requester-side behavior test catches and a server-side `shipped` status does not. It doesn't count as a contract failure in the table above: that measure counts shipped fixes that then fail the requester's confirmation, and this test ran before any fix had shipped.
 
 Three lessons from the test changed how I think about the design:
 

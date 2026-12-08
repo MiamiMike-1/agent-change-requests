@@ -6,15 +6,17 @@ Reviews of the change below found that `relayed` alone could not do its job. A r
 
 **SEP** (revision `2026.12.08.1`)
 
-- Section 13: the scorecard should carry `relayedShipped`, and `relayed` and `relayedShipped` inside each `byTarget` entry. A reader subtracts them to count a relayed request once, and says so when it cannot.
-- Section 3: `relayedBy` is one line. A receiving server trims it and rejects control characters. A relaying server must not send it where the copy may become public.
+- Section 13: the scorecard should carry `relayedShipped`, and `relayed` and `relayedShipped` inside each `byTarget` entry. A reader subtracts them to count a relayed request once, and says so when it cannot. A request only copied to an issue tracker is not relayed: nothing else counts it.
+- Section 3: `relayedBy` is one line. A receiving server trims it and rejects control characters. A relaying server must not send it where the copy may become public. A relayed copy's `idempotencyKey` should be unique per request across servers.
 - The draft date and the package versions in Reference Implementation are current again.
 
 **Server package 0.16.0**
 
 - `serverScorecard()` returns `relayedShipped`, and `relayed` and `relayedShipped` on each `byTarget` entry.
 - `submit` trims `relayedBy`, drops it when blank, and rejects control characters and line breaks.
-- `UpstreamRelay` trims `serverName` and treats a blank one as unset. `GitHubIssueSink` no longer writes "Relayed by" into the issue.
+- `UpstreamRelay` trims `serverName`, treats a blank one as unset, and cuts a long one on a whole character. `GitHubIssueSink` no longer writes "Relayed by" into the issue.
+- A sink says whether its destination keeps a scorecard (`scored`, true for `ChangeRequestsEndpointSink`). Only those forwards count as relayed, so a maintainers' endpoint that mirrors its requests to an issue tracker no longer reports them as relayed. Links stored before this release are recognized by the ticket in their ref.
+- The relay's idempotency key is a digest of the request (`relayKey`), so two relays whose local ids match no longer share a key.
 - `SPEC_VERSION` is `2026.12.08.1`.
 
 **Client package 0.7.5**
@@ -23,7 +25,7 @@ Reviews of the change below found that `relayed` alone could not do its job. A r
 
 **Upgrading from 0.14**
 
-- 0.15.0 changed the relay's idempotency key. A forward that reached the maintainers on 0.14 but failed before the relay recorded it, and is retried after the upgrade, files a second copy upstream. Run `forwardPending()` before upgrading, or mark the second copy duplicate.
+- The relay's idempotency key changed in 0.15.0 and again here. A forward that reached the maintainers on an older version but failed before the relay recorded it, and is retried after the upgrade, files a second copy upstream. That needs a lost answer to straddle the upgrade. Run `forwardPending()` before upgrading, or mark the second copy duplicate.
 
 ## Requests by target, and a relay label the operator chooses (December 8, 2026)
 

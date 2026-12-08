@@ -4,7 +4,7 @@
     {
       "version": "2026.12.08.1",
       "type": "added",
-      "summary": "The scorecard should also carry relayedShipped, and the same two counts (relayed, relayedShipped) inside each byTarget entry, so a reader can subtract exactly the requests that are counted again on the maintainers' endpoint (Section 13). relayedBy is one line: a receiving server trims it and rejects control characters, and a relaying server must not send it where the copy may become public (Section 3). Additions only.",
+      "summary": "The scorecard should also carry relayedShipped, and relayed and relayedShipped inside each byTarget entry, so a reader can subtract exactly the requests counted again on the maintainers' endpoint. A copy sent only to a place with no scorecard, such as an issue tracker, is not relayed (Section 13). relayedBy is one trimmed line with no control characters, and never goes where the copy may become public. A relayed copy's idempotencyKey should be unique per request (Section 3). Additions only.",
       "changed": [
         {
           "type": "extension",

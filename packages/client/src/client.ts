@@ -423,7 +423,7 @@ export class ChangeRequestsClient {
     const targetKey = targetKeyOf(input.target);
     const open = await this.openRequests(
       data,
-      (e) => e.fingerprint === fingerprint || (e.targetKey !== undefined ? e.targetKey === targetKey : sameTarget(input.target, e.target)),
+      (e) => e.fingerprint === fingerprint || (targetKey !== undefined && e.targetKey === targetKey) || sameTarget(input.target, e.target),
     );
     const retry = open.find((o) => o.entry.fingerprint === fingerprint);
     if (retry) return { submitted: false, reason: "already_filed", requestId: retry.status.requestId, status: retry.status.status };
@@ -439,11 +439,17 @@ export class ChangeRequestsClient {
     const draft: SubmitParams = { ...rest };
     if (acceptanceTests && settings.acceptanceTests) draft.acceptanceTests = acceptanceTests;
 
+    let edited = false;
     let { params, findings } = redactSubmission(draft, this.options.redaction);
     if (this.options.review && (this.options.reviewAll || findings.length > 0)) {
       const verdict = await this.options.review(params, findings);
       if (verdict === false) return { submitted: false, reason: "cancelled" };
-      if (verdict !== true) ({ params, findings } = redactSubmission(verdict, this.options.redaction));
+      if (verdict !== true) {
+        ({ params, findings } = redactSubmission(verdict, this.options.redaction));
+        // The reviewer may have changed the target: the digest of the first one no longer
+        // describes what was filed, so matching falls back to the target as sent.
+        edited = true;
+      }
     }
     params.idempotencyKey = idempotencyKey ?? randomUUID();
 
@@ -454,7 +460,7 @@ export class ChangeRequestsClient {
     fresh.submissions[day] = (fresh.submissions[day] ?? 0) + 1;
     const entry: LedgerEntry = { requestId: result.requestId, title: params.title, status: result.status, submittedAt: at, updatedAt: at, fingerprint };
     if (params.target) entry.target = params.target;
-    if (targetKey) entry.targetKey = targetKey;
+    if (targetKey && !edited) entry.targetKey = targetKey;
     // Keep the tests as sent, so the client re-runs exactly what the server stored.
     if (params.acceptanceTests) entry.acceptanceTests = params.acceptanceTests;
     // Anonymous submissions: the ticket is the only way back to the request (SEP section 3).

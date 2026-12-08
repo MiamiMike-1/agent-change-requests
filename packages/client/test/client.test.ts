@@ -335,6 +335,14 @@ describe("client-side controls", () => {
     expect(await cr.submit({ ...gap, target: { type: "tool", name: "b" } })).toEqual({ submitted: false, reason: "daily_cap" });
   });
 
+  it("matches later requests against the target a review hook changed it to", async () => {
+    const { cr } = await setup({ reviewAll: true, review: (params) => ({ ...params, target: { type: "tool", name: "pay_invoice" } }) });
+    const about = (name: string, title: string) => ({ kind: "bug" as const, title, description: "It fails.", target: { type: "tool" as const, name } });
+    expect(await cr.submit(about("list_invoices", "Filed about the wrong tool"))).toMatchObject({ submitted: true });
+    expect(await cr.submit(about("pay_invoice", "Paying fails twice"))).toMatchObject({ reason: "possible_duplicate" });
+    expect(await cr.submit(about("list_invoices", "Listing is slow"))).toMatchObject({ submitted: true });
+  });
+
   it("lets a review hook cancel a request", async () => {
     const { cr } = await setup({ review: () => false });
     expect(await cr.submit(gap)).toEqual({ submitted: false, reason: "cancelled" });

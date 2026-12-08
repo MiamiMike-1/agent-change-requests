@@ -341,6 +341,11 @@ describe("client-side controls", () => {
     expect(await cr.submit(about("list_invoices", "Filed about the wrong tool"))).toMatchObject({ submitted: true });
     expect(await cr.submit(about("pay_invoice", "Paying fails twice"))).toMatchObject({ reason: "possible_duplicate" });
     expect(await cr.submit(about("list_invoices", "Listing is slow"))).toMatchObject({ submitted: true });
+    // A reviewer who changes only the words leaves the target, and its digest, alone.
+    const words = await setup({ reviewAll: true, review: (params) => ({ ...params, title: `${params.title}, edited` }) });
+    const file = (title: string) => ({ kind: "bug" as const, title, description: "It fails.", target: { type: "resource" as const, name: "file:///home/example/report.txt" } });
+    expect(await words.cr.submit(file("The report cannot be read"))).toMatchObject({ submitted: true });
+    expect(await words.cr.submit(file("The report is cut short"))).toMatchObject({ reason: "possible_duplicate" });
   });
 
   it("lets a review hook cancel a request", async () => {

@@ -445,10 +445,11 @@ export class ChangeRequestsClient {
       const verdict = await this.options.review(params, findings);
       if (verdict === false) return { submitted: false, reason: "cancelled" };
       if (verdict !== true) {
+        const before = params.target;
         ({ params, findings } = redactSubmission(verdict, this.options.redaction));
-        // The reviewer may have changed the target: the digest of the first one no longer
+        // If the reviewer changed the target, the digest of the first one no longer
         // describes what was filed, so matching falls back to the target as sent.
-        edited = true;
+        edited = !sameTarget(before, params.target) && (before !== undefined || params.target !== undefined);
       }
     }
     params.idempotencyKey = idempotencyKey ?? randomUUID();

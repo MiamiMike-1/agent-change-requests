@@ -72,11 +72,12 @@ export interface UpstreamLink {
 
 /**
  * Whether a relayed request is also counted on another scorecard (SEP section 13). A link
- * from before 0.16.0 is recognized by its ref: an endpoint's holds the ticket.
+ * from before 0.16.0 is recognized by its ref: an endpoint's is the request id and the
+ * ticket with a space between, whatever the ticket looks like, and it has no public link.
  */
 export function countedUpstream(link: UpstreamLink | undefined): boolean {
   if (!link) return false;
-  return link.scored ?? /^\S+ crt_/.test(link.ref);
+  return link.scored ?? (link.url === undefined && /^\S+ \S+$/.test(link.ref));
 }
 
 export interface Attempt {

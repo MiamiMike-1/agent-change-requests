@@ -169,7 +169,7 @@ describe("computeServerScorecard", () => {
       // Forwarded to a maintainers' endpoint by 0.16 or later.
       shipped("a", "user_a", { upstream: { extension: ext, ref: "crq_1 crt_x", forwardedAt: at, scored: true } }),
       // Forwarded to an endpoint before 0.16: recognized by the ticket in its ref.
-      shipped("b", "user_a", { upstream: { extension: ext, ref: "crq_2 crt_0123456789abcdef0123456789abcdef", forwardedAt: at } }),
+      shipped("b", "user_a", { upstream: { extension: ext, ref: "crq_2 tkt-0123456789abcdef", forwardedAt: at } }),
       // Mirrored to an issue tracker, before and after 0.16: counted nowhere else.
       shipped("c", "user_a", { upstream: { extension: ext, ref: "example-org/repo#3", forwardedAt: at } }),
       shipped("d", "user_a", { upstream: { extension: ext, ref: "example-org/repo#4", forwardedAt: at, scored: false } }),

@@ -6,7 +6,7 @@
  */
 import { ChangeRequestError } from "./errors.js";
 import { isTerminal } from "./lifecycle.js";
-import { pickImpact, pickTarget } from "./validate.js";
+import { LIMITS, pickImpact, pickTarget } from "./validate.js";
 import { compareVersions } from "./versions.js";
 import type { ChangeRequestService } from "./service.js";
 import { SPEC_VERSION } from "./types.js";
@@ -25,7 +25,10 @@ export interface UpstreamRequest {
   target?: Target;
   failureMode?: string;
   impact?: Impact;
-  /** The relaying server's name, so maintainers can see where requests come from. */
+  /**
+   * The relaying server's name, present only when its operator set serverName. Sinks send
+   * it as a label so maintainers can see where requests come from.
+   */
   server?: string;
   submittedAt: string;
 }
@@ -138,7 +141,11 @@ export interface UpstreamRelayOptions {
    * the change requests extension under another vendor's prefix.
    */
   extensionId?: string;
-  /** Shown to maintainers as the relaying server. */
+  /**
+   * A name for this server, sent to the maintainers with each relayed request as
+   * relayedBy (SEP section 3). Leave it out, the default, to relay without saying who
+   * you are: nothing that names this server is then sent.
+   */
   serverName?: string;
   /**
    * Most requests to forward in 24 hours, across all principals. Default 20. Requests
@@ -534,8 +541,10 @@ export class ChangeRequestsEndpointSink implements UpstreamSink {
       title: request.title,
       description: request.description,
       // The same request always carries the same key, so a retried forward files once.
-      idempotencyKey: `relay:${request.server ?? ""}:${request.requestId}:${request.submittedAt}`.slice(0, 200),
+      // The key names no server: a label goes in relayedBy, and only when the operator set one.
+      idempotencyKey: `relay:${request.requestId}:${request.submittedAt}`.slice(0, 200),
     };
+    if (request.server) params.relayedBy = request.server.slice(0, LIMITS.relayedBy);
     if (request.target) params.target = request.target;
     if (request.failureMode !== undefined) params.failureMode = request.failureMode;
     if (request.impact) params.impact = request.impact;

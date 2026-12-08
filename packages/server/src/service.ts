@@ -329,6 +329,7 @@ export class ChangeRequestService {
     if (params.failureMode !== undefined) record.failureMode = params.failureMode;
     if (params.impact) record.impact = pickImpact(params.impact);
     if (params.acceptanceTests) record.acceptanceTests = params.acceptanceTests;
+    if (params.relayedBy) record.relayedBy = params.relayedBy;
     if (ticket) {
       record.anonymous = true;
       record.ticket = ticket;

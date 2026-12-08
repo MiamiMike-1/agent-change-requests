@@ -11,6 +11,7 @@ export const LIMITS = {
   note: 1000,
   message: 1000,
   summary: 500,
+  relayedBy: 100,
 } as const;
 
 const TARGET_TYPES = ["tool", "resource", "prompt", "server", "extension"];
@@ -119,6 +120,7 @@ export function validateSubmit(input: unknown, options: ValidateOptions): Submit
   }
 
   optionalString(input.failureMode, "failureMode", 200);
+  optionalString(input.relayedBy, "relayedBy", LIMITS.relayedBy);
 
   if (input.impact !== undefined) {
     if (!isObject(input.impact)) fail("impact must be an object.");

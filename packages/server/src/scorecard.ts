@@ -1,4 +1,4 @@
-import type { ChangeRequestRecord, Evidence, Gap, InitiatedBy, RequesterRelationship, Stage } from "./types.js";
+import type { ChangeRequestRecord, Evidence, Gap, InitiatedBy, RequesterRelationship, Stage, TargetType } from "./types.js";
 
 const HOUR_MS = 60 * 60 * 1000;
 const GAP_FOLLOW_UP_MS = 30 * 60 * 1000;
@@ -268,6 +268,17 @@ export interface ServerScorecard {
   };
   /** Eligible shipped requests whose requester reported using the change. */
   adopted: number;
+  /**
+   * Requests and shipped requests by what they are about: the target type, or unspecified
+   * for a request that named no target. Separates requests about this server (tool,
+   * resource, prompt, server) from requests about an extension.
+   */
+  byTarget: Partial<Record<TargetType | "unspecified", { requests: number; shipped: number }>>;
+  /**
+   * Requests this server passed on to an extension's maintainers. Each is also counted on
+   * the maintainers' own scorecard, so a reader adding scorecards up counts it once.
+   */
+  relayed: number;
 }
 
 export interface ServerScorecardOptions {
@@ -300,6 +311,12 @@ export function computeServerScorecard(records: ChangeRequestRecord[], options: 
   }
   const byStatus: ServerScorecard["byStatus"] = {};
   for (const r of records) byStatus[r.status] = (byStatus[r.status] ?? 0) + 1;
+  const byTarget: ServerScorecard["byTarget"] = {};
+  for (const r of records) {
+    const entry = (byTarget[r.target?.type ?? "unspecified"] ??= { requests: 0, shipped: 0 });
+    entry.requests += 1;
+    if (r.status === "shipped") entry.shipped += 1;
+  }
   const nowDate = options.now?.() ?? new Date();
   const waiting = eligible
     .filter((r) => latest(r) === undefined)
@@ -330,6 +347,8 @@ export function computeServerScorecard(records: ChangeRequestRecord[], options: 
       unconfirmedDays: { median: waiting.length ? Math.floor(median(waiting)!) : null, oldest: waiting.length ? Math.max(...waiting) : null },
     },
     adopted: eligible.filter((r) => r.stages.adopted !== undefined).length,
+    byTarget,
+    relayed: records.filter((r) => r.upstream !== undefined).length,
   };
 }
 

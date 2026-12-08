@@ -1,5 +1,26 @@
 # Changelog
 
+## Requests by target, and a relay label the operator chooses (December 8, 2026)
+
+A request to the maintainers asked for a way to tell requests about an extension from requests about each server, and to add scorecards up across servers. Each server's count mixed the two, a relayed request sat on two scorecards with nothing saying so, and the relay sent its server's name inside the idempotency key although the SEP says an endpoint cannot tell relays apart.
+
+**SEP** (revision `2026.12.08`)
+
+- Section 13: the scorecard should carry `byTarget`, requests and shipped requests by target type, and `relayed`, the number passed on to an extension's maintainers. A maintainers' endpoint's scorecard covers everything it received, relayed or direct. A reader adding scorecards together counts a relayed request once. The result never names a relaying server.
+- Section 3: a relaying server may send `relayedBy`, a name its operator chose, and must not name itself anywhere else in the copy. The default is none. An endpoint must not require it, return it to callers, put it in the scorecard, or treat it as an identity.
+- Security Implications and Open Questions updated to match. Whether a relay should be able to prove which server it is stays open.
+
+**Server package 0.15.0**
+
+- `serverScorecard()` returns `byTarget` and `relayed`, and the scorecard tool's text shows both.
+- `ChangeRequestsEndpointSink` no longer puts `serverName` in the idempotency key. It sends it as `relayedBy`, and only when `serverName` is set.
+- `submit` accepts `relayedBy` (at most 100 characters) and keeps it on the stored record. No caller reads it back. The `change_requests_submit` tool does not take it.
+- `SPEC_VERSION` is `2026.12.08`.
+
+**Client package 0.7.4**
+
+- Types for `byTarget` and `relayed` on the scorecard. No change in behavior.
+
 ## Duplicates follow the original (December 5, 2026)
 
 The maintainers were asked to mark requests duplicate and found the status hard to use. The spec listed `duplicate`, but only a `received` request could become one, and a requester whose request was merged never learned what became of it: the original belongs to someone else, so it cannot be read. A relaying server was worse off, because the package reported a duplicate upstream to its requester as declined.

@@ -556,11 +556,27 @@ describe("ChangeRequestsEndpointSink", () => {
     expect(relayLabel(" \n ")).toBeUndefined();
     expect(relayKey(base)).not.toBe(relayKey({ ...base, title: "B" }));
     expect(relayKey(base)).toMatch(/^relay:[0-9a-f]{64}$/);
-    expect(String(sent[0]!.idempotencyKey)).toBe(relayKey({ requestId: a.requestId, kind: "friction", title: "Labelled", description: "Ping @someone: the line sits after a long table.", target: { type: "extension", name: "com.example/change-requests", component: "spec" }, submittedAt: (await service.recordOf(a.requestId)).createdAt }));
+    // The relay's own key is random and kept with the request: the requester, who knows
+    // every field of their own request, cannot work it out and claim the relay's ticket.
+    const kept = (await service.recordOf(a.requestId)).relayKey;
+    expect(kept).toMatch(/^relay:[0-9a-f]{64}$/);
+    expect(String(sent[0]!.idempotencyKey)).toBe(kept);
+    expect(kept).not.toBe(relayKey({ requestId: a.requestId, kind: "friction", title: "Labelled", description: "Ping @someone: the line sits after a long table.", target: { type: "extension", name: "com.example/change-requests", component: "spec" }, submittedAt: (await service.recordOf(a.requestId)).createdAt }));
+    expect(await service.relayKeyFor(a.requestId)).toBe(kept);
+    expect(JSON.stringify(await service.get("user_a", a.requestId))).not.toContain(kept!);
+    expect(JSON.stringify(await service.list("user_a"))).not.toContain("relay:");
     // A long name is cut on a whole character, never through an emoji.
     expect(relayLabel(`${"x".repeat(99)}😀`)).toBe("x".repeat(99));
     expect(relayLabel(`${"x".repeat(98)}😀`)).toBe(`${"x".repeat(98)}😀`);
-    await expect(upstream.submit(null, { kind: "feature_request", title: "Half", description: "Bad label.", idempotencyKey: "h1", relayedBy: "x\ud83d" })).rejects.toThrow("well-formed");
+    // A label the endpoint cannot keep is dropped, and the request is still taken: a relay
+    // on an older version may send one cut through an emoji or ending in a line break.
+    const labelOf = async (title: string) => (await upstream.listAll()).items.find((r) => r.title === title)!.relayedBy;
+    const odd = { kind: "feature_request", description: "Odd label." };
+    await upstream.submit(null, { ...odd, title: "Half", idempotencyKey: "h1", relayedBy: "x\ud83d" });
+    await upstream.submit(null, { ...odd, title: "Two lines", idempotencyKey: "h2", relayedBy: "Example\nMCP" });
+    await upstream.submit(null, { ...odd, title: "Long", idempotencyKey: "h3", relayedBy: "x".repeat(101) });
+    await upstream.submit(null, { ...odd, title: "Edges", idempotencyKey: "h4", relayedBy: "\nExample\t" });
+    expect([await labelOf("Half"), await labelOf("Two lines"), await labelOf("Long"), await labelOf("Edges")]).toEqual([undefined, undefined, undefined, "Example"]);
 
     // A blank name is no name, and the label is one trimmed line.
     const blank = new UpstreamRelay({ service, sinks: { [EXT]: new ChangeRequestsEndpointSink({ call: spy }) }, serverName: "  " });
@@ -570,8 +586,6 @@ describe("ChangeRequestsEndpointSink", () => {
     const direct = { kind: "feature_request", title: "Direct", description: "Filed here.", idempotencyKey: "d1" };
     await upstream.submit(null, { ...direct, relayedBy: "  Example MCP  " });
     expect((await upstream.listAll()).items.find((r) => r.title === "Direct")!.relayedBy).toBe("Example MCP");
-    await expect(upstream.submit(null, { ...direct, idempotencyKey: "d2", relayedBy: "Example\nMCP" })).rejects.toThrow("one line");
-    await expect(upstream.submit(null, { ...direct, idempotencyKey: "d4", relayedBy: "\nExample\t" })).rejects.toThrow("one line");
     // The caller's own object is left as it was, even a frozen one.
     const frozen = Object.freeze({ ...direct, idempotencyKey: "d5", title: "Frozen", relayedBy: " Example " });
     await upstream.submit(null, frozen);

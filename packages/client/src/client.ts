@@ -439,17 +439,18 @@ export class ChangeRequestsClient {
     const draft: SubmitParams = { ...rest };
     if (acceptanceTests && settings.acceptanceTests) draft.acceptanceTests = acceptanceTests;
 
-    let edited = false;
     let { params, findings } = redactSubmission(draft, this.options.redaction);
+    // The digest the ledger keeps is of the target as named before redaction. A reviewer
+    // who names another target has named it unredacted too, so the digest follows theirs.
+    let filedTargetKey = targetKey;
     if (this.options.review && (this.options.reviewAll || findings.length > 0)) {
+      const shown = params.target;
       const verdict = await this.options.review(params, findings);
       if (verdict === false) return { submitted: false, reason: "cancelled" };
       if (verdict !== true) {
-        const before = params.target;
+        const same = (!shown && !verdict.target) || sameTarget(verdict.target, shown);
+        if (!same) filedTargetKey = targetKeyOf(verdict.target);
         ({ params, findings } = redactSubmission(verdict, this.options.redaction));
-        // If the reviewer changed the target, the digest of the first one no longer
-        // describes what was filed, so matching falls back to the target as sent.
-        edited = !sameTarget(before, params.target) && (before !== undefined || params.target !== undefined);
       }
     }
     params.idempotencyKey = idempotencyKey ?? randomUUID();
@@ -461,7 +462,7 @@ export class ChangeRequestsClient {
     fresh.submissions[day] = (fresh.submissions[day] ?? 0) + 1;
     const entry: LedgerEntry = { requestId: result.requestId, title: params.title, status: result.status, submittedAt: at, updatedAt: at, fingerprint };
     if (params.target) entry.target = params.target;
-    if (targetKey && !edited) entry.targetKey = targetKey;
+    if (filedTargetKey) entry.targetKey = filedTargetKey;
     // Keep the tests as sent, so the client re-runs exactly what the server stored.
     if (params.acceptanceTests) entry.acceptanceTests = params.acceptanceTests;
     // Anonymous submissions: the ticket is the only way back to the request (SEP section 3).

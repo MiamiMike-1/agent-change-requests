@@ -341,6 +341,11 @@ describe("client-side controls", () => {
     expect(await cr.submit(about("list_invoices", "Filed about the wrong tool"))).toMatchObject({ submitted: true });
     expect(await cr.submit(about("pay_invoice", "Paying fails twice"))).toMatchObject({ reason: "possible_duplicate" });
     expect(await cr.submit(about("list_invoices", "Listing is slow"))).toMatchObject({ submitted: true });
+    // A reviewer who names another file is matched by that file, though both redact alike.
+    const moved = await setup({ reviewAll: true, review: (params) => ({ ...params, target: { type: "resource", name: "file:///home/example/right.txt" } }) });
+    const res = (name: string, title: string) => ({ kind: "bug" as const, title, description: "It fails.", target: { type: "resource" as const, name } });
+    expect(await moved.cr.submit(res("file:///home/example/wrong.txt", "Filed about the wrong file"))).toMatchObject({ submitted: true });
+    expect(await moved.cr.submit(res("file:///home/example/right.txt", "The right file again"))).toMatchObject({ reason: "possible_duplicate" });
     // A reviewer who changes only the words leaves the target, and its digest, alone.
     const words = await setup({ reviewAll: true, review: (params) => ({ ...params, title: `${params.title}, edited` }) });
     const file = (title: string) => ({ kind: "bug" as const, title, description: "It fails.", target: { type: "resource" as const, name: "file:///home/example/report.txt" } });

@@ -34,6 +34,7 @@ export {
   type ScorecardNumbers,
   type ScorecardOptions,
   type ServerScorecard,
+  type TargetCount,
   type ServerScorecardOptions,
 } from "./scorecard.js";
 export {

@@ -131,16 +131,19 @@ export function validateSubmit(raw: unknown, options: ValidateOptions): SubmitIn
   }
 
   optionalString(input.failureMode, "failureMode", 200);
-  // A label for the maintainers' own view: one short line, trimmed, or nothing at all.
+  // A label for the maintainers' own view: one short line, trimmed, or nothing at all. It
+  // is optional and unverified, so a label that is too long, holds a control character or
+  // line break, or is not well-formed text is dropped. It is never a reason to refuse the
+  // request: a relay on an older version may send one cut through an emoji, or with a
+  // line break at the end.
   if (input.relayedBy !== undefined) {
     if (typeof input.relayedBy !== "string") fail("relayedBy must be a string.");
-    // Checked as sent: a line break or tab at either end is refused too, not trimmed away.
-    if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(input.relayedBy)) fail("relayedBy must be one line with no control characters.");
     const label = input.relayedBy.trim();
-    if (label.length > LIMITS.relayedBy) fail(`relayedBy must be at most ${LIMITS.relayedBy} characters.`);
-    // Half of a surrogate pair cannot be stored as JSON text by every store.
-    if (/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(label)) fail("relayedBy must be well-formed text.");
-    if (label) input.relayedBy = label;
+    const bad =
+      label.length > LIMITS.relayedBy ||
+      /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(label) ||
+      /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(label);
+    if (label && !bad) input.relayedBy = label;
     else delete input.relayedBy;
   }
 

@@ -358,12 +358,12 @@ export class ChangeRequestService {
   private replay(existing: ChangeRequestRecord, params: SubmitInput, anonymous: boolean): SubmitResult {
     if (anonymous) {
       const sent = stableJson([
-        params.kind, params.title, params.description, params.origin ?? "agent",
+        params.kind, params.title, params.description, params.origin ?? "agent", params.about ?? this.inferAbout(params.target),
         params.target ? pickTarget(params.target) : null, params.context ?? null, params.failureMode ?? null,
         params.impact ? pickImpact(params.impact) : null, params.acceptanceTests ?? null,
       ]);
       const stored = stableJson([
-        existing.kind, existing.title, existing.description, existing.origin ?? "agent",
+        existing.kind, existing.title, existing.description, existing.origin ?? "agent", existing.about,
         existing.target ? pickTarget(existing.target) : null, existing.context ?? null, existing.failureMode ?? null,
         existing.impact ? pickImpact(existing.impact) : null, existing.acceptanceTests ?? null,
       ]);
@@ -848,7 +848,8 @@ export class ChangeRequestService {
 
   /**
    * Records where a request was relayed upstream. Does not change status or raise an
-   * update. UpstreamRelay calls it; a builder with its own relay can too.
+   * update. UpstreamRelay calls it; a builder with its own relay can too, and should set
+   * the link's scored to say whether the place keeps a scorecard (see UpstreamLink).
    */
   async setUpstream(requestId: string, link: UpstreamLink): Promise<ChangeRequestRecord> {
     if (typeof link?.ref !== "string" || link.ref.length === 0) {
@@ -857,6 +858,19 @@ export class ChangeRequestService {
     return this.mutate(requestId, (r) => {
       r.upstream = { ...link };
     });
+  }
+
+  /**
+   * The idempotency key for relaying this request, made on first use and then kept. It is
+   * random, so the requester cannot work it out from what they know of their own request.
+   */
+  async relayKeyFor(requestId: string): Promise<string> {
+    const kept = typeof requestId === "string" ? (await this.store.get(requestId))?.relayKey : undefined;
+    if (kept) return kept;
+    const record = await this.mutate(requestId, (r) => {
+      r.relayKey ??= `relay:${randomBytes(32).toString("hex")}`;
+    });
+    return record.relayKey!;
   }
 
   /** The stored record, for the builder side. Checks no owner and does not clear the update. */

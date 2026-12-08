@@ -31,7 +31,11 @@ describe("redaction", () => {
   it("redacts a resource's name and anything else inside target, and keeps identifiers", () => {
     const run = (target: Record<string, unknown>) => redactSubmission({ kind: "bug", title: "t", description: "d", target }, {});
     expect(run({ type: "resource", name: "file:///Users/jane/notes/plan.md" }).params.target).toEqual({ type: "resource", name: "file://<path>" });
-    expect(run({ type: "resource", name: "file:///home/example/Q4(Internal)/jane's forecast.xlsx" }).params.target).toEqual({ type: "resource", name: "file://<path> forecast.xlsx" });
+    expect(run({ type: "resource", name: "file:///home/example/Q4(Internal)/jane's forecast.xlsx" }).params.target).toEqual({ type: "resource", name: "file://<path>" });
+    expect(run({ type: "resource", name: "file:/Users/jane/My Documents/Tax Return.pdf" }).params.target).toEqual({ type: "resource", name: "file://<path>" });
+    // In free text the URI ends at a quote, and a longer scheme that ends in "file" is left alone.
+    const text = redactSubmission({ kind: "bug", title: "t", description: 'Reading {"uri":"file:///home/a/b.txt","limit":5} fails; project-file://x/y is fine' }, {});
+    expect(text.params.description).toBe('Reading {"uri":"file://<path>","limit":5} fails; project-file://x/y is fine');
     expect(run({ type: "resource", name: "/Users/jane/notes/plan.md" }).findings.map((f) => f.path)).toEqual(["target.name"]);
     expect(run({ type: "resource", name: "invoices://2026/12" }).params.target).toEqual({ type: "resource", name: "invoices://2026/12" });
     expect(run({ type: "tool", name: "list_invoices" }).findings).toEqual([]);

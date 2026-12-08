@@ -239,6 +239,13 @@ export interface ChangeRequestRecord {
   /** Set once the request was relayed to an extension's maintainers. */
   upstream?: UpstreamLink;
   /**
+   * The idempotency key this server's relay uses for the request: random, made before the
+   * first forward, and kept so a retry sends the same one. Never returned to a caller: on
+   * an endpoint that takes anonymous callers, the key and the request together return the
+   * relay's ticket.
+   */
+  relayKey?: string;
+  /**
    * The label a relaying server sent with this request, when it sent one (SEP section 3).
    * Unverified. For the maintainers' own view: never returned to callers, never in the scorecard.
    */

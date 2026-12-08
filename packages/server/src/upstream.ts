@@ -31,6 +31,11 @@ export interface UpstreamRequest {
    * it as a label so maintainers can see where requests come from.
    */
   server?: string;
+  /**
+   * The idempotency key for this copy, set by UpstreamRelay: random, and the same on every
+   * retry. A sink that files with an idempotency key should use it.
+   */
+  key?: string;
   submittedAt: string;
 }
 
@@ -244,8 +249,8 @@ export class UpstreamRelay {
     // finds a built-in of Object as if it were a sink.
     this.sinks = new Map(Object.entries(options.sinks));
     this.extensionId = options.extensionId;
-    // A blank name is no name.
-    this.serverName = options.serverName?.trim() || undefined;
+    // A blank name is no name, and every sink gets the cleaned-up one.
+    this.serverName = relayLabel(options.serverName);
     this.onError = options.onError ?? (() => {});
     this.now = options.now ?? (() => new Date());
     this.maxPerDay = options.maxPerDay ?? 20;
@@ -469,8 +474,13 @@ export class UpstreamRelay {
 
     // The name goes only to a maintainers' endpoint, which must keep it to the maintainers
     // (SEP section 3). Any other sink may publish what it is given.
-    const sent = await sink.forward(upstreamRequest(record, sink.scored === true ? this.serverName : undefined));
-    const link: UpstreamLink = { extension, ref: sent.ref, forwardedAt: this.now().toISOString(), scored: sink.scored === true };
+    const copy = upstreamRequest(record, sink.scored === true ? this.serverName : undefined);
+    copy.key = await this.service.relayKeyFor(requestId);
+    const sent = await sink.forward(copy);
+    // A sink that does not say whether its place keeps a scorecard leaves the link without
+    // an answer, and the scorecard then goes by the shape of the ref (see countedUpstream).
+    const link: UpstreamLink = { extension, ref: sent.ref, forwardedAt: this.now().toISOString() };
+    if (typeof sink.scored === "boolean") link.scored = sink.scored;
     if (sent.url) link.url = sent.url;
     await this.service.setUpstream(requestId, link);
 
@@ -499,7 +509,11 @@ export class UpstreamRelay {
     // its identifier is approved, so a request about it may name a prefix with no sink.
     // Only that case falls back: a request that names some other extension stays with it,
     // whatever the caller put in "about".
-    const alias = named === undefined || named === "change-requests" || named.endsWith("/change-requests");
+    const name = named?.trim().toLowerCase();
+    const alias =
+      name === undefined ||
+      name.endsWith("/change-requests") ||
+      ["change-requests", "change_requests", "agent-change-requests", "agent change requests"].includes(name);
     if (record.about === "spec" && alias) return this.extensionId;
     return named;
   }
@@ -519,15 +533,13 @@ export interface ChangeRequestsEndpointSinkOptions {
 }
 
 /**
- * Relays to an endpoint that itself speaks this extension and accepts anonymous
- * callers (SEP section 3). The relaying server needs no account or credential there:
- * it submits anonymously, keeps the ticket, and reads the answer with it.
- */
-/**
- * The key a relayed copy carries. The same request always gets the same key, so a retried
- * forward files once. It is a digest of the request itself, so it names no server, and two
- * relays whose local ids happen to match do not share a key unless they forward the same
- * request in every field, which the endpoint may rightly treat as one.
+ * A key for a relayed copy made from the request itself, for a sink used without
+ * UpstreamRelay. The same request always gets the same key, and it names no server.
+ *
+ * Anyone who knows the request can work this key out, the original requester included, and
+ * on an endpoint that takes anonymous callers the key and the request together return the
+ * ticket. UpstreamRelay therefore sends a random key it keeps with the request
+ * (UpstreamRequest.key), and ChangeRequestsEndpointSink uses that one when it is there.
  */
 export function relayKey(request: UpstreamRequest): string {
   const parts = [
@@ -555,6 +567,11 @@ export function relayLabel(name: string | undefined): string | undefined {
   return label.trim() || undefined;
 }
 
+/**
+ * Relays to an endpoint that itself speaks this extension and accepts anonymous
+ * callers (SEP section 3). The relaying server needs no account or credential there:
+ * it submits anonymously, keeps the ticket, and reads the answer with it.
+ */
 export class ChangeRequestsEndpointSink implements UpstreamSink {
   readonly scored = true;
   private readonly send: UpstreamCall;
@@ -589,7 +606,7 @@ export class ChangeRequestsEndpointSink implements UpstreamSink {
       kind: request.kind,
       title: request.title,
       description: request.description,
-      idempotencyKey: relayKey(request),
+      idempotencyKey: request.key ?? relayKey(request),
     };
     const label = relayLabel(request.server);
     if (label) params.relayedBy = label;

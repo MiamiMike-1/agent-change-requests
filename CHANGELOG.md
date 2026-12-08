@@ -20,7 +20,7 @@ Reviews of the change below found that `relayed` alone could not do its job. A r
 - The relay's idempotency key is a digest of the request (`relayKey`), target, failure mode and impact included, so two relays whose local ids match no longer share a key.
 - `serverName` is given only to a sink that is a maintainers' endpoint (`scored`). A sink of your own that may publish what it gets no longer receives it. A name with a line break or control character is cleaned up before it is sent, so it cannot make the endpoint refuse every forward.
 - `submit` no longer changes the object it is given, and refuses a `relayedBy` with a control character at either end.
-- An anonymous retry gets the first result, with its ticket, only when every field of the request matches the first one, also when two submits with one key race. A different request under a used key is refused with `invalid_params`. Before this, any anonymous caller who sent a key someone else had used received that caller's ticket.
+- An anonymous retry gets the first result, with its ticket, only when every field of the request but `relayedBy` matches the first one, also when two submits with one key race. A different request under a used key is refused with `invalid_params`. Before this, any anonymous caller who sent a key someone else had used received that caller's ticket.
 - A request that names some other extension is no longer relayed to the change requests maintainers because it says `about: "spec"`. Only a request with no extension target, or one that names the change requests extension under any vendor prefix, falls back to `extensionId`.
 - `SPEC_VERSION` is `2026.12.08.1`.
 

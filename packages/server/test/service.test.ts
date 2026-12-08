@@ -151,6 +151,8 @@ describe("anonymous retries", () => {
     expect(await reason(service.submit(null, { ...base, target: { type: "tool", name: "pay_invoice" } }))).toBe("invalid_params");
     expect(await reason(service.submit(null, base))).toBe("invalid_params");
     expect(await service.submit(null, { ...base, target: { name: "list_invoices", type: "tool" } })).toMatchObject({ ticket: filed.ticket, replayed: true });
+    // The relay label is not part of the request: a retry after it changed still replays.
+    expect(await service.submit(null, { ...base, target: { type: "tool", name: "list_invoices" }, relayedBy: "Example MCP" })).toMatchObject({ ticket: filed.ticket, replayed: true });
   });
 
   it("checks a retry that loses a race to store the same key, too", async () => {

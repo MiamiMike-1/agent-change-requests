@@ -352,19 +352,20 @@ export class ChangeRequestService {
    * The answer to a repeated idempotency key. Anonymous callers share one principal, so a
    * key alone does not show that a retry comes from the caller who filed. The first result
    * carries that caller's ticket, so it goes only to someone who sends the whole request
-   * again: every field, not only its words.
+   * again: every field, not only its words. relayedBy is left out: it is a label, not part
+   * of the request, and a relay whose operator changed it must still be able to retry.
    */
   private replay(existing: ChangeRequestRecord, params: SubmitInput, anonymous: boolean): SubmitResult {
     if (anonymous) {
       const sent = stableJson([
         params.kind, params.title, params.description, params.origin ?? "agent",
         params.target ? pickTarget(params.target) : null, params.context ?? null, params.failureMode ?? null,
-        params.impact ? pickImpact(params.impact) : null, params.acceptanceTests ?? null, params.relayedBy ?? null,
+        params.impact ? pickImpact(params.impact) : null, params.acceptanceTests ?? null,
       ]);
       const stored = stableJson([
         existing.kind, existing.title, existing.description, existing.origin,
         existing.target ? pickTarget(existing.target) : null, existing.context ?? null, existing.failureMode ?? null,
-        existing.impact ? pickImpact(existing.impact) : null, existing.acceptanceTests ?? null, existing.relayedBy ?? null,
+        existing.impact ? pickImpact(existing.impact) : null, existing.acceptanceTests ?? null,
       ]);
       if (sent !== stored) {
         throw new ChangeRequestError("invalid_params", "This idempotency key was used for a different request. Send a new key.");

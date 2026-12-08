@@ -3,7 +3,7 @@ import { ChangeRequestError } from "./errors.js";
 import { canTransition, isTerminal } from "./lifecycle.js";
 import { computeScorecard, computeServerScorecard, type Scorecard, type ScorecardOptions, type ServerScorecard, type ServerScorecardOptions } from "./scorecard.js";
 import { decodeCursor, encodeCursor, isChangeFeedStore, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, type ChangeFeedStore, type ChangeRequestStore } from "./store.js";
-import { LIMITS, pickImpact, pickTarget, validateChange, validateConfirmTests, validateSubmit } from "./validate.js";
+import { LIMITS, pickImpact, pickTarget, stableJson, validateChange, validateConfirmTests, validateSubmit } from "./validate.js";
 import { compareVersions as defaultCompareVersions, type CompareVersions } from "./versions.js";
 import {
   EVIDENCE,
@@ -17,6 +17,7 @@ import {
   type ChangesQuery,
   type ChangeType,
   type ChangeRequestRecord,
+  type SubmitInput,
   type Evidence,
   type InitiatedBy,
   type RequesterRelationship,
@@ -280,15 +281,7 @@ export class ChangeRequestService {
     const params = validateSubmit(input, { kinds: this.kinds, acceptanceTests: this.acceptanceTests });
 
     const existing = await this.store.findByIdempotencyKey(who, params.idempotencyKey);
-    if (existing) {
-      // Anonymous callers share one principal, so a key alone does not show that a retry
-      // comes from the caller who filed. The first result carries that caller's ticket,
-      // so it goes only to someone who also sends the same request.
-      if (anonymous && (existing.kind !== params.kind || existing.title !== params.title || existing.description !== params.description)) {
-        throw new ChangeRequestError("invalid_params", "This idempotency key was used for a different request. Send a new key.");
-      }
-      return { ...existing.firstResult, replayed: true };
-    }
+    if (existing) return this.replay(existing, params, anonymous);
 
     const now = this.now();
     const cap = anonymous ? this.anonymousDailyCap : this.dailyCap;
@@ -348,11 +341,36 @@ export class ChangeRequestService {
     } catch (error) {
       // A concurrent submit with the same key won the race: return its answer.
       const raced = await this.store.findByIdempotencyKey(who, params.idempotencyKey);
-      if (raced) return { ...raced.firstResult, replayed: true };
+      if (raced) return this.replay(raced, params, anonymous);
       throw error;
     }
     await this.emit({ type: "submitted", requestId, principal: who, status: "received", at });
     return { ...record.firstResult };
+  }
+
+  /**
+   * The answer to a repeated idempotency key. Anonymous callers share one principal, so a
+   * key alone does not show that a retry comes from the caller who filed. The first result
+   * carries that caller's ticket, so it goes only to someone who sends the whole request
+   * again: every field, not only its words.
+   */
+  private replay(existing: ChangeRequestRecord, params: SubmitInput, anonymous: boolean): SubmitResult {
+    if (anonymous) {
+      const sent = stableJson([
+        params.kind, params.title, params.description, params.origin ?? "agent",
+        params.target ? pickTarget(params.target) : null, params.context ?? null, params.failureMode ?? null,
+        params.impact ? pickImpact(params.impact) : null, params.acceptanceTests ?? null, params.relayedBy ?? null,
+      ]);
+      const stored = stableJson([
+        existing.kind, existing.title, existing.description, existing.origin,
+        existing.target ? pickTarget(existing.target) : null, existing.context ?? null, existing.failureMode ?? null,
+        existing.impact ? pickImpact(existing.impact) : null, existing.acceptanceTests ?? null, existing.relayedBy ?? null,
+      ]);
+      if (sent !== stored) {
+        throw new ChangeRequestError("invalid_params", "This idempotency key was used for a different request. Send a new key.");
+      }
+    }
+    return { ...existing.firstResult, replayed: true };
   }
 
   /**

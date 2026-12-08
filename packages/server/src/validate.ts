@@ -82,8 +82,19 @@ export interface ValidateOptions {
  * Checks a submission against SEP section 3. Throws ChangeRequestError on the first problem.
  * An unrecognized failureMode is accepted and stored unchanged, as the spec requires.
  */
-export function validateSubmit(input: unknown, options: ValidateOptions): SubmitInput {
-  if (!isObject(input)) fail("The request must be an object.");
+/** JSON text with every object's keys in order, so two equal values give equal text. */
+export function stableJson(value: unknown): string {
+  return JSON.stringify(value, (_key, inner) =>
+    inner && typeof inner === "object" && !Array.isArray(inner)
+      ? Object.fromEntries(Object.entries(inner as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+      : inner,
+  );
+}
+
+export function validateSubmit(raw: unknown, options: ValidateOptions): SubmitInput {
+  if (!isObject(raw)) fail("The request must be an object.");
+  // A copy, so that normalizing a field never changes, or fails on, the caller's object.
+  const input: Record<string, unknown> = { ...raw };
 
   if (typeof input.kind !== "string" || !(options.kinds as readonly string[]).includes(input.kind)) {
     throw new ChangeRequestError(
@@ -123,9 +134,10 @@ export function validateSubmit(input: unknown, options: ValidateOptions): Submit
   // A label for the maintainers' own view: one short line, trimmed, or nothing at all.
   if (input.relayedBy !== undefined) {
     if (typeof input.relayedBy !== "string") fail("relayedBy must be a string.");
+    // Checked as sent: a line break or tab at either end is refused too, not trimmed away.
+    if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(input.relayedBy)) fail("relayedBy must be one line with no control characters.");
     const label = input.relayedBy.trim();
     if (label.length > LIMITS.relayedBy) fail(`relayedBy must be at most ${LIMITS.relayedBy} characters.`);
-    if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(label)) fail("relayedBy must be one line with no control characters.");
     // Half of a surrogate pair cannot be stored as JSON text by every store.
     if (/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(label)) fail("relayedBy must be well-formed text.");
     if (label) input.relayedBy = label;

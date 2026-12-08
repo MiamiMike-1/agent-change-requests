@@ -68,7 +68,16 @@ describe("UpstreamRelay", () => {
     expect(link?.ref).toBe("o/r#1");
     expect(sink.forwarded).toHaveLength(1);
     const sent = sink.forwarded[0]!;
-    expect(sent.server).toBe("Example");
+    // A sink that is not a maintainers' endpoint may publish what it gets: no name for it.
+    expect(sent).not.toHaveProperty("server");
+    class EndpointLike extends FakeSink {
+      readonly scored = true;
+    }
+    const endpoint = new EndpointLike();
+    const named = new UpstreamRelay({ service, sinks: { [EXT]: endpoint }, serverName: "Example" });
+    const again = await service.submit("user_a", specRequest({ idempotencyKey: "named-1", title: "Another one" }));
+    await named.forward(again.requestId);
+    expect(endpoint.forwarded[0]!.server).toBe("Example");
     expect(JSON.stringify(sent)).not.toContain("user_a");
     expect(JSON.stringify(sent)).not.toContain("Secret workaround");
     expect(sent).not.toHaveProperty("context");
@@ -536,9 +545,18 @@ describe("ChangeRequestsEndpointSink", () => {
     // and times match still get different keys for different requests.
     const base = { requestId: "crq_1", kind: "bug" as const, title: "A", description: "First.", submittedAt: "2026-01-01T00:00:00.000Z" };
     expect(relayKey(base)).toBe(relayKey({ ...base, server: "Example MCP" }));
+    // Two relays whose ids and words match but whose targets differ do not share a key.
+    const targeted = { ...base, target: { type: "extension" as const, name: "com.example/change-requests", component: "Section 3" } };
+    expect(relayKey(targeted)).not.toBe(relayKey(base));
+    expect(relayKey(targeted)).not.toBe(relayKey({ ...targeted, target: { ...targeted.target, component: "Section 13" } }));
+    expect(relayKey(targeted)).toBe(relayKey({ ...targeted, target: { component: "Section 3", name: "com.example/change-requests", type: "extension" as const } }));
+    // A name the receiver would refuse is cleaned up, not sent as it is.
+    expect(relayLabel("Example\nMCP\t ")).toBe("Example MCP");
+    expect(relayLabel("Half\ud83d")).toBe("Half");
+    expect(relayLabel(" \n ")).toBeUndefined();
     expect(relayKey(base)).not.toBe(relayKey({ ...base, title: "B" }));
     expect(relayKey(base)).toMatch(/^relay:[0-9a-f]{64}$/);
-    expect(String(sent[0]!.idempotencyKey)).toBe(relayKey({ requestId: a.requestId, kind: "friction", title: "Labelled", description: "Ping @someone: the line sits after a long table.", submittedAt: (await service.recordOf(a.requestId)).createdAt }));
+    expect(String(sent[0]!.idempotencyKey)).toBe(relayKey({ requestId: a.requestId, kind: "friction", title: "Labelled", description: "Ping @someone: the line sits after a long table.", target: { type: "extension", name: "com.example/change-requests", component: "spec" }, submittedAt: (await service.recordOf(a.requestId)).createdAt }));
     // A long name is cut on a whole character, never through an emoji.
     expect(relayLabel(`${"x".repeat(99)}😀`)).toBe("x".repeat(99));
     expect(relayLabel(`${"x".repeat(98)}😀`)).toBe(`${"x".repeat(98)}😀`);
@@ -553,6 +571,11 @@ describe("ChangeRequestsEndpointSink", () => {
     await upstream.submit(null, { ...direct, relayedBy: "  Example MCP  " });
     expect((await upstream.listAll()).items.find((r) => r.title === "Direct")!.relayedBy).toBe("Example MCP");
     await expect(upstream.submit(null, { ...direct, idempotencyKey: "d2", relayedBy: "Example\nMCP" })).rejects.toThrow("one line");
+    await expect(upstream.submit(null, { ...direct, idempotencyKey: "d4", relayedBy: "\nExample\t" })).rejects.toThrow("one line");
+    // The caller's own object is left as it was, even a frozen one.
+    const frozen = Object.freeze({ ...direct, idempotencyKey: "d5", title: "Frozen", relayedBy: " Example " });
+    await upstream.submit(null, frozen);
+    expect(frozen.relayedBy).toBe(" Example ");
     await upstream.submit(null, { ...direct, idempotencyKey: "d3", title: "Blank label", relayedBy: "   " });
     expect((await upstream.listAll()).items.find((r) => r.title === "Blank label")!.relayedBy).toBeUndefined();
   });

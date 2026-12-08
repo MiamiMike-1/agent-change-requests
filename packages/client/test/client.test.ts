@@ -133,7 +133,6 @@ describe("the loop, end to end", () => {
       reason: "possible_duplicate",
       matches: [{ requestId, title: gap.title, status: "received" }],
     });
-
     // The change ships.
     state.fixed = true;
     await service.transition(requestId, { status: "shipped", version: "1.1.0", resolution: { availability: "all", workaroundObsolete: true } });
@@ -317,6 +316,17 @@ describe("client-side controls", () => {
     expect(seen.updates).toBe(0);
     expect(seen.result.content).toHaveLength(1);
     expect(seen.inbox).toBeUndefined();
+  });
+
+  it("still points out a second request about a target whose name redaction changed", async () => {
+    // A different target that redacts to the same text is not mistaken for it.
+    const { cr, service } = await setup();
+    const about = (name: string, title: string) => ({ kind: "bug" as const, title, description: "Reading it fails.", target: { type: "resource" as const, name } });
+    const file = await cr.submit(about("file:///home/example/report.txt", "The report cannot be read"));
+    if (!file.submitted) throw new Error("expected a submission");
+    expect((await service.recordOf(file.result.requestId)).target).toEqual({ type: "resource", name: "file://<path>" });
+    expect(await cr.submit(about("file:///home/example/report.txt", "The report is cut short"))).toMatchObject({ reason: "possible_duplicate" });
+    expect(await cr.submit(about("file:///home/example/other.txt", "Another file fails"))).toMatchObject({ submitted: true });
   });
 
   it("caps submissions per day", async () => {

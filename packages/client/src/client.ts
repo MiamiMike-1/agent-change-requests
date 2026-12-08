@@ -238,6 +238,12 @@ function fingerprintOf(input: SubmitParams): string {
   return createHash("sha256").update([input.kind, norm(input.title), norm(input.description), target].join("\n")).digest("hex").slice(0, 32);
 }
 
+/** A digest of the target as the caller named it. The ledger keeps this, not a private name. */
+function targetKeyOf(target: SubmitParams["target"]): string | undefined {
+  if (!target) return undefined;
+  return createHash("sha256").update([target.type, target.name ?? "", target.component ?? ""].join("\n")).digest("hex").slice(0, 32);
+}
+
 function sameTarget(a: SubmitParams["target"], b: LedgerEntry["target"]): boolean {
   if (!a || !b) return false;
   return a.type === b.type && (a.name ?? "") === (b.name ?? "") && (a.component ?? "") === (b.component ?? "");
@@ -413,7 +419,12 @@ export class ChangeRequestsClient {
     // An exact retry is suppressed. A different request about the same target is only
     // pointed out: two problems can share a tool, so the caller decides.
     const fingerprint = fingerprintOf(input);
-    const open = await this.openRequests(data, (e) => e.fingerprint === fingerprint || sameTarget(input.target, e.target));
+    // Redaction may have changed the target the ledger holds, so match on its digest.
+    const targetKey = targetKeyOf(input.target);
+    const open = await this.openRequests(
+      data,
+      (e) => e.fingerprint === fingerprint || (e.targetKey !== undefined ? e.targetKey === targetKey : sameTarget(input.target, e.target)),
+    );
     const retry = open.find((o) => o.entry.fingerprint === fingerprint);
     if (retry) return { submitted: false, reason: "already_filed", requestId: retry.status.requestId, status: retry.status.status };
     if (open.length > 0 && !options.newProblem) {
@@ -443,6 +454,7 @@ export class ChangeRequestsClient {
     fresh.submissions[day] = (fresh.submissions[day] ?? 0) + 1;
     const entry: LedgerEntry = { requestId: result.requestId, title: params.title, status: result.status, submittedAt: at, updatedAt: at, fingerprint };
     if (params.target) entry.target = params.target;
+    if (targetKey) entry.targetKey = targetKey;
     // Keep the tests as sent, so the client re-runs exactly what the server stored.
     if (params.acceptanceTests) entry.acceptanceTests = params.acceptanceTests;
     // Anonymous submissions: the ticket is the only way back to the request (SEP section 3).

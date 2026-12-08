@@ -145,6 +145,24 @@ describe("anonymous retries", () => {
     const other = request({ idempotencyKey: "shared-key", title: "A different request entirely" });
     expect(await reason(service.submit(null, other))).toBe("invalid_params");
     expect((await service.listAll()).items).toHaveLength(1);
+    // The same words about a different target, or with different tests, is a different request.
+    const base = { kind: "bug", title: "Same words", description: "Same description.", idempotencyKey: "k2" };
+    const filed = await service.submit(null, { ...base, target: { type: "tool", name: "list_invoices" } });
+    expect(await reason(service.submit(null, { ...base, target: { type: "tool", name: "pay_invoice" } }))).toBe("invalid_params");
+    expect(await reason(service.submit(null, base))).toBe("invalid_params");
+    expect(await service.submit(null, { ...base, target: { name: "list_invoices", type: "tool" } })).toMatchObject({ ticket: filed.ticket, replayed: true });
+  });
+
+  it("checks a retry that loses a race to store the same key, too", async () => {
+    const { service, store } = makeService({ anonymous: true });
+    const first = await service.submit(null, request({ idempotencyKey: "raced" }));
+    // The second caller's lookup finds nothing yet, then its insert meets the stored row.
+    let lookups = 0;
+    const find = store.findByIdempotencyKey.bind(store);
+    store.findByIdempotencyKey = async (who, key) => (lookups++ === 0 ? null : find(who, key));
+    expect(await reason(service.submit(null, request({ idempotencyKey: "raced", title: "Someone else's request" })))).toBe("invalid_params");
+    lookups = 0;
+    expect(await service.submit(null, request({ idempotencyKey: "raced" }))).toMatchObject({ ticket: first.ticket, replayed: true });
   });
 });
 

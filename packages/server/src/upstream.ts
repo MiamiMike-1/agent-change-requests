@@ -7,7 +7,7 @@
 import { createHash } from "node:crypto";
 import { ChangeRequestError } from "./errors.js";
 import { isTerminal } from "./lifecycle.js";
-import { LIMITS, pickImpact, pickTarget } from "./validate.js";
+import { LIMITS, pickImpact, pickTarget, stableJson } from "./validate.js";
 import { compareVersions } from "./versions.js";
 import type { ChangeRequestService } from "./service.js";
 import { SPEC_VERSION } from "./types.js";
@@ -152,9 +152,9 @@ export interface UpstreamRelayOptions {
   /**
    * A name for this server, sent to the maintainers with each relayed request as
    * relayedBy (SEP section 3). Leave it out, the default, to relay without saying who
-   * you are: nothing that names this server is then sent. Only a sink that keeps the name
-   * to the maintainers gets it: ChangeRequestsEndpointSink sends it, and GitHubIssueSink,
-   * whose issues may be public, never does.
+   * you are: nothing that names this server is then sent. Only a maintainers' endpoint (a
+   * sink with scored true, such as ChangeRequestsEndpointSink) is given the name. Any other
+   * sink, such as GitHubIssueSink or one of your own, may publish what it gets and is not.
    */
   serverName?: string;
   /**
@@ -467,7 +467,9 @@ export class UpstreamRelay {
     }
     this.sentAt.push(nowMs);
 
-    const sent = await sink.forward(upstreamRequest(record, this.serverName));
+    // The name goes only to a maintainers' endpoint, which must keep it to the maintainers
+    // (SEP section 3). Any other sink may publish what it is given.
+    const sent = await sink.forward(upstreamRequest(record, sink.scored === true ? this.serverName : undefined));
     const link: UpstreamLink = { extension, ref: sent.ref, forwardedAt: this.now().toISOString(), scored: sink.scored === true };
     if (sent.url) link.url = sent.url;
     await this.service.setUpstream(requestId, link);
@@ -525,17 +527,28 @@ export interface ChangeRequestsEndpointSinkOptions {
  * The key a relayed copy carries. The same request always gets the same key, so a retried
  * forward files once. It is a digest of the request itself, so it names no server, and two
  * relays whose local ids happen to match do not share a key unless they forward the same
- * words, which the endpoint may rightly treat as one request.
+ * request in every field, which the endpoint may rightly treat as one.
  */
 export function relayKey(request: UpstreamRequest): string {
-  const parts = [request.requestId, request.submittedAt, request.kind, request.title, request.description];
-  return `relay:${createHash("sha256").update(JSON.stringify(parts)).digest("hex")}`;
+  const parts = [
+    request.requestId, request.submittedAt, request.kind, request.title, request.description,
+    request.target ?? null, request.failureMode ?? null, request.impact ?? null,
+  ];
+  return `relay:${createHash("sha256").update(stableJson(parts)).digest("hex")}`;
 }
 
-/** The operator's name for this server as it is sent: trimmed, and cut on a whole character. */
+/**
+ * The operator's name for this server as it is sent: one line of well-formed text, trimmed,
+ * and cut on a whole character. A line break or control character becomes a space and half
+ * of a surrogate pair is dropped, so a name the receiver would refuse never blocks a forward.
+ */
 export function relayLabel(name: string | undefined): string | undefined {
+  const clean = (name ?? "")
+    .replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, "")
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\s]+/g, " ")
+    .trim();
   let label = "";
-  for (const ch of name?.trim() ?? "") {
+  for (const ch of clean) {
     if (label.length + ch.length > LIMITS.relayedBy) break;
     label += ch;
   }

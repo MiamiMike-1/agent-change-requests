@@ -363,7 +363,7 @@ export class ChangeRequestService {
         params.impact ? pickImpact(params.impact) : null, params.acceptanceTests ?? null,
       ]);
       const stored = stableJson([
-        existing.kind, existing.title, existing.description, existing.origin,
+        existing.kind, existing.title, existing.description, existing.origin ?? "agent",
         existing.target ? pickTarget(existing.target) : null, existing.context ?? null, existing.failureMode ?? null,
         existing.impact ? pickImpact(existing.impact) : null, existing.acceptanceTests ?? null,
       ]);

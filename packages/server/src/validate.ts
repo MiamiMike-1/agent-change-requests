@@ -78,10 +78,6 @@ export interface ValidateOptions {
   acceptanceTests: boolean;
 }
 
-/**
- * Checks a submission against SEP section 3. Throws ChangeRequestError on the first problem.
- * An unrecognized failureMode is accepted and stored unchanged, as the spec requires.
- */
 /** JSON text with every object's keys in order, so two equal values give equal text. */
 export function stableJson(value: unknown): string {
   return JSON.stringify(value, (_key, inner) =>
@@ -91,6 +87,10 @@ export function stableJson(value: unknown): string {
   );
 }
 
+/**
+ * Checks a submission against SEP section 3. Throws ChangeRequestError on the first problem.
+ * An unrecognized failureMode is accepted and stored unchanged, as the spec requires.
+ */
 export function validateSubmit(raw: unknown, options: ValidateOptions): SubmitInput {
   if (!isObject(raw)) fail("The request must be an object.");
   // A copy, so that normalizing a field never changes, or fails on, the caller's object.

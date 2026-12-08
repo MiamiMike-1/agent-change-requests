@@ -1,5 +1,30 @@
 # Changelog
 
+## Relayed requests can be subtracted exactly (December 8, 2026)
+
+Reviews of the change below found that `relayed` alone could not do its job. A reader had no count of relayed requests that shipped, and relayed requests are not all in `byTarget.extension`, so the overlap with the maintainers' endpoint could not be removed. A relay using the GitHub issue sink also still wrote its server name into the issue.
+
+**SEP** (revision `2026.12.08.1`)
+
+- Section 13: the scorecard should carry `relayedShipped`, and `relayed` and `relayedShipped` inside each `byTarget` entry. A reader subtracts them to count a relayed request once, and says so when it cannot.
+- Section 3: `relayedBy` is one line. A receiving server trims it and rejects control characters. A relaying server must not send it where the copy may become public.
+- The draft date and the package versions in Reference Implementation are current again.
+
+**Server package 0.16.0**
+
+- `serverScorecard()` returns `relayedShipped`, and `relayed` and `relayedShipped` on each `byTarget` entry.
+- `submit` trims `relayedBy`, drops it when blank, and rejects control characters and line breaks.
+- `UpstreamRelay` trims `serverName` and treats a blank one as unset. `GitHubIssueSink` no longer writes "Relayed by" into the issue.
+- `SPEC_VERSION` is `2026.12.08.1`.
+
+**Client package 0.7.5**
+
+- Types for the new counts. No change in behavior.
+
+**Upgrading from 0.14**
+
+- 0.15.0 changed the relay's idempotency key. A forward that reached the maintainers on 0.14 but failed before the relay recorded it, and is retried after the upgrade, files a second copy upstream. Run `forwardPending()` before upgrading, or mark the second copy duplicate.
+
 ## Requests by target, and a relay label the operator chooses (December 8, 2026)
 
 A request to the maintainers asked for a way to tell requests about an extension from requests about each server, and to add scorecards up across servers. Each server's count mixed the two, a relayed request sat on two scorecards with nothing saying so, and the relay sent its server's name inside the idempotency key although the SEP says an endpoint cannot tell relays apart.

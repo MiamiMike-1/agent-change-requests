@@ -273,12 +273,25 @@ export interface ServerScorecard {
    * for a request that named no target. Separates requests about this server (tool,
    * resource, prompt, server) from requests about an extension.
    */
-  byTarget: Partial<Record<TargetType | "unspecified", { requests: number; shipped: number }>>;
+  byTarget: Partial<Record<TargetType | "unspecified", TargetCount>>;
   /**
    * Requests this server passed on to an extension's maintainers. Each is also counted on
    * the maintainers' own scorecard, so a reader adding scorecards up counts it once.
    */
   relayed: number;
+  /** Those of the relayed requests whose current status is shipped. */
+  relayedShipped: number;
+}
+
+/**
+ * One byTarget entry. relayed and relayedShipped are the part of requests and shipped that
+ * was passed on to an extension's maintainers, so a reader can leave exactly those out.
+ */
+export interface TargetCount {
+  requests: number;
+  shipped: number;
+  relayed: number;
+  relayedShipped: number;
 }
 
 export interface ServerScorecardOptions {
@@ -313,9 +326,14 @@ export function computeServerScorecard(records: ChangeRequestRecord[], options: 
   for (const r of records) byStatus[r.status] = (byStatus[r.status] ?? 0) + 1;
   const byTarget: ServerScorecard["byTarget"] = {};
   for (const r of records) {
-    const entry = (byTarget[r.target?.type ?? "unspecified"] ??= { requests: 0, shipped: 0 });
+    const entry = (byTarget[r.target?.type ?? "unspecified"] ??= { requests: 0, shipped: 0, relayed: 0, relayedShipped: 0 });
+    const isShipped = r.status === "shipped";
     entry.requests += 1;
-    if (r.status === "shipped") entry.shipped += 1;
+    if (isShipped) entry.shipped += 1;
+    if (r.upstream !== undefined) {
+      entry.relayed += 1;
+      if (isShipped) entry.relayedShipped += 1;
+    }
   }
   const nowDate = options.now?.() ?? new Date();
   const waiting = eligible
@@ -349,6 +367,7 @@ export function computeServerScorecard(records: ChangeRequestRecord[], options: 
     adopted: eligible.filter((r) => r.stages.adopted !== undefined).length,
     byTarget,
     relayed: records.filter((r) => r.upstream !== undefined).length,
+    relayedShipped: shipped.filter((r) => r.upstream !== undefined).length,
   };
 }
 

@@ -144,7 +144,9 @@ export interface UpstreamRelayOptions {
   /**
    * A name for this server, sent to the maintainers with each relayed request as
    * relayedBy (SEP section 3). Leave it out, the default, to relay without saying who
-   * you are: nothing that names this server is then sent.
+   * you are: nothing that names this server is then sent. Only a sink that keeps the name
+   * to the maintainers gets it: ChangeRequestsEndpointSink sends it, and GitHubIssueSink,
+   * whose issues may be public, never does.
    */
   serverName?: string;
   /**
@@ -234,7 +236,8 @@ export class UpstreamRelay {
     // finds a built-in of Object as if it were a sink.
     this.sinks = new Map(Object.entries(options.sinks));
     this.extensionId = options.extensionId;
-    this.serverName = options.serverName;
+    // A blank name is no name.
+    this.serverName = options.serverName?.trim() || undefined;
     this.onError = options.onError ?? (() => {});
     this.now = options.now ?? (() => new Date());
     this.maxPerDay = options.maxPerDay ?? 20;
@@ -544,7 +547,8 @@ export class ChangeRequestsEndpointSink implements UpstreamSink {
       // The key names no server: a label goes in relayedBy, and only when the operator set one.
       idempotencyKey: `relay:${request.requestId}:${request.submittedAt}`.slice(0, 200),
     };
-    if (request.server) params.relayedBy = request.server.slice(0, LIMITS.relayedBy);
+    const label = request.server?.trim().slice(0, LIMITS.relayedBy).trim();
+    if (label) params.relayedBy = label;
     if (request.target) params.target = request.target;
     if (request.failureMode !== undefined) params.failureMode = request.failureMode;
     if (request.impact) params.impact = request.impact;
@@ -675,7 +679,8 @@ export function issueBody(request: UpstreamRequest): string {
     ].filter(Boolean);
     if (bits.length) facts.push(`- Impact: ${bits.join(", ")}`);
   }
-  if (request.server) facts.push(`- Relayed by: ${neutralize(request.server)}`);
+  // The relaying server's name is left out: an issue may be public, and the name is for
+  // the maintainers' own view only (SEP section 3).
   facts.push(`- Request: \`${request.requestId}\`, submitted ${request.submittedAt}`);
   return [
     "An agent filed this change request about the extension itself. The relaying server sent only the fields below: no requester identity, task context, or acceptance tests.",

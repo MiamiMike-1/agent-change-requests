@@ -120,7 +120,15 @@ export function validateSubmit(input: unknown, options: ValidateOptions): Submit
   }
 
   optionalString(input.failureMode, "failureMode", 200);
-  optionalString(input.relayedBy, "relayedBy", LIMITS.relayedBy);
+  // A label for the maintainers' own view: one short line, trimmed, or nothing at all.
+  if (input.relayedBy !== undefined) {
+    if (typeof input.relayedBy !== "string") fail("relayedBy must be a string.");
+    const label = input.relayedBy.trim();
+    if (label.length > LIMITS.relayedBy) fail(`relayedBy must be at most ${LIMITS.relayedBy} characters.`);
+    if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(label)) fail("relayedBy must be one line with no control characters.");
+    if (label) input.relayedBy = label;
+    else delete input.relayedBy;
+  }
 
   if (input.impact !== undefined) {
     if (!isObject(input.impact)) fail("impact must be an object.");

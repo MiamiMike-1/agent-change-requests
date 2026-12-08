@@ -18,7 +18,7 @@ It handles the parts every server needs the same way:
 - **Anonymous callers (opt in):** requests without a signed-in principal, each answered with a ticket that reads that one request and, once it ships, confirms it.
 - **Requests one level up (opt in):** requests about an extension itself, relayed to the endpoint its maintainers name with no account or credential, and the answer synced back to the requester.
 - **Confirmation:** the requester's own verdict on a shipped change, kept separately from the server's claim, plus whether it adopted the change.
-- **Scorecard:** `changeRequests/scorecard` (SEP section 13) gives any caller the server's own figures in a fixed shape: requests, shipped, median time to live, and requester confirmations, with an anonymous request counted as ineligible until its ticket confirms it, and every confirmation broken out by who controls the requester (`requesterRelationship`: `operator_controlled`, `independently_controlled`, or `unknown`, the default and the label for every ticket confirmation). The `requesterRelationship` option may return a promise, so it can read roles from a database. A sole owner's own confirmations count, labeled operator-controlled. `byTarget` counts requests and shipped requests by what they are about (a tool, the server, an extension), and `relayed` counts those passed on to an extension's maintainers, so a reader adding several servers' scorecards can count a relayed request once. Each caller also gets its own requests' stages and times, and the running numbers (build time, human time, gaps), through the `change_requests_scorecard` tool.
+- **Scorecard:** `changeRequests/scorecard` (SEP section 13) gives any caller the server's own figures in a fixed shape: requests, shipped, median time to live, and requester confirmations, with an anonymous request counted as ineligible until its ticket confirms it, and every confirmation broken out by who controls the requester (`requesterRelationship`: `operator_controlled`, `independently_controlled`, or `unknown`, the default and the label for every ticket confirmation). The `requesterRelationship` option may return a promise, so it can read roles from a database. A sole owner's own confirmations count, labeled operator-controlled. `byTarget` counts requests and shipped requests by what they are about (a tool, the server, an extension), and `relayed` and `relayedShipped` count those passed on to an extension's maintainers, in total and inside each `byTarget` entry, so a reader adding several servers' scorecards can subtract them and count a relayed request once. Each caller also gets its own requests' stages and times, and the running numbers (build time, human time, gaps), through the `change_requests_scorecard` tool.
 - **Health check:** a route that needs no credential and says whether the server can reach its store, without returning any data.
 - **MCP tools:** `change_requests_submit`, `_list`, `_get`, `_withdraw`, `_confirm`, `_scorecard`, and `whats_new` on any `McpServer` from `@modelcontextprotocol/sdk`.
 
@@ -184,8 +184,8 @@ const relay = new UpstreamRelay({
   },
   // Also relay spec requests that target a change_requests_* tool.
   extensionId,
-  // Optional. Sent to the maintainers as relayedBy. Leave it out to relay without a name.
-  serverName: "Example MCP",
+  // Optional: uncomment to name this server to the maintainers (sent as relayedBy).
+  // serverName: "Example MCP",
 });
 relay.attach(); // forwards each new spec request after submit answers
 

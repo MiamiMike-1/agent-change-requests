@@ -110,7 +110,11 @@ describe("computeServerScorecard", () => {
     });
 
   // a, b and e name no target; d is about a tool; c and f are about an extension, and only c was relayed.
-  const BY_TARGET = { unspecified: { requests: 3, shipped: 3 }, extension: { requests: 2, shipped: 1 }, tool: { requests: 1, shipped: 1 } };
+  const BY_TARGET = {
+    unspecified: { requests: 3, shipped: 3, relayed: 0, relayedShipped: 0 },
+    extension: { requests: 2, shipped: 1, relayed: 1, relayedShipped: 1 },
+    tool: { requests: 1, shipped: 1, relayed: 0, relayedShipped: 0 },
+  };
 
   it("counts every requester's confirmation and says who controlled the requester", () => {
     const card = computeServerScorecard(
@@ -155,6 +159,7 @@ describe("computeServerScorecard", () => {
       adopted: 1,
       byTarget: BY_TARGET,
       relayed: 1,
+      relayedShipped: 1,
     });
   });
 

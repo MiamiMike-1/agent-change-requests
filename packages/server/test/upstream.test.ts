@@ -519,7 +519,21 @@ describe("ChangeRequestsEndpointSink", () => {
     expect(JSON.stringify(await upstream.get(null, labelled.requestId, labelled.ticket))).not.toContain("Example MCP");
     expect(JSON.stringify(await upstream.serverScorecard())).not.toContain("Example MCP");
     // The relaying server's scorecard says how many requests it passed on.
-    expect((await service.serverScorecard()).relayed).toBe(2);
+    const card = await service.serverScorecard();
+    expect(card.relayed).toBe(2);
+    expect(card.byTarget.extension).toEqual({ requests: 2, shipped: 0, relayed: 2, relayedShipped: 0 });
+
+    // A blank name is no name, and the label is one trimmed line.
+    const blank = new UpstreamRelay({ service, sinks: { [EXT]: new ChangeRequestsEndpointSink({ call: spy }) }, serverName: "  " });
+    const c = await service.submit("user_a", specRequest({ title: "Blank" }));
+    await blank.forward(c.requestId);
+    expect(sent[2]).not.toHaveProperty("relayedBy");
+    const direct = { kind: "feature_request", title: "Direct", description: "Filed here.", idempotencyKey: "d1" };
+    await upstream.submit(null, { ...direct, relayedBy: "  Example MCP  " });
+    expect((await upstream.listAll()).items.find((r) => r.title === "Direct")!.relayedBy).toBe("Example MCP");
+    await expect(upstream.submit(null, { ...direct, idempotencyKey: "d2", relayedBy: "Example\nMCP" })).rejects.toThrow("one line");
+    await upstream.submit(null, { ...direct, idempotencyKey: "d3", title: "Blank label", relayedBy: "   " });
+    expect((await upstream.listAll()).items.find((r) => r.title === "Blank label")!.relayedBy).toBeUndefined();
   });
 
   it("confirms a relayed fix upstream with the ticket, and the maintainers' scorecard counts it as unknown", async () => {

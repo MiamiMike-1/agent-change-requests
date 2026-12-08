@@ -64,6 +64,8 @@ export {
   issueBody,
   upstreamRequest,
   wrapSink,
+  relayKey,
+  relayLabel,
   type UpstreamSink,
   type UpstreamRequest,
   type UpstreamState,

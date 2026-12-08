@@ -62,6 +62,21 @@ export interface UpstreamLink {
   /** A public link to the forwarded copy, when there is one. */
   url?: string;
   forwardedAt: string;
+  /**
+   * True when the place keeps its own scorecard, so the copy is counted there too: a
+   * maintainers' endpoint. False for a mirror, such as an issue tracker, which counts
+   * nothing. Links written before 0.16.0 lack it; see countedUpstream.
+   */
+  scored?: boolean;
+}
+
+/**
+ * Whether a relayed request is also counted on another scorecard (SEP section 13). A link
+ * from before 0.16.0 is recognized by its ref: an endpoint's holds the ticket.
+ */
+export function countedUpstream(link: UpstreamLink | undefined): boolean {
+  if (!link) return false;
+  return link.scored ?? /^\S+ crt_/.test(link.ref);
 }
 
 export interface Attempt {

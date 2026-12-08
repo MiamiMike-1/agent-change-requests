@@ -126,6 +126,8 @@ export function validateSubmit(input: unknown, options: ValidateOptions): Submit
     const label = input.relayedBy.trim();
     if (label.length > LIMITS.relayedBy) fail(`relayedBy must be at most ${LIMITS.relayedBy} characters.`);
     if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(label)) fail("relayedBy must be one line with no control characters.");
+    // Half of a surrogate pair cannot be stored as JSON text by every store.
+    if (/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(label)) fail("relayedBy must be well-formed text.");
     if (label) input.relayedBy = label;
     else delete input.relayedBy;
   }

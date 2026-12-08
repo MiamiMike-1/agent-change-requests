@@ -1,3 +1,4 @@
+import { countedUpstream } from "./types.js";
 import type { ChangeRequestRecord, Evidence, Gap, InitiatedBy, RequesterRelationship, Stage, TargetType } from "./types.js";
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -275,8 +276,9 @@ export interface ServerScorecard {
    */
   byTarget: Partial<Record<TargetType | "unspecified", TargetCount>>;
   /**
-   * Requests this server passed on to an extension's maintainers. Each is also counted on
-   * the maintainers' own scorecard, so a reader adding scorecards up counts it once.
+   * Requests this server passed on to an extension's maintainers' endpoint. Each is also
+   * counted on that endpoint's scorecard, so a reader adding scorecards up counts it once.
+   * A request only mirrored to an issue tracker is not relayed in this sense.
    */
   relayed: number;
   /** Those of the relayed requests whose current status is shipped. */
@@ -330,7 +332,7 @@ export function computeServerScorecard(records: ChangeRequestRecord[], options: 
     const isShipped = r.status === "shipped";
     entry.requests += 1;
     if (isShipped) entry.shipped += 1;
-    if (r.upstream !== undefined) {
+    if (countedUpstream(r.upstream)) {
       entry.relayed += 1;
       if (isShipped) entry.relayedShipped += 1;
     }
@@ -366,8 +368,8 @@ export function computeServerScorecard(records: ChangeRequestRecord[], options: 
     },
     adopted: eligible.filter((r) => r.stages.adopted !== undefined).length,
     byTarget,
-    relayed: records.filter((r) => r.upstream !== undefined).length,
-    relayedShipped: shipped.filter((r) => r.upstream !== undefined).length,
+    relayed: records.filter((r) => countedUpstream(r.upstream)).length,
+    relayedShipped: shipped.filter((r) => countedUpstream(r.upstream)).length,
   };
 }
 

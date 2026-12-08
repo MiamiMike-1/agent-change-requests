@@ -4,6 +4,7 @@
  * inbox. A server receives these requests like any other; the relay is what gets them
  * one level up, to the people who can change the standard or its SDKs.
  */
+import { createHash } from "node:crypto";
 import { ChangeRequestError } from "./errors.js";
 import { isTerminal } from "./lifecycle.js";
 import { LIMITS, pickImpact, pickTarget } from "./validate.js";
@@ -95,6 +96,7 @@ export interface RevisionState {
  */
 export function wrapSink(sink: UpstreamSink, overrides: Partial<Pick<UpstreamSink, "forward" | "poll">>): UpstreamSink {
   const wrapped: UpstreamSink = {
+    ...(sink.scored === undefined ? {} : { scored: sink.scored }),
     forward: overrides.forward ?? ((request) => sink.forward(request)),
     poll: overrides.poll ?? ((ref) => sink.poll(ref)),
   };
@@ -106,6 +108,12 @@ export function wrapSink(sink: UpstreamSink, overrides: Partial<Pick<UpstreamSin
 
 /** Somewhere a relayed request lands, such as an issue tracker. */
 export interface UpstreamSink {
+  /**
+   * True when the place keeps its own scorecard, as a maintainers' endpoint does, so a
+   * forwarded request is counted there as well as here. Leave it unset for a mirror, such
+   * as an issue tracker: the scorecard's relayed counts then leave the request alone.
+   */
+  readonly scored?: boolean;
   forward(request: UpstreamRequest): Promise<{ ref: string; url?: string }>;
   poll(ref: string): Promise<UpstreamState>;
   /**
@@ -460,7 +468,7 @@ export class UpstreamRelay {
     this.sentAt.push(nowMs);
 
     const sent = await sink.forward(upstreamRequest(record, this.serverName));
-    const link: UpstreamLink = { extension, ref: sent.ref, forwardedAt: this.now().toISOString() };
+    const link: UpstreamLink = { extension, ref: sent.ref, forwardedAt: this.now().toISOString(), scored: sink.scored === true };
     if (sent.url) link.url = sent.url;
     await this.service.setUpstream(requestId, link);
 
@@ -510,7 +518,29 @@ export interface ChangeRequestsEndpointSinkOptions {
  * callers (SEP section 3). The relaying server needs no account or credential there:
  * it submits anonymously, keeps the ticket, and reads the answer with it.
  */
+/**
+ * The key a relayed copy carries. The same request always gets the same key, so a retried
+ * forward files once. It is a digest of the request itself, so it names no server, and two
+ * relays whose local ids happen to match do not share a key unless they forward the same
+ * words, which the endpoint may rightly treat as one request.
+ */
+export function relayKey(request: UpstreamRequest): string {
+  const parts = [request.requestId, request.submittedAt, request.kind, request.title, request.description];
+  return `relay:${createHash("sha256").update(JSON.stringify(parts)).digest("hex")}`;
+}
+
+/** The operator's name for this server as it is sent: trimmed, and cut on a whole character. */
+export function relayLabel(name: string | undefined): string | undefined {
+  let label = "";
+  for (const ch of name?.trim() ?? "") {
+    if (label.length + ch.length > LIMITS.relayedBy) break;
+    label += ch;
+  }
+  return label.trim() || undefined;
+}
+
 export class ChangeRequestsEndpointSink implements UpstreamSink {
+  readonly scored = true;
   private readonly send: UpstreamCall;
   private seenRevision: string | undefined;
 
@@ -543,11 +573,9 @@ export class ChangeRequestsEndpointSink implements UpstreamSink {
       kind: request.kind,
       title: request.title,
       description: request.description,
-      // The same request always carries the same key, so a retried forward files once.
-      // The key names no server: a label goes in relayedBy, and only when the operator set one.
-      idempotencyKey: `relay:${request.requestId}:${request.submittedAt}`.slice(0, 200),
+      idempotencyKey: relayKey(request),
     };
-    const label = request.server?.trim().slice(0, LIMITS.relayedBy).trim();
+    const label = relayLabel(request.server);
     if (label) params.relayedBy = label;
     if (request.target) params.target = request.target;
     if (request.failureMode !== undefined) params.failureMode = request.failureMode;

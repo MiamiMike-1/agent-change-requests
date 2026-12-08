@@ -4,7 +4,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { ResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { describe, expect, it } from "vitest";
 import { installChangeRequests } from "../src/middleware.js";
-import { ChangeRequestsEndpointSink, GitHubIssueSink, issueBody, UpstreamRelay, upstreamRequest, wrapSink, type UpstreamRequest, type UpstreamSink, type UpstreamState } from "../src/upstream.js";
+import { ChangeRequestsEndpointSink, GitHubIssueSink, issueBody, relayKey, relayLabel, UpstreamRelay, upstreamRequest, wrapSink, type UpstreamRequest, type UpstreamSink, type UpstreamState } from "../src/upstream.js";
 import { SPEC_VERSION } from "../src/types.js";
 import { makeService, request } from "./helpers.js";
 
@@ -522,6 +522,18 @@ describe("ChangeRequestsEndpointSink", () => {
     const card = await service.serverScorecard();
     expect(card.relayed).toBe(2);
     expect(card.byTarget.extension).toEqual({ requests: 2, shipped: 0, relayed: 2, relayedShipped: 0 });
+
+    // The key is a digest: the same request repeats it, and two relays whose local ids
+    // and times match still get different keys for different requests.
+    const base = { requestId: "crq_1", kind: "bug" as const, title: "A", description: "First.", submittedAt: "2026-01-01T00:00:00.000Z" };
+    expect(relayKey(base)).toBe(relayKey({ ...base, server: "Example MCP" }));
+    expect(relayKey(base)).not.toBe(relayKey({ ...base, title: "B" }));
+    expect(relayKey(base)).toMatch(/^relay:[0-9a-f]{64}$/);
+    expect(String(sent[0]!.idempotencyKey)).toBe(relayKey({ requestId: a.requestId, kind: "friction", title: "Labelled", description: "Ping @someone: the line sits after a long table.", submittedAt: (await service.recordOf(a.requestId)).createdAt }));
+    // A long name is cut on a whole character, never through an emoji.
+    expect(relayLabel(`${"x".repeat(99)}😀`)).toBe("x".repeat(99));
+    expect(relayLabel(`${"x".repeat(98)}😀`)).toBe(`${"x".repeat(98)}😀`);
+    await expect(upstream.submit(null, { kind: "feature_request", title: "Half", description: "Bad label.", idempotencyKey: "h1", relayedBy: "x\ud83d" })).rejects.toThrow("well-formed");
 
     // A blank name is no name, and the label is one trimmed line.
     const blank = new UpstreamRelay({ service, sinks: { [EXT]: new ChangeRequestsEndpointSink({ call: spy }) }, serverName: "  " });

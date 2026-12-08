@@ -109,6 +109,9 @@ describe("computeServerScorecard", () => {
       ...extra,
     });
 
+  // a, b and e name no target; d is about a tool; c and f are about an extension, and only c was relayed.
+  const BY_TARGET = { unspecified: { requests: 3, shipped: 3 }, extension: { requests: 2, shipped: 1 }, tool: { requests: 1, shipped: 1 } };
+
   it("counts every requester's confirmation and says who controlled the requester", () => {
     const card = computeServerScorecard(
       [
@@ -117,10 +120,10 @@ describe("computeServerScorecard", () => {
           stages: { requested: "2026-11-30T00:00:00.000Z", live: "2026-11-30T02:00:00.000Z", adopted: at },
         }),
         shipped("b", "user_b", { confirmations: [{ outcome: "pass", confirmedAt: at }, { outcome: "fail", confirmedAt: at }] }),
-        shipped("c", "user_b"),
-        shipped("d", "acr:anonymous", { anonymous: true }),
+        shipped("c", "user_b", { target: { type: "extension", name: "com.example/change-requests", component: "spec" }, upstream: { extension: "com.example/change-requests", ref: "crq_up", forwardedAt: at } }),
+        shipped("d", "acr:anonymous", { anonymous: true, target: { type: "tool", name: "search" } }),
         shipped("e", "ops_bot", { confirmations: [{ outcome: "pass", confirmedAt: at }] }),
-        sampleRecord({ requestId: "f", idempotencyKey: "f", principal: "user_c", status: "received" }),
+        sampleRecord({ requestId: "f", idempotencyKey: "f", principal: "user_c", status: "received", target: { type: "extension", name: "com.example/other" } }),
       ],
       {
         requesterRelationship: (p) => (p === "ops_bot" ? "operator_controlled" : p === "user_a" ? "independently_controlled" : "unknown"),
@@ -150,6 +153,8 @@ describe("computeServerScorecard", () => {
         unconfirmedDays: { median: 0, oldest: 0 },
       },
       adopted: 1,
+      byTarget: BY_TARGET,
+      relayed: 1,
     });
   });
 

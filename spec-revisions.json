@@ -2,6 +2,18 @@
   "about": "Revisions of the Agent Change Requests draft, newest first. Each entry has the shape of a changes feed entry (SEP section 12), so the maintainers' endpoint can publish it as is. `version` is the value servers advertise as `specVersion` (SEP section 1). Drafts before 2026.12.03 were not versioned; CHANGELOG.md has their history.",
   "revisions": [
     {
+      "version": "2026.12.08",
+      "type": "added",
+      "summary": "The scorecard should carry byTarget, requests and shipped requests by target type, and relayed, the number passed on to an extension's maintainers. A maintainers' endpoint's scorecard covers all it received, and a reader adding scorecards counts a relayed request once (Section 13). A relaying server may send relayedBy, a name its operator chose, and names itself nowhere else; an endpoint must not require it, return it, or put it in the scorecard (Section 3). Additions only.",
+      "changed": [
+        {
+          "type": "extension",
+          "name": "io.modelcontextprotocol/change-requests",
+          "component": "spec"
+        }
+      ]
+    },
+    {
       "version": "2026.12.05.1",
       "type": "changed",
       "summary": "Any open request may be marked duplicate, of a request that is open or shipped (Section 5). A duplicate's status object carries duplicateOf and should carry original: the status, updatedAt and, once shipped, resolution of the request it was merged into, with none of its content. Duplicates get an inbox update when the original changes (Section 6) and can be confirmed once it ships (Section 11). A relaying server follows original instead of reporting a duplicate as declined (Section 3).",

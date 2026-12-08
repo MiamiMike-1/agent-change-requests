@@ -107,6 +107,11 @@ export interface SubmitInput {
   idempotencyKey: string;
   origin?: Origin;
   about?: About;
+  /**
+   * A relayed copy only: the name a relaying server's operator chose to send (SEP
+   * section 3). An unverified label, never an identity.
+   */
+  relayedBy?: string;
 }
 
 export type TestOutcome = "pass" | "fail" | "not_evaluated";
@@ -135,7 +140,7 @@ export type Evidence = (typeof EVIDENCE)[number];
  * The revision of the Agent Change Requests draft this package implements (SEP section 1,
  * `specVersion`). Revisions are listed in spec-revisions.json at the repository root.
  */
-export const SPEC_VERSION = "2026.12.05.1";
+export const SPEC_VERSION = "2026.12.08";
 
 /**
  * Who controls a requester, relative to the server being scored (SEP section 13). The
@@ -217,6 +222,11 @@ export interface ChangeRequestRecord {
   firstResult: SubmitResult;
   /** Set once the request was relayed to an extension's maintainers. */
   upstream?: UpstreamLink;
+  /**
+   * The label a relaying server sent with this request, when it sent one (SEP section 3).
+   * Unverified. For the maintainers' own view: never returned to callers, never in the scorecard.
+   */
+  relayedBy?: string;
   /** True when the request came from a caller with no authenticated principal. */
   anonymous?: boolean;
   /** Anonymous requests only: the ticket that reads this one request. A credential. */

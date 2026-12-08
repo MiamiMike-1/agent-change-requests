@@ -492,6 +492,36 @@ describe("ChangeRequestsEndpointSink", () => {
     expect(await relay.confirmUpstream(mine.requestId, { outcome: "pass", evidence: "replay" })).toBe(true);
   });
 
+  it("names the relaying server only when its operator set a name, and never in the key or to a caller", async () => {
+    const { upstream, call } = await maintainers();
+    const { service } = makeService();
+    const sent: Record<string, unknown>[] = [];
+    const spy: typeof call = async (method, params) => {
+      if (method === "changeRequests/submit") sent.push(params);
+      return call(method, params);
+    };
+    const named = new UpstreamRelay({ service, sinks: { [EXT]: new ChangeRequestsEndpointSink({ call: spy }) }, serverName: "Example MCP" });
+    const quiet = new UpstreamRelay({ service, sinks: { [EXT]: new ChangeRequestsEndpointSink({ call: spy }) } });
+    const a = await service.submit("user_a", specRequest({ title: "Labelled" }));
+    const b = await service.submit("user_a", specRequest({ title: "Unlabelled" }));
+    await named.forward(a.requestId);
+    await quiet.forward(b.requestId);
+
+    expect(sent[0]!.relayedBy).toBe("Example MCP");
+    expect(sent[1]).not.toHaveProperty("relayedBy");
+    for (const params of sent) expect(String(params.idempotencyKey)).not.toContain("Example");
+
+    const stored = (await upstream.listAll()).items;
+    const labelled = stored.find((r) => r.title === "Labelled")!;
+    expect(labelled.relayedBy).toBe("Example MCP");
+    expect(stored.find((r) => r.title === "Unlabelled")!.relayedBy).toBeUndefined();
+    // The label is for the maintainers' own view: no caller reads it back, and the scorecard has no names.
+    expect(JSON.stringify(await upstream.get(null, labelled.requestId, labelled.ticket))).not.toContain("Example MCP");
+    expect(JSON.stringify(await upstream.serverScorecard())).not.toContain("Example MCP");
+    // The relaying server's scorecard says how many requests it passed on.
+    expect((await service.serverScorecard()).relayed).toBe(2);
+  });
+
   it("confirms a relayed fix upstream with the ticket, and the maintainers' scorecard counts it as unknown", async () => {
     const { upstream, call } = await maintainers();
     const { service } = makeService();

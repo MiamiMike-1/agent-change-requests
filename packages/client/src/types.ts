@@ -203,4 +203,8 @@ export interface ServerScorecard {
     byInitiator?: Record<InitiatedBy | "unspecified", number>;
   };
   adopted: number;
+  /** Requests and shipped requests by target type, or unspecified. Absent on older servers. */
+  byTarget?: Partial<Record<Target["type"] | "unspecified", { requests: number; shipped: number }>>;
+  /** Requests the server passed on to an extension's maintainers, also counted on their scorecard. */
+  relayed?: number;
 }

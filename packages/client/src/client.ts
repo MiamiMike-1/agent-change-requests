@@ -746,6 +746,11 @@ export class ChangeRequestsClient {
         runs.push({ index, outcome: "not_evaluated", reasons: [] });
         continue;
       }
+      // The replay policy may have asked the user and taken a while. Look once more.
+      if (!this.enabled()) {
+        runs.push({ index, outcome: "not_evaluated", reasons: [] });
+        continue;
+      }
       const run = await runAcceptanceTest(this.client, test);
       runs.push({ index, ...run });
     }

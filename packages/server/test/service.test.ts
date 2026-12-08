@@ -135,6 +135,19 @@ describe("reading a request back", () => {
   });
 });
 
+describe("anonymous retries", () => {
+  it("returns the first result, ticket included, only to a retry of the same request", async () => {
+    const { service } = makeService({ anonymous: true });
+    const mine = request({ idempotencyKey: "shared-key" });
+    const first = await service.submit(null, mine);
+    expect(await service.submit(null, mine)).toMatchObject({ requestId: first.requestId, ticket: first.ticket, replayed: true });
+    // Another anonymous caller who happens to use, or guesses, the same key gets no ticket.
+    const other = request({ idempotencyKey: "shared-key", title: "A different request entirely" });
+    expect(await reason(service.submit(null, other))).toBe("invalid_params");
+    expect((await service.listAll()).items).toHaveLength(1);
+  });
+});
+
 describe("inbox", () => {
   it("shows a principal only its own requests", async () => {
     const { service } = makeService();

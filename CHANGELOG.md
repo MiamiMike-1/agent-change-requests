@@ -8,6 +8,7 @@ Reviews of the change below found that `relayed` alone could not do its job. A r
 
 - Section 13: the scorecard should carry `relayedShipped`, and `relayed` and `relayedShipped` inside each `byTarget` entry. A reader subtracts them to count a relayed request once, and says so when it cannot. A request only copied to an issue tracker is not relayed: nothing else counts it.
 - Section 3: `relayedBy` is one line. A receiving server trims it and rejects control characters. A relaying server must not send it where the copy may become public. A relayed copy's `idempotencyKey` should be unique per request across servers.
+- Section 3: where callers cannot be told apart, a repeated `idempotencyKey` gets the original result only when the request matches the first one too.
 - The draft date and the package versions in Reference Implementation are current again.
 
 **Server package 0.16.0**
@@ -17,11 +18,15 @@ Reviews of the change below found that `relayed` alone could not do its job. A r
 - `UpstreamRelay` trims `serverName`, treats a blank one as unset, and cuts a long one on a whole character. `GitHubIssueSink` no longer writes "Relayed by" into the issue.
 - A sink says whether its destination keeps a scorecard (`scored`, true for `ChangeRequestsEndpointSink`). Only those forwards count as relayed, so a maintainers' endpoint that mirrors its requests to an issue tracker no longer reports them as relayed. Links stored before this release are recognized by the ticket in their ref.
 - The relay's idempotency key is a digest of the request (`relayKey`), so two relays whose local ids match no longer share a key.
+- An anonymous retry gets the first result, with its ticket, only when the kind, title and description match the first request. A different request under a used key is refused with `invalid_params`. Before this, any anonymous caller who sent a key someone else had used received that caller's ticket.
+- A request that names some other extension is no longer relayed to the change requests maintainers because it says `about: "spec"`. Only a request with no extension target, or one that names the change requests extension under any vendor prefix, falls back to `extensionId`.
 - `SPEC_VERSION` is `2026.12.08.1`.
 
 **Client package 0.7.5**
 
-- Types for the new counts. No change in behavior.
+- Types for the new counts.
+- `retestAndConfirm` checks consent again after the replay policy answers, so a call is not made when consent was withdrawn while the policy was deciding.
+- Redaction covers everything inside `target`: a resource's name (a URI that may hold a local path), `component`, and any other key. Tool, prompt and extension names are still checked only against other servers' names. A new default rule replaces `file://` URIs.
 
 **Upgrading from 0.14**
 

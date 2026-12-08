@@ -284,6 +284,19 @@ describe("safe replay (SEP section 11)", () => {
     consent = false;
     expect((await cr.retestAndConfirm(requestId)).outcome).toBe("not_evaluated");
   });
+
+  it("does not make the call when consent is withdrawn while the policy is deciding", async () => {
+    let consent = true;
+    const { cr, service, requestId } = await shippedRequest({
+      consent: () => consent,
+      replayPolicy: async () => {
+        consent = false;
+        return true;
+      },
+    });
+    expect(await cr.retestAndConfirm(requestId)).toEqual({ outcome: "not_evaluated", tests: [{ index: 0, outcome: "not_evaluated" }], status: null });
+    expect((await service.listAll()).items[0]!.confirmations).toEqual([]);
+  });
 });
 
 describe("client-side controls", () => {

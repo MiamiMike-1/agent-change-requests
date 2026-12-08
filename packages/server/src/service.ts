@@ -280,7 +280,15 @@ export class ChangeRequestService {
     const params = validateSubmit(input, { kinds: this.kinds, acceptanceTests: this.acceptanceTests });
 
     const existing = await this.store.findByIdempotencyKey(who, params.idempotencyKey);
-    if (existing) return { ...existing.firstResult, replayed: true };
+    if (existing) {
+      // Anonymous callers share one principal, so a key alone does not show that a retry
+      // comes from the caller who filed. The first result carries that caller's ticket,
+      // so it goes only to someone who also sends the same request.
+      if (anonymous && (existing.kind !== params.kind || existing.title !== params.title || existing.description !== params.description)) {
+        throw new ChangeRequestError("invalid_params", "This idempotency key was used for a different request. Send a new key.");
+      }
+      return { ...existing.firstResult, replayed: true };
+    }
 
     const now = this.now();
     const cap = anonymous ? this.anonymousDailyCap : this.dailyCap;

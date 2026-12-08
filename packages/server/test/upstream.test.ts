@@ -186,6 +186,15 @@ describe("UpstreamRelay", () => {
     expect((await relay.forward(requestId))?.extension).toBe(EXT);
   });
 
+  it("keeps a request that names another extension away from extensionId's sink, whatever it says it is about", async () => {
+    const { service } = makeService();
+    const sink = new FakeSink();
+    const relay = new UpstreamRelay({ service, sinks: { [EXT]: sink }, extensionId: EXT });
+    const { requestId } = await service.submit("user_a", specRequest({ about: "spec", target: { type: "extension", name: "com.other/another-extension" } }));
+    expect(await relay.forward(requestId)).toBeNull();
+    expect(sink.forwarded).toHaveLength(0);
+  });
+
   it("does not forward requests about the app", async () => {
     const { service } = makeService();
     const sink = new FakeSink();

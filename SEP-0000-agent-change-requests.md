@@ -198,7 +198,7 @@ The server responds with the request's identifier and initial status:
 
 Normative requirements:
 
-- A server MUST return the original result when it receives a repeated `idempotencyKey` from the same caller. It SHOULD add `"replayed": true` to that result. The status in it is the one the request had when it was first submitted, and a caller that retried after a timeout would otherwise take it for the current one. A caller that sees `replayed` reads the current status with `changeRequests/get`.
+- A server MUST return the original result when it receives a repeated `idempotencyKey` from the same caller. It SHOULD add `"replayed": true` to that result. The status in it is the one the request had when it was first submitted, and a caller that retried after a timeout would otherwise take it for the current one. A caller that sees `replayed` reads the current status with `changeRequests/get`. Where callers cannot be told apart, as with anonymous callers, a key alone does not show that a retry comes from the same caller: such a server MUST return the original result, which may carry a ticket, only when the repeated request also matches the first, and SHOULD reject a different request under a used key.
 - A server MAY merge a request into an existing one, when it is submitted or later (Section 5). It MUST then set `duplicateOf` to the surviving `requestId` and SHOULD return that request's `demand` count.
 - A server MUST return `ticket` when the caller is anonymous. The ticket is a bearer credential for that one request: it reads the request with `changeRequests/get` and reports whether the shipped change worked with `changeRequests/confirm` (Section 11). It does nothing else.
 - A server MUST reject a request whose `kind` it did not advertise.

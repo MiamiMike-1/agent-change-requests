@@ -495,7 +495,10 @@ export class UpstreamRelay {
     if (named !== undefined && this.sinks.has(named)) return named;
     // The change requests extension has a different vendor prefix on every server until
     // its identifier is approved, so a request about it may name a prefix with no sink.
-    if (record.about === "spec") return this.extensionId;
+    // Only that case falls back: a request that names some other extension stays with it,
+    // whatever the caller put in "about".
+    const alias = named === undefined || named === "change-requests" || named.endsWith("/change-requests");
+    if (record.about === "spec" && alias) return this.extensionId;
     return named;
   }
 }

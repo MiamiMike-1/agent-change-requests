@@ -153,6 +153,8 @@ function record(entry: LedgerEntry, status: StatusObject): void {
   // Read again (a replay recovered its ticket, say): poll it again. False, not deleted, so
   // a file ledger's merge keeps the change.
   if (entry.unreadable) entry.unreadable = false;
+  // A title recorded as the id (a replay that could not be read) takes the real one.
+  if (entry.title === entry.requestId && typeof status.title === "string") entry.title = status.title;
   entry.status = status.status;
   entry.updatedAt = status.updatedAt;
   if (status.status === "duplicate") entry.originalStatus = originalOf(status);
@@ -244,6 +246,19 @@ const ticketOf = (result: { ticket?: unknown }): string | undefined =>
 function reasonOf(error: unknown): string | undefined {
   const data = (error as { data?: unknown } | null)?.data;
   return data && typeof data === "object" ? ((data as { reason?: unknown }).reason as string | undefined) : undefined;
+}
+
+/** A server answer this client cannot use for one request (wrong id, unknown shape). */
+class InvalidAnswerError extends Error {}
+
+/** Server reasons that concern one request only; any other failure concerns the whole run. */
+const REQUEST_REASONS: readonly string[] = ["not_found", "invalid_params", "not_shipped", "terminal_status", "tests_unsupported", "invalid_transition", "kind_unsupported"];
+
+/** Whether an error refuses one request (so a run goes on), rather than the session or the transport. */
+function isRequestRefusal(error: unknown): boolean {
+  if (error instanceof InvalidAnswerError) return true;
+  const reason = reasonOf(error);
+  return reason !== undefined && REQUEST_REASONS.includes(reason);
 }
 
 /** retestAndConfirm found no acceptance tests, in the ledger or on the server. */
@@ -711,8 +726,6 @@ export class ChangeRequestsClient {
         // what this ledger recorded (tests, workaround, a later status), never go back.
         if (current) {
           record(existing, current);
-          // A title recorded as the id (a replay that could not be read) takes the real one.
-          if (existing.title === existing.requestId && typeof current.title === "string") existing.title = current.title;
         }
         // The ticket the server just returned is the one that works.
         const ticket = ticketOf(result);
@@ -727,7 +740,8 @@ export class ChangeRequestsClient {
           if (filedTargetKey && !existing.targetKey) existing.targetKey = filedTargetKey;
           if (!existing.workaround && input.context?.workaround) existing.workaround = input.context.workaround;
           if (!existing.target && params.target) existing.target = params.target;
-          if (!existing.acceptanceTests?.length && params.acceptanceTests?.length) existing.acceptanceTests = params.acceptanceTests;
+          // Tests only from a first answer: a replay's draft may carry tests never filed.
+          if (result.replayed !== true && !existing.acceptanceTests?.length && params.acceptanceTests?.length) existing.acceptanceTests = params.acceptanceTests;
         }
         // An entry without a fingerprint (a 0.7.7 entry, say) may never have been counted as
         // this client's submission; count it once.
@@ -792,7 +806,7 @@ export class ChangeRequestsClient {
   private async getWith(requestId: string, ticket: string | undefined): Promise<StatusObject> {
     const params: Record<string, unknown> = ticket ? { requestId, ticket } : { requestId };
     const status = (await this.call("changeRequests/get", params)) as unknown as StatusObject;
-    if (!validStatus(status) || status.requestId !== requestId) throw new Error(`The server's answer for ${requestId} is not a status of that request.`);
+    if (!validStatus(status) || status.requestId !== requestId) throw new InvalidAnswerError(`The server's answer for ${requestId} is not a status of that request.`);
     this.remember([status]);
     return status;
   }
@@ -1195,7 +1209,8 @@ export class ChangeRequestsClient {
       const known = (validTests(stored) ? stored : undefined) ?? (validTests(status.acceptanceTests) ? status.acceptanceTests : undefined) ?? [];
       // A list carries tests only for a request that is itself shipped: a duplicate's come
       // from a read of the request (retest does it).
-      if (known.length === 0 && status.status !== "duplicate") {
+      // So does a shipped request whose listed tests could not be used.
+      if (known.length === 0 && status.status !== "duplicate" && status.acceptanceTests === undefined) {
         results.push({ requestId: status.requestId, outcome: "no_tests" });
         continue;
       }
@@ -1207,10 +1222,11 @@ export class ChangeRequestsClient {
           results.push({ requestId: status.requestId, outcome: "no_tests" });
           continue;
         }
-        // Only the server's refusal of this one request (an error with a reason) leaves it
-        // pending; anything else (a dropped connection, withdrawn consent, a server fault)
-        // fails the run, so a host can tell an outage from a check that could not run.
-        if (!this.enabled() || reasonOf(error) === undefined) throw error;
+        // Only a refusal of this one request (a request-specific reason, or an answer this
+        // client cannot use) leaves it pending; anything else (a dropped connection, an
+        // expired session, withdrawn consent, a server fault) fails the run, so a host can
+        // tell an outage from a check that could not run.
+        if (!this.enabled() || !isRequestRefusal(error)) throw error;
         // One request that cannot be checked (tests the server sent malformed, a refused
         // confirm) leaves it pending and does not stop the others.
         results.push({ requestId: status.requestId, outcome: "not_evaluated" });
@@ -1228,7 +1244,8 @@ export class ChangeRequestsClient {
     if (!this.enabled()) return [];
     const waiting: StatusObject[] = [];
     let cursor: string | undefined;
-    const seen = new Set<string>();
+    // A request on two pages (the pages shifted) is judged by its later copy.
+    const latest = new Map<string, StatusObject>();
     let pages = 0;
     do {
       const page = await this.list({ status: ["shipped", "duplicate"], ...(cursor ? { cursor } : {}) });
@@ -1237,12 +1254,12 @@ export class ChangeRequestsClient {
       const verifiable = (s: StatusObject) =>
         s.status === "shipped" || (s.status === "duplicate" && s.original?.status === "shipped" && s.original.resolution?.availability !== "requester");
       for (const s of page.requests) {
-        if (seen.has(s.requestId) || !verifiable(s) || s.confirmation || !(options.belongsToProject?.(s.requestId) ?? true)) continue;
-        seen.add(s.requestId);
-        waiting.push(s);
+        latest.delete(s.requestId);
+        if (verifiable(s)) latest.set(s.requestId, s);
       }
       cursor = nextCursor(page.nextCursor, cursor, ++pages);
     } while (cursor);
+    for (const s of latest.values()) if (!s.confirmation && (options.belongsToProject?.(s.requestId) ?? true)) waiting.push(s);
     return waiting;
   }
 
@@ -1295,8 +1312,10 @@ export class ChangeRequestsClient {
         for (const tool of page.tools) if (tool.annotations?.readOnlyHint === true) names.add(tool.name);
         cursor = page.nextCursor;
       } while (cursor);
-    } catch {
-      // No tool list: nothing counts as read-only.
+    } catch (error) {
+      // A server without tools/list: nothing counts as read-only. Any other failure (a
+      // dropped connection) is the caller's.
+      if ((error as { code?: unknown } | null)?.code !== -32601) throw error;
     }
     return names;
   }

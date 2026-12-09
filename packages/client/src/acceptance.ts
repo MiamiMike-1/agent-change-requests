@@ -48,9 +48,12 @@ export async function runAcceptanceTest(client: Client, test: AcceptanceTest): P
     } else if (test.call.method === "resources/read") {
       const result = await client.readResource(params as { uri: string });
       text = textOf(result.contents as ContentLike[]);
-    } else {
+    } else if (test.call.method === "prompts/get") {
       const result = await client.getPrompt(params as { name: string; arguments?: Record<string, string> });
       text = textOf(result.messages.map((m) => m.content as ContentLike));
+    } else {
+      // Not a call this client can make: nothing was sent, so nothing passed.
+      return { outcome: "fail", reasons: [`unsupported method ${String(test.call.method)}`] };
     }
   } catch {
     // A protocol error counts as an error result.

@@ -655,6 +655,61 @@ describe("inbox and replays across sessions", () => {
     expect(two.ledger.load().requests[filed.result.requestId]!.fingerprint).toBeUndefined();
   });
 
+  it("goes on past one request whose answer it cannot use, and fails the run on an expired session or a lost tool list", async () => {
+    const { cr, service, client } = await setup({}, { replayPolicy: () => true });
+    const tests = [{ call: { method: "tools/call" as const, params: { name: "list_invoices", arguments: {} } } }];
+    const bad = await cr.submit(gap);
+    const good = await cr.submit({ ...gap, title: "Totals ignore tax", description: "Tax is left out.", target: { type: "tool" as const, name: "totals" }, acceptanceTests: tests }, { newProblem: true });
+    if (!bad.submitted || !good.submitted) throw new Error("not filed");
+    for (const id of [bad.result.requestId, good.result.requestId]) await service.transition(id, { status: "shipped", resolution: { availability: "all" } });
+    const call = client.request.bind(client);
+    let mode: "garbled" | "expired" | "no-tools" = "garbled";
+    client.request = (async (...args: Parameters<typeof call>) => {
+      const method = (args[0] as { method: string }).method;
+      const params = (args[0] as { params?: { requestId?: string } }).params;
+      if (mode === "garbled" && method === "changeRequests/get" && params?.requestId === bad.result.requestId) return { foo: 1 };
+      if (mode === "garbled" && method === "changeRequests/list") {
+        // Tests it cannot use, so the client reads the request, and that answer is garbled too.
+        const page = (await call(...args)) as { requests: { requestId: string; acceptanceTests?: unknown }[] };
+        return { ...page, requests: page.requests.map((r) => (r.requestId === bad.result.requestId ? { ...r, acceptanceTests: "oops" } : r)) };
+      }
+      if (mode === "expired" && method === "changeRequests/confirm") throw Object.assign(new Error("Sign in again."), { code: -32602, data: { reason: "unauthenticated" } });
+      if (mode === "no-tools" && method === "tools/list") throw new Error("Not connected");
+      return call(...args);
+    }) as typeof call;
+    const results = await cr.confirmShipped();
+    expect(results).toContainEqual({ requestId: bad.result.requestId, outcome: "not_evaluated" });
+    expect(results).toContainEqual({ requestId: good.result.requestId, outcome: "pass" });
+    const again = await cr.submit({ ...gap, title: "Export drops rows", description: "Rows go missing.", target: { type: "tool" as const, name: "export" }, acceptanceTests: tests }, { newProblem: true });
+    if (!again.submitted) throw new Error("not filed");
+    await service.transition(again.result.requestId, { status: "shipped", resolution: { availability: "all" } });
+    mode = "no-tools";
+    await expect(cr.confirmShipped()).rejects.toThrow("Not connected");
+    mode = "expired";
+    await expect(cr.confirmShipped()).rejects.toThrow("Sign in again.");
+  });
+
+  it("judges a request on two verification pages by its later copy", async () => {
+    const { cr } = await setup();
+    const open: StatusObject = { requestId: "crq_twice", status: "shipped", updatedAt: "t1", demand: 1 };
+    const done: StatusObject = { ...open, updatedAt: "t2", confirmation: { outcome: "pass", confirmedAt: "t2" } };
+    let calls = 0;
+    cr.list = async () => (++calls === 1 ? { requests: [open], nextCursor: "c2" } : { requests: [done] });
+    expect(await cr.pendingVerification()).toEqual([]);
+  });
+
+  it("never takes a replayed draft's tests onto the filed request", async () => {
+    const { cr, ledger } = await setup();
+    const filed = await cr.submit({ ...gap, idempotencyKey: "key-12" });
+    if (!filed.submitted) throw new Error("not filed");
+    const data = ledger.load();
+    delete data.requests[filed.result.requestId]!.fingerprint;
+    delete data.requests[filed.result.requestId]!.acceptanceTests;
+    ledger.save(data);
+    await cr.submit({ ...gap, idempotencyKey: "key-12", acceptanceTests: [{ call: { method: "tools/call", params: { name: "list_invoices" } } }] });
+    expect(ledger.load().requests[filed.result.requestId]!.acceptanceTests).toBeUndefined();
+  });
+
   it("stops paging when the server repeats a cursor", async () => {
     const { cr } = await setup();
     let calls = 0;

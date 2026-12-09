@@ -171,7 +171,7 @@ export function redactSubmission<T extends Record<string, unknown>>(
       const target: Record<string, unknown> = {};
       for (const [field, inner] of Object.entries(value as Record<string, unknown>)) {
         if (field === "type") target[field] = inner;
-        else if (field === "name" && typeof inner === "string" && (value as { type?: unknown }).type === "resource" && /^\s*file:/i.test(inner)) {
+        else if (field === "name" && typeof inner === "string" && ((value as { type?: unknown }).type === "resource" ? /^\s*file:/i : /^\s*file:\//i).test(inner)) {
           // A local file's URI, whole: a path with spaces would otherwise keep its tail.
           target[field] = "file://<path>";
           findings.push({ path: "target.name", rule: "file_uri" });

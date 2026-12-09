@@ -10,7 +10,7 @@
   - any URI on this machine's own host (`localhost`, `[::1]`);
   - drive-letter paths written with forward slashes (`C:/Users/…`);
   - a quoted `file:` URI that holds spaces.
-- The name of a tool, prompt or extension target that holds a path (a separator or a URI scheme) now goes through the path rules as well as the other-servers check. Only a resource's `file:` name is replaced whole, so a tool named `file:read` keeps its name.
+- The name of a tool, prompt or extension target that holds a path (a separator or a URI scheme) now goes through the path rules as well as the other-servers check. A `file:` URI used as any target's name is replaced whole, spaces and all; a tool named `file:read` (no slash) keeps its name.
 - The ledger's target digest (`targetKey`) is an HMAC keyed with a random salt stored in the ledger (`salt`), so a private name cannot be recovered by hashing guesses. The salt is made on the first submission with a target, and the first one saved wins when sessions race. Digests from earlier ledgers still match.
 
 **Demo**

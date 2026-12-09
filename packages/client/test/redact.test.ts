@@ -103,6 +103,7 @@ describe("local paths in other forms (client 0.8.0)", () => {
     expect(name("tool", "/home/dana/bin/export.sh")).toBe("<path>");
     expect(name("prompt", "C:\\Users\\dana\\prompts\\x")).toBe("<path>");
     expect(name("tool", "file:read")).toBe("file:read");
+    expect(name("tool", "file:///home/dana/Acme Merger Docs/plan.txt")).toBe("file://<path>");
     expect(name("tool", "list_invoices")).toBe("list_invoices");
     expect(name("resource", "file:///Users/dana/My Documents/a.txt")).toBe("file://<path>");
   });

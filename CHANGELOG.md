@@ -6,8 +6,8 @@
 
 Mostly clarifications. The one new rule, that a server must not add requests filed elsewhere to its scorecard, is already met by any server that counts the requests it stores, as Section 13 defines `requests`.
 
-- Section 3: `relayedBy` names the relaying server, never the requester. The rule that a relayed copy carries no requester identity holds in full, and beyond the principal a server authenticates, the extension defines no field by which a requester names itself. A requester who wants to be known can contact them outside the protocol.
-- Section 13: a server's scorecard counts only the requests it holds. A request filed directly with a maintainers' endpoint, even by the server's own operator, is counted on that endpoint's scorecard alone and must not be added to the server's figures. Filing through the server gets it counted there, as relayed.
+- Section 3: `relayedBy` names the relaying server, never the requester, and an operator should not choose a label that also names one of its requesters. The rule that a relayed copy carries no requester identity holds in full, and beyond the principal a server authenticates, the extension defines no field by which a requester names itself. A requester who wants to be known can contact them outside the protocol.
+- Section 13: a server's scorecard counts only the requests it holds. A request filed directly with a maintainers' endpoint, even by the server's own operator, is counted on that endpoint's scorecard alone and must not be added to the server's figures. Filing through the server gets it counted there, and under `relayed` once the server has passed it to the maintainers' endpoint.
 - Rationale: why a server does not report counts of requests its operator filed elsewhere (nobody can check them).
 
 **Server package 0.17.1**

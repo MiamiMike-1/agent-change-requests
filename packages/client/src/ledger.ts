@@ -31,6 +31,8 @@ export interface LedgerEntry {
   originalStatus?: Status;
   /** The latest verdict on this request the server reported (this client's or another session's), or this client's own. */
   confirmed?: "pass" | "fail";
+  /** The server answered not_found for this request's ticket: checkTickets stops reading it. */
+  unreadable?: boolean;
 }
 
 export interface LedgerData {

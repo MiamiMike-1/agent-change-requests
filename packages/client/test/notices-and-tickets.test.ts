@@ -310,7 +310,7 @@ describe("anonymous tickets", () => {
 });
 
 describe("inbox and replays across sessions", () => {
-  it("records a shipped request filed in another session, and tells the host", async () => {
+  it("reports a request filed in another session without taking it over", async () => {
     const first = await setup();
     const filed = await first.cr.submit(gap);
     if (!filed.submitted) throw new Error("not filed");
@@ -318,12 +318,10 @@ describe("inbox and replays across sessions", () => {
 
     const second = await setup({ service: first.service });
     const check = await second.cr.checkInbox();
-    expect(check.shipped.map((s) => s.requestId)).toEqual([filed.result.requestId]);
-    expect(second.shipped).toEqual([filed.result.requestId]);
-    expect(second.cr.entries()).toEqual([
-      expect.objectContaining({ requestId: filed.result.requestId, status: "shipped", workaroundObsolete: true, title: gap.title }),
-    ]);
-    expect((await second.cr.checkInbox()).shipped).toEqual([]);
+    expect(check.updated.map((s) => s.requestId)).toEqual([filed.result.requestId]);
+    // That session's workaround is its own to retire.
+    expect(second.shipped).toEqual([]);
+    expect(second.cr.entries()).toEqual([]);
   });
 
   it("adopts a request already confirmed elsewhere without calling onShipped", async () => {
@@ -366,17 +364,18 @@ describe("inbox and replays across sessions", () => {
     expect(data.requests[filed.result.requestId]).toMatchObject({ status: "triaged", workaround: gap.context.workaround, title: gap.title });
   });
 
-  it("counts a replay of a request this ledger only adopted from the inbox", async () => {
+  it("fills in an entry recorded without this call's details, and counts it once", async () => {
     const one = await setup();
     const filed = await one.cr.submit({ ...gap, idempotencyKey: "key-4" });
     if (!filed.submitted) throw new Error("not filed");
-    await one.service.transition(filed.result.requestId, { status: "triaged" });
     const two = await setup({ service: one.service });
-    await two.cr.checkInbox();
-    expect(two.cr.entries().map((e) => e.requestId)).toEqual([filed.result.requestId]);
+    // As a 0.7.7 ledger, or a save that lost its details, might hold it.
+    const data = two.ledger.load();
+    data.requests[filed.result.requestId] = { requestId: filed.result.requestId, title: gap.title, status: "triaged", submittedAt: "t", updatedAt: "t" };
+    two.ledger.save(data);
     await two.cr.submit({ ...gap, idempotencyKey: "key-4" });
     expect(Object.values(two.ledger.load().submissions)).toEqual([1]);
-    expect(two.ledger.load().requests[filed.result.requestId]).toMatchObject({ workaround: gap.context.workaround });
+    expect(two.ledger.load().requests[filed.result.requestId]).toMatchObject({ workaround: gap.context.workaround, target: gap.target });
   });
 
   it("tells the host when a replay finds the request has shipped", async () => {
@@ -401,8 +400,11 @@ describe("inbox and replays across sessions", () => {
     expect(again).toMatchObject({ submitted: true, result: { requestId: filed.result.requestId, status: "shipped" } });
   });
 
-  it("records what earlier pages changed when a later inbox page fails", async () => {
-    const { cr, shipped } = await setup();
+  it("reports what earlier pages changed when a later inbox page fails", async () => {
+    const { cr, shipped, ledger } = await setup();
+    const data = ledger.load();
+    data.requests["crq_page1"] = { requestId: "crq_page1", title: "t", status: "planned", submittedAt: "t", updatedAt: "t" };
+    ledger.save(data);
     const page1: StatusObject = { requestId: "crq_page1", status: "shipped", updatedAt: "2026-12-09T00:00:00Z", demand: 1, title: "t", resolution: { availability: "all", workaroundObsolete: true } };
     let calls = 0;
     cr.list = async () => {
@@ -411,7 +413,6 @@ describe("inbox and replays across sessions", () => {
     };
     await expect(cr.checkInbox()).rejects.toThrow("page 2 failed");
     expect(shipped).toEqual(["crq_page1"]);
-    expect(cr.entries().map((e) => e.requestId)).toEqual(["crq_page1"]);
   });
 
   it("never lets a request id from the server reach Object.prototype", async () => {
@@ -419,10 +420,11 @@ describe("inbox and replays across sessions", () => {
     const evil = { requestId: "__proto__", status: "shipped", updatedAt: "pwned", demand: 1, resolution: { availability: "all", workaroundObsolete: true } } as StatusObject;
     const ctor = { ...evil, requestId: "constructor" } as StatusObject;
     cr.list = async () => ({ requests: [evil, ctor] });
-    await cr.checkInbox();
+    const check = await cr.checkInbox();
+    expect(check.updated.map((s) => s.requestId)).toEqual(["__proto__", "constructor"]);
     expect(({} as Record<string, unknown>)["updatedAt"]).toBeUndefined();
     expect((Object as unknown as Record<string, unknown>)["updatedAt"]).toBeUndefined();
-    expect(cr.entries().map((e) => e.requestId).sort()).toEqual(["__proto__", "constructor"]);
+    expect(cr.entries()).toEqual([]);
   });
 
   it("keeps a replay's newer status when the first answer arrives late, and counts once", async () => {
@@ -464,18 +466,80 @@ describe("inbox and replays across sessions", () => {
     expect(seen).toEqual([expect.objectContaining({ requestId: filed.result.requestId, workaround: gap.context.workaround, workaroundObsolete: true, status: "shipped" })]);
   });
 
-  it("skips onShipped for a request adopted earlier and confirmed elsewhere since", async () => {
+  it("skips onShipped for its own request once it was confirmed elsewhere", async () => {
     const first = await setup();
     const filed = await first.cr.submit(gap);
     if (!filed.submitted) throw new Error("not filed");
-    await first.service.transition(filed.result.requestId, { status: "triaged" });
-    const second = await setup({ service: first.service });
-    await second.cr.checkInbox();
     await first.service.transition(filed.result.requestId, { status: "shipped", resolution: { availability: "all", workaroundObsolete: true } });
-    await first.cr.confirm({ requestId: filed.result.requestId, outcome: "pass", evidence: "replay" });
-    await second.cr.checkInbox();
-    expect(second.shipped).toEqual([]);
-    expect(second.cr.entries()).toEqual([expect.objectContaining({ status: "shipped", confirmed: "pass" })]);
+    const second = await setup({ service: first.service });
+    await second.cr.confirm({ requestId: filed.result.requestId, outcome: "pass", evidence: "replay" });
+    await first.cr.checkInbox();
+    expect(first.shipped).toEqual([]);
+    expect(first.cr.entries()).toEqual([expect.objectContaining({ status: "shipped", confirmed: "pass" })]);
+  });
+
+  it("keeps a replay of another draft under the same key off this draft's fingerprint and workaround", async () => {
+    const one = await setup();
+    const filed = await one.cr.submit({ ...gap, idempotencyKey: "key-7" });
+    if (!filed.submitted) throw new Error("not filed");
+    const two = await setup({ service: one.service });
+    const other = { kind: "bug" as const, title: "Totals ignore tax", description: "The total leaves out tax.", context: { workaround: "Add tax by hand" } };
+    const again = await two.cr.submit({ ...other, idempotencyKey: "key-7" });
+    if (!again.submitted) throw new Error("not sent");
+    expect(again.result.replayed).toBe(true);
+    const entry = two.ledger.load().requests[filed.result.requestId]!;
+    expect(entry.fingerprint).toBeUndefined();
+    expect(entry.workaround).toBeUndefined();
+    // The other problem is still filed when it is sent with a fresh key.
+    expect((await two.cr.submit(other)).submitted).toBe(true);
+  });
+
+  it("stops reading a ticket the server says names no request", async () => {
+    const ledger = new MemoryLedger();
+    const { cr, client } = await setup({ anonymous: true, getPrincipal: () => null }, {}, ledger);
+    const filed = await cr.submit(gap);
+    if (!filed.submitted) throw new Error("not filed");
+    const data = ledger.load();
+    data.requests[filed.result.requestId]!.ticket = "crt_not_a_real_ticket";
+    ledger.save(data);
+    await expect(cr.checkTickets()).rejects.toThrow();
+    expect(ledger.load().requests[filed.result.requestId]!.unreadable).toBe(true);
+    expect(await cr.checkTickets()).toEqual({ updated: [], shipped: [] });
+    void client;
+  });
+
+  it("lists a duplicate whose original shipped as waiting for verification", async () => {
+    const { cr, service } = await setup();
+    const first = await cr.submit(gap);
+    const second = await cr.submit({ ...gap, title: "Filter invoices by customer", description: "Same gap, other words." }, { newProblem: true });
+    if (!first.submitted || !second.submitted) throw new Error("not filed");
+    await service.transition(second.result.requestId, { status: "duplicate", duplicateOf: first.result.requestId });
+    await service.transition(first.result.requestId, { status: "shipped", resolution: { availability: "all" } });
+    expect((await cr.pendingVerification()).map((s) => s.requestId).sort()).toEqual([first.result.requestId, second.result.requestId].sort());
+  });
+
+  it("rejects a get answer that is not a status of the request asked for", async () => {
+    const { cr, client } = await setup();
+    const filed = await cr.submit(gap);
+    if (!filed.submitted) throw new Error("not filed");
+    const call = client.request.bind(client);
+    client.request = (async (...args: Parameters<typeof call>) => {
+      if ((args[0] as { method: string }).method === "changeRequests/get") return { requestId: "crq_other", status: "shipped", updatedAt: "t" };
+      return call(...args);
+    }) as typeof call;
+    await expect(cr.get(filed.result.requestId)).rejects.toThrow("not a status of that request");
+    expect(cr.entries()[0]!.status).toBe("received");
+  });
+
+  it("stops paging when the server repeats a cursor", async () => {
+    const { cr } = await setup();
+    let calls = 0;
+    cr.list = async () => {
+      calls++;
+      return { requests: [], nextCursor: "same" };
+    };
+    await cr.checkInbox();
+    expect(calls).toBe(2);
   });
 
   it("drops inbox statuses without a string id or a known status", async () => {

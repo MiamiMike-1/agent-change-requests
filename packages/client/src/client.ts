@@ -157,7 +157,7 @@ function record(entry: LedgerEntry, status: StatusObject): void {
   if (status.confirmation) entry.confirmed = status.confirmation.outcome;
   // Details the inbox gives only once a request ships fill in what this ledger lacks.
   if (!entry.target && status.target) entry.target = status.target;
-  if (!entry.acceptanceTests?.length && status.acceptanceTests?.length) entry.acceptanceTests = status.acceptanceTests;
+  if (!entry.acceptanceTests?.length && validTests(status.acceptanceTests) && status.acceptanceTests.length) entry.acceptanceTests = status.acceptanceTests;
 }
 
 /** A ledger entry for a request read from the server that this ledger did not have. */
@@ -172,7 +172,7 @@ function entryFrom(status: StatusObject): LedgerEntry {
   };
   if (status.confirmation) entry.confirmed = status.confirmation.outcome;
   if (status.target) entry.target = status.target;
-  if (status.acceptanceTests) entry.acceptanceTests = status.acceptanceTests;
+  if (validTests(status.acceptanceTests)) entry.acceptanceTests = status.acceptanceTests;
   record(entry, status);
   return entry;
 }
@@ -210,6 +210,29 @@ const obsoletes = workaroundObsolete;
 
 const STATUSES: readonly string[] = ["received", "needs_info", "triaged", "planned", "building", "shipped", "declined", "duplicate", "withdrawn"] satisfies Status[];
 
+/** Acceptance tests as the server should send them; anything else is not kept or run. */
+function validTests(tests: unknown): tests is AcceptanceTest[] {
+  return (
+    Array.isArray(tests) &&
+    tests.every((t) => !!t && typeof t === "object" && !!(t as AcceptanceTest).call && typeof (t as AcceptanceTest).call.method === "string")
+  );
+}
+
+/** The SEP section 10 reason on a server's error, if it gave one. */
+function reasonOf(error: unknown): string | undefined {
+  const data = (error as { data?: unknown } | null)?.data;
+  return data && typeof data === "object" ? ((data as { reason?: unknown }).reason as string | undefined) : undefined;
+}
+
+/** Most pages any one listing reads: a server that repeats or never ends its cursor stops there. */
+const MAX_PAGES = 100;
+
+/** The cursor for the next page, or undefined when the listing should stop. */
+function nextCursor(next: string | undefined, previous: string | undefined, pages: number): string | undefined {
+  if (!next || next === previous || pages >= MAX_PAGES) return undefined;
+  return next;
+}
+
 /** Whether a status object from the server has what the ledger keys and compares on. */
 function validStatus(status: unknown): status is StatusObject {
   const s = status as StatusObject | null;
@@ -221,6 +244,8 @@ function validStatus(status: unknown): status is StatusObject {
  * original is still open (the requester has no inbox to learn the outcome from).
  */
 function stillOpen(entry: LedgerEntry): boolean {
+  // The server said there is no such request for this ticket: reading again changes nothing.
+  if (entry.unreadable) return false;
   if (!TERMINAL_STATUSES.includes(entry.status)) return true;
   // A duplicate not read since it was merged (merged on submission, or recorded by 0.7.7)
   // has no originalStatus yet: read it once to learn where its original stands.
@@ -591,6 +616,8 @@ export class ChangeRequestsClient {
     params.idempotencyKey = idempotencyKey ?? randomUUID();
 
     let result = (await this.call("changeRequests/submit", params)) as unknown as SubmitResult;
+    // Without an id and a known status there is nothing to record or poll.
+    if (!validStatus(result)) throw new Error("The server's answer to changeRequests/submit has no request id or an unknown status.");
 
     // A replay of an earlier submission files nothing new: the server answers with the first
     // status, so read where the request stands now, and do not count it again.
@@ -601,12 +628,22 @@ export class ChangeRequestsClient {
         // server may leave the ticket off a replay: then the ledger's is tried.
         const ticket = result.ticket || own(data.requests, result.requestId)?.ticket;
         const params: Record<string, unknown> = ticket ? { requestId: result.requestId, ticket } : { requestId: result.requestId };
-        current = (await this.call("changeRequests/get", params)) as unknown as StatusObject;
+        const read = (await this.call("changeRequests/get", params)) as unknown as StatusObject;
+        if (!validStatus(read) || read.requestId !== result.requestId) throw new Error("not this request");
+        current = read;
         result = { ...result, status: current.status, duplicateOf: current.duplicateOf ?? null, demand: current.demand };
       } catch {
         // The first status will do.
       }
     }
+
+    // A replay under a key used for another draft is the original request, not this one:
+    // its fingerprint, workaround and target digest are this draft's, so they are kept only
+    // when what the server stored is what was sent.
+    const sameDraft =
+      result.replayed !== true ||
+      !current ||
+      ((current.title === undefined || current.title === params.title) && (!current.target || sameTarget(params.target, current.target)));
 
     // A replay's read may have cleared the server's update notice, so a shipment it found
     // is reported here, judged against the ledger as this submit first loaded it (the
@@ -620,7 +657,7 @@ export class ChangeRequestsClient {
       record(entry, current);
       const ticket = result.ticket || known?.ticket;
       if (ticket) entry.ticket = ticket;
-      const workaround = known?.workaround ?? input.context?.workaround;
+      const workaround = known?.workaround ?? (sameDraft ? input.context?.workaround : undefined);
       if (workaround) entry.workaround = workaround;
       shippedNow = { status: current, entry };
     }
@@ -636,13 +673,18 @@ export class ChangeRequestsClient {
         if (current) record(existing, current);
         // The ticket the server just returned is the one that works.
         if (result.ticket) existing.ticket = result.ticket;
-        if (filedTargetKey && !existing.targetKey) existing.targetKey = filedTargetKey;
-        // An entry adopted from the inbox has no workaround: the one this call names fills it.
-        if (!existing.workaround && input.context?.workaround) existing.workaround = input.context.workaround;
-        // An entry adopted from the inbox was never counted as this client's submission.
+        // An entry recorded without this call's details (a save that failed, a 0.7.7 entry)
+        // gets them from this call, when it is the same draft; the status stays the newer.
+        if (sameDraft) {
+          if (filedTargetKey && !existing.targetKey) existing.targetKey = filedTargetKey;
+          if (!existing.workaround && input.context?.workaround) existing.workaround = input.context.workaround;
+          if (!existing.target && params.target) existing.target = params.target;
+          if (!existing.acceptanceTests?.length && params.acceptanceTests?.length) existing.acceptanceTests = params.acceptanceTests;
+        }
+        // An entry without a fingerprint was never counted as this client's submission.
         if (!existing.fingerprint) {
           fresh.submissions[day] = (fresh.submissions[day] ?? 0) + 1;
-          existing.fingerprint = fingerprint;
+          if (sameDraft) existing.fingerprint = fingerprint;
         }
         this.ledger.save(fresh);
       } else {
@@ -651,17 +693,20 @@ export class ChangeRequestsClient {
         // A replay recorded from what the server stored (this call's fields may differ);
         // a new request from what was sent, so the client re-runs exactly those tests.
         const entry: LedgerEntry = current
-          ? { ...entryFrom(current), fingerprint }
-          : { requestId: result.requestId, title: params.title, status: result.status, submittedAt: at, updatedAt: at, fingerprint };
-        // The digest of the target as named before redaction, which the server never has.
-        if (filedTargetKey) entry.targetKey = filedTargetKey;
+          ? entryFrom(current)
+          : { requestId: result.requestId, title: params.title, status: result.status, submittedAt: at, updatedAt: at };
+        if (sameDraft) {
+          entry.fingerprint = fingerprint;
+          // The digest of the target as named before redaction, which the server never has.
+          if (filedTargetKey) entry.targetKey = filedTargetKey;
+        }
         if (!current) {
           if (params.target) entry.target = params.target;
           if (params.acceptanceTests) entry.acceptanceTests = params.acceptanceTests;
         }
         // Anonymous submissions: the ticket is the only way back to the request (SEP section 3).
         if (result.ticket) entry.ticket = result.ticket;
-        if (input.context?.workaround) entry.workaround = input.context.workaround;
+        if (sameDraft && input.context?.workaround) entry.workaround = input.context.workaround;
         if (current) record(entry, current);
         put(fresh, result.requestId, entry);
         this.ledger.save(fresh);
@@ -693,6 +738,7 @@ export class ChangeRequestsClient {
   private async getWith(requestId: string, ticket: string | undefined): Promise<StatusObject> {
     const params: Record<string, unknown> = ticket ? { requestId, ticket } : { requestId };
     const status = (await this.call("changeRequests/get", params)) as unknown as StatusObject;
+    if (!validStatus(status) || status.requestId !== requestId) throw new Error(`The server's answer for ${requestId} is not a status of that request.`);
     this.remember([status]);
     return status;
   }
@@ -717,7 +763,8 @@ export class ChangeRequestsClient {
         if (changedFrom(entry, status)) updated.push(status);
       } catch (error) {
         // One request that cannot be read (gone, or a ticket the server no longer takes)
-        // does not stop the others.
+        // does not stop the others. One the server says does not exist is not read again.
+        if (reasonOf(error) === "not_found") this.afterCall(() => this.markUnreadable(entry.requestId), undefined);
         failed.push({ requestId: entry.requestId, error: error instanceof Error ? error : new Error(String(error)) });
       }
     }
@@ -967,18 +1014,20 @@ export class ChangeRequestsClient {
 
   private async checkInboxFrom(before: LedgerData): Promise<InboxCheck> {
     const updated: StatusObject[] = [];
+    const seen = new Set<string>();
     let cursor: string | undefined;
+    let pages = 0;
     let pageError: unknown;
     try {
       do {
         const page = await this.list(cursor ? { cursor } : {});
-        const fresh = page.requests.filter((status) => changedFrom(own(before.requests, status.requestId), status));
-        updated.push(...fresh);
-        // Each page clears its updates on the server, so requests this ledger did not know
-        // (filed in another session or on another machine of the same principal) are
-        // recorded page by page, before a later page can fail.
-        this.afterCall(() => this.adoptNow(fresh), undefined);
-        cursor = page.nextCursor;
+        for (const status of page.requests) {
+          // A request seen on an earlier page (the pages shifted) is reported once.
+          if (seen.has(status.requestId)) continue;
+          seen.add(status.requestId);
+          if (changedFrom(own(before.requests, status.requestId), status)) updated.push(status);
+        }
+        cursor = nextCursor(page.nextCursor, cursor, ++pages);
       } while (cursor);
     } catch (error) {
       // Report what the pages read so far changed, then fail as before.
@@ -988,11 +1037,12 @@ export class ChangeRequestsClient {
     const shipped = updated.filter(obsoletes);
     const after = this.afterCall(() => this.ledger.load(), before);
     for (const status of shipped) {
-      const entry = own(after.requests, status.requestId) ?? entryFrom(status);
-      if (own(before.requests, status.requestId)?.workaroundObsolete) continue;
-      // Already confirmed, by another session or machine: nothing left to do. That holds for
-      // a request adopted on an earlier pass too (never filed here, so no fingerprint).
-      if (!own(before.requests, status.requestId)?.fingerprint && status.confirmation) continue;
+      // Only this client's own requests: one filed elsewhere is that session's to act on.
+      const entry = own(after.requests, status.requestId);
+      const prior = own(before.requests, status.requestId);
+      if (!entry || prior?.workaroundObsolete) continue;
+      // Already confirmed: nothing left to do.
+      if (status.confirmation || prior?.confirmed) continue;
       await this.options.onShipped?.(status, entry);
     }
     if (pageError !== undefined) throw pageError;
@@ -1033,8 +1083,11 @@ export class ChangeRequestsClient {
     // A ledger that failed once may read now: an anonymous request needs its ticket. One
     // that fails again is reported and the call goes on without one.
     const ticket = entry ? entry.ticket : this.afterCall(() => own(this.ledger.load().requests, requestId)?.ticket, undefined);
-    let tests = entry?.acceptanceTests ?? inboxTests ?? [];
-    if (tests.length === 0) tests = (await this.getWith(requestId, ticket)).acceptanceTests ?? [];
+    let tests = entry?.acceptanceTests ?? (validTests(inboxTests) ? inboxTests : undefined) ?? [];
+    if (tests.length === 0) {
+      const fromServer = (await this.getWith(requestId, ticket)).acceptanceTests;
+      tests = validTests(fromServer) ? fromServer : [];
+    }
     if (tests.length === 0) throw new Error("No acceptance tests recorded for this request. Call confirm() with your own outcome.");
     const readOnly = await this.readOnlyTools();
     const runs: { index: number; outcome: TestOutcome; reasons: string[] }[] = [];
@@ -1090,8 +1143,14 @@ export class ChangeRequestsClient {
         results.push({ requestId: status.requestId, outcome: "no_tests" });
         continue;
       }
-      const run = await this.retest(status.requestId, undefined, { initiatedBy: options.initiatedBy ?? "schedule" }, known);
-      results.push({ requestId: status.requestId, outcome: run.outcome });
+      try {
+        const run = await this.retest(status.requestId, undefined, { initiatedBy: options.initiatedBy ?? "schedule" }, known);
+        results.push({ requestId: status.requestId, outcome: run.outcome });
+      } catch {
+        // One request that cannot be checked (tests the server sent malformed, a refused
+        // confirm) leaves it pending and does not stop the others.
+        results.push({ requestId: status.requestId, outcome: "not_evaluated" });
+      }
     }
     return results;
   }
@@ -1105,10 +1164,18 @@ export class ChangeRequestsClient {
     if (!this.enabled()) return [];
     const waiting: StatusObject[] = [];
     let cursor: string | undefined;
+    const seen = new Set<string>();
+    let pages = 0;
     do {
-      const page = await this.list({ status: ["shipped"], ...(cursor ? { cursor } : {}) });
-      waiting.push(...page.requests.filter((s) => !s.confirmation && (options.belongsToProject?.(s.requestId) ?? true)));
-      cursor = page.nextCursor;
+      const page = await this.list({ status: ["shipped", "duplicate"], ...(cursor ? { cursor } : {}) });
+      // A duplicate whose original shipped is verified like a shipped request (SEP section 11).
+      const verifiable = (s: StatusObject) => s.status === "shipped" || (s.status === "duplicate" && s.original?.status === "shipped");
+      for (const s of page.requests) {
+        if (seen.has(s.requestId) || !verifiable(s) || s.confirmation || !(options.belongsToProject?.(s.requestId) ?? true)) continue;
+        seen.add(s.requestId);
+        waiting.push(s);
+      }
+      cursor = nextCursor(page.nextCursor, cursor, ++pages);
     } while (cursor);
     return waiting;
   }
@@ -1240,15 +1307,11 @@ export class ChangeRequestsClient {
     if (changed) this.ledger.save(data);
   }
 
-  /** Adds ledger entries for inbox requests the ledger does not have. */
-  private adoptNow(statuses: StatusObject[]): void {
+  private markUnreadable(requestId: string): void {
     const data = this.ledger.load();
-    let changed = false;
-    for (const status of statuses) {
-      if (!validStatus(status) || own(data.requests, status.requestId)) continue;
-      put(data, status.requestId, entryFrom(status));
-      changed = true;
-    }
-    if (changed) this.ledger.save(data);
+    const entry = own(data.requests, requestId);
+    if (!entry) return;
+    entry.unreadable = true;
+    this.ledger.save(data);
   }
 }

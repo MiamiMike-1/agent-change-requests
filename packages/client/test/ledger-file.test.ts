@@ -1,6 +1,9 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { FileChangesLedger } from "../src/changes.js";
 import { LedgerReadError } from "../src/json-file.js";
@@ -132,4 +135,69 @@ describe("file ledgers", () => {
     expect(() => new FileChangesLedger(path).save({ notices: [] })).toThrow(LedgerReadError);
     expect(statSync(path).isDirectory()).toBe(true);
   });
+
+  it.runIf(posix)("makes a set-aside copy private too", () => {
+    const path = join(dir, "ledger.json");
+    writeFileSync(path, "not json", { mode: 0o644 });
+    new FileLedger(path).load();
+    const aside = readdirSync(dir).find((f) => f.startsWith("ledger.json.unreadable-"))!;
+    expect(statSync(join(dir, aside)).mode & 0o777).toBe(0o600);
+  });
+
+  it("sets aside valid JSON of the wrong shape, and reads a file with a byte-order mark", () => {
+    const path = join(dir, "ledger.json");
+    writeFileSync(path, JSON.stringify({ requests: ["x"] }));
+    expect(new FileLedger(path).load()).toEqual({ requests: {}, submissions: {} });
+    expect(readdirSync(dir).some((f) => f.startsWith("ledger.json.unreadable-"))).toBe(true);
+
+    const bom = join(dir, "bom.json");
+    writeFileSync(bom, "\uFEFF" + JSON.stringify({ requests: { a: entry("a") }, submissions: { d: 1 } }));
+    expect(Object.keys(new FileLedger(bom).load().requests)).toEqual(["a"]);
+  });
+
+  it("drops malformed notices instead of failing to save", () => {
+    const path = join(dir, "changes.json");
+    writeFileSync(path, JSON.stringify({ notices: [null, 3] }));
+    const ledger = new FileChangesLedger(path);
+    ledger.save({ notices: [] });
+    expect(ledger.load()).toEqual({ notices: [] });
+  });
+
+  it("removes a lock left by a session that died", () => {
+    const path = join(dir, "ledger.json");
+    new FileLedger(path).save({ requests: { a: entry("a") }, submissions: {} });
+    expect(readdirSync(dir)).toEqual(["ledger.json"]);
+    // A lock under the name the ledger uses, from a minute ago.
+    const ledger = new FileLedger(path);
+    const lock = join(dir, `.${createHash("sha256").update("ledger.json").digest("hex").slice(0, 16)}.lock`);
+    writeFileSync(lock, "");
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(lock, old, old);
+    expect(Object.keys(ledger.load().requests)).toEqual(["a"]);
+    expect(existsSync(lock)).toBe(false);
+  });
+
+  it("keeps every entry, ticket and count when several processes save at once", async () => {
+    const path = join(dir, "ledger.json");
+    const dist = resolve(fileURLToPath(new URL("../dist/ledger.js", import.meta.url)));
+    const script = `
+      const { FileLedger } = await import(${JSON.stringify("file://" + dist)});
+      const [path, who] = process.argv.slice(1);
+      const ledger = new FileLedger(path);
+      for (let i = 0; i < 25; i++) {
+        const data = ledger.load();
+        const id = who + "-" + i;
+        data.requests[id] = { requestId: id, title: id, status: "received", submittedAt: "t", updatedAt: "t", ticket: "crt_" + id };
+        data.submissions.d = (data.submissions.d ?? 0) + 1;
+        ledger.save(data);
+      }`;
+    const run = (who: string) =>
+      new Promise<number>((done) => spawn(process.execPath, ["--input-type=module", "-e", script, path, who], { stdio: "inherit" }).on("exit", (c) => done(c ?? 1)));
+    const codes = await Promise.all(["a", "b", "c", "d"].map(run));
+    expect(codes).toEqual([0, 0, 0, 0]);
+    const data = new FileLedger(path).load();
+    expect(Object.keys(data.requests)).toHaveLength(100);
+    expect(Object.values(data.requests).every((e) => e.ticket === `crt_${e.requestId}`)).toBe(true);
+    expect(data.submissions["d"]).toBe(100);
+  }, 30_000);
 });

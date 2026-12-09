@@ -4,7 +4,7 @@
  * them), the workaround it is relying on, the last status it saw, and the daily count
  * behind the submission cap. Nothing in it is sent to the server.
  */
-import { readJsonFile, writePrivateJson } from "./json-file.js";
+import { readJsonFile, withFileLock, writePrivateJson } from "./json-file.js";
 import type { AcceptanceTest, Status, Target } from "./types.js";
 
 export interface LedgerEntry {
@@ -54,13 +54,22 @@ export class MemoryLedger implements Ledger {
   }
 }
 
+const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+
+/** Whether a parsed file has a ledger's shape; one that does not is set aside, not replaced. */
+function isLedger(raw: Record<string, unknown>): boolean {
+  const { requests, submissions } = raw;
+  if (requests !== undefined && !isRecord(requests)) return false;
+  if (submissions !== undefined && !isRecord(submissions)) return false;
+  return Object.values((requests ?? {}) as Record<string, unknown>).every(isRecord);
+}
+
 function parse(raw: Record<string, unknown> | undefined): LedgerData {
-  const requests = raw?.["requests"];
-  const submissions = raw?.["submissions"];
-  return {
-    requests: requests && typeof requests === "object" ? (requests as LedgerData["requests"]) : {},
-    submissions: submissions && typeof submissions === "object" ? (submissions as LedgerData["submissions"]) : {},
-  };
+  const submissions: LedgerData["submissions"] = {};
+  for (const [day, count] of Object.entries(isRecord(raw?.["submissions"]) ? raw["submissions"] : {})) {
+    if (typeof count === "number" && Number.isFinite(count)) submissions[day] = count;
+  }
+  return { requests: (isRecord(raw?.["requests"]) ? raw["requests"] : {}) as LedgerData["requests"], submissions };
 }
 
 /**
@@ -68,17 +77,21 @@ function parse(raw: Record<string, unknown> | undefined): LedgerData {
  * another one saved does not drop the other's entries. Nothing is ever deleted from a
  * ledger, so an entry only on disk is kept. For an entry in both, the copy with the later
  * updatedAt wins (the saving session's on a tie), and fields only in the other copy (such
- * as a ticket) are kept. The daily count takes the larger of the two, so two sessions that
- * submit at the same moment can each count one where two were filed.
+ * as a ticket) are kept. The daily count adds the saving session's own submissions (its
+ * count less the count it loaded, base) to the count on disk; without a base it takes the
+ * larger of the two.
  */
-export function mergeLedgers(disk: LedgerData, saving: LedgerData): LedgerData {
+export function mergeLedgers(disk: LedgerData, saving: LedgerData, base?: LedgerData["submissions"]): LedgerData {
   const requests: LedgerData["requests"] = { ...disk.requests };
   for (const [id, entry] of Object.entries(saving.requests)) {
     const old = disk.requests[id];
     requests[id] = old && old.updatedAt > entry.updatedAt ? { ...entry, ...old } : { ...old, ...entry };
   }
   const submissions: LedgerData["submissions"] = { ...disk.submissions };
-  for (const [day, count] of Object.entries(saving.submissions)) submissions[day] = Math.max(count, disk.submissions[day] ?? 0);
+  for (const [day, count] of Object.entries(saving.submissions)) {
+    const onDisk = disk.submissions[day] ?? 0;
+    submissions[day] = base ? onDisk + Math.max(0, count - (base[day] ?? 0)) : Math.max(count, onDisk);
+  }
   return { requests, submissions };
 }
 
@@ -88,16 +101,27 @@ export function mergeLedgers(disk: LedgerData, saving: LedgerData): LedgerData {
  * The file is private to this account (0600). A missing file reads as empty. A file that
  * is not valid JSON is renamed aside (`<path>.unreadable-<time>-…`) and the ledger starts
  * empty; any other read failure throws LedgerReadError rather than replacing the file.
- * Each save merges in what another session saved since this one loaded (see mergeLedgers).
+ * Each save merges in what another session saved since this one loaded (see mergeLedgers),
+ * and sessions take turns through a lock file next to the ledger, so the read, merge and
+ * write of one save never interleave with another's.
  */
 export class FileLedger implements Ledger {
+  /** The daily counts as last loaded, so a save adds only this session's submissions. */
+  private base: LedgerData["submissions"] = {};
+
   constructor(private readonly path: string) {}
 
   load(): LedgerData {
-    return parse(readJsonFile(this.path));
+    const data = withFileLock(this.path, () => parse(readJsonFile(this.path, isLedger)));
+    this.base = { ...data.submissions };
+    return data;
   }
 
   save(data: LedgerData): void {
-    writePrivateJson(this.path, mergeLedgers(this.load(), data));
+    withFileLock(this.path, () => {
+      const merged = mergeLedgers(parse(readJsonFile(this.path, isLedger)), data, this.base);
+      writePrivateJson(this.path, merged);
+      this.base = { ...merged.submissions };
+    });
   }
 }

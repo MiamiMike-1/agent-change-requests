@@ -62,6 +62,12 @@ export interface ChangeRequestsClientOptions extends ConsentOptions {
   ledger?: Ledger;
   /** Called once per newly shipped request whose workaround is now obsolete. */
   onShipped?: (status: StatusObject, entry: LedgerEntry) => void | Promise<void>;
+  /**
+   * Called when the ledger file cannot be read (LedgerReadError) just after the server has
+   * acted, so the call returns the server's answer instead of throwing; the ledger was not
+   * updated. Tell the operator: the file may need its permissions fixed.
+   */
+  onLedgerError?: (error: LedgerReadError) => void;
   /** Name of the model-facing submission tool. Default file_change_request. */
   toolName?: string;
   /**
@@ -417,6 +423,10 @@ export class ChangeRequestsClient {
           return text("Change requests are not turned on for this server.", true);
       }
     } catch (error) {
+      // A local ledger failure names a file path, which must not reach the model.
+      if (error instanceof LedgerReadError) {
+        return text("This client could not read its own record of change requests, so nothing was filed. Tell the user.", true);
+      }
       return text(`The server refused the request: ${error instanceof Error ? error.message : "unknown error"}`, true);
     }
   }
@@ -495,7 +505,10 @@ export class ChangeRequestsClient {
       fresh.requests[result.requestId] = entry;
       this.ledger.save(fresh);
     } catch (error) {
-      if (error instanceof LedgerReadError) return { submitted: true, result, findings, notRecorded: error };
+      if (error instanceof LedgerReadError) {
+        this.options.onLedgerError?.(error);
+        return { submitted: true, result, findings, notRecorded: error };
+      }
       throw error;
     }
     return { submitted: true, result, findings };
@@ -524,7 +537,7 @@ export class ChangeRequestsClient {
       if (status.status !== entry.status || status.updatedAt !== entry.updatedAt) updated.push(status);
     }
     const shipped = updated.filter((s) => s.status === "shipped" && s.resolution?.workaroundObsolete === true);
-    const after = this.ledger.load();
+    const after = this.afterCall(() => this.ledger.load(), before);
     for (const status of shipped) {
       const entry = after.requests[status.requestId];
       if (entry) await this.options.onShipped?.(status, entry);
@@ -568,12 +581,14 @@ export class ChangeRequestsClient {
   async confirm(params: ConfirmParams): Promise<StatusObject> {
     const ticket = this.ledger.load().requests[params.requestId]?.ticket;
     const status = (await this.call("changeRequests/confirm", ticket ? { ...params, ticket } : params)) as unknown as StatusObject;
-    const data = this.ledger.load();
-    const entry = data.requests[params.requestId];
-    if (entry) {
-      entry.confirmed = params.outcome;
-      this.ledger.save(data);
-    }
+    this.afterCall(() => {
+      const data = this.ledger.load();
+      const entry = data.requests[params.requestId];
+      if (entry) {
+        entry.confirmed = params.outcome;
+        this.ledger.save(data);
+      }
+    }, undefined);
     return status;
   }
 
@@ -755,7 +770,7 @@ export class ChangeRequestsClient {
     } while (cursor);
 
     const shipped = updated.filter((s) => s.status === "shipped" && s.resolution?.workaroundObsolete === true);
-    const after = this.ledger.load();
+    const after = this.afterCall(() => this.ledger.load(), before);
     for (const status of shipped) {
       const entry = after.requests[status.requestId];
       if (!entry || before.requests[status.requestId]?.workaroundObsolete) continue;
@@ -944,7 +959,25 @@ export class ChangeRequestsClient {
     return out;
   }
 
+  /**
+   * Runs a ledger step that follows a call the server has already answered. A ledger that
+   * cannot be read must not turn that answer into a failure: report it and go on.
+   */
+  private afterCall<T>(step: () => T, fallback: T): T {
+    try {
+      return step();
+    } catch (error) {
+      if (!(error instanceof LedgerReadError)) throw error;
+      this.options.onLedgerError?.(error);
+      return fallback;
+    }
+  }
+
   private remember(statuses: StatusObject[]): void {
+    this.afterCall(() => this.rememberNow(statuses), undefined);
+  }
+
+  private rememberNow(statuses: StatusObject[]): void {
     const data = this.ledger.load();
     let changed = false;
     for (const status of statuses) {

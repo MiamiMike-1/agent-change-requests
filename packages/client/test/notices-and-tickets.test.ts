@@ -144,6 +144,29 @@ describe("anonymous tickets", () => {
     expect(filed.notRecorded).toBeInstanceOf(LedgerReadError);
   });
 
+  it("returns the server's answer after a call when the ledger cannot be read, and tells the host", async () => {
+    class BrokenLedger extends MemoryLedger {
+      broken = false;
+      override load() {
+        if (this.broken) throw new LedgerReadError("/home/someone/ledger.json", new Error("EACCES"));
+        return super.load();
+      }
+    }
+    const ledger = new BrokenLedger();
+    const errors: unknown[] = [];
+    const { cr } = await setup({}, { onLedgerError: (e) => void errors.push(e) }, ledger);
+    const filed = await cr.submit({ kind: "bug", title: "Totals are wrong", description: "The invoice total ignores tax." });
+    if (!filed.submitted) throw new Error("not filed");
+    ledger.broken = true;
+    const withdrawn = await cr.withdraw(filed.result.requestId);
+    expect(withdrawn.status).toBe("withdrawn");
+    expect(errors).toHaveLength(1);
+
+    const tool = await cr.callSubmissionTool({ kind: "bug", title: "Other", description: "Another gap." });
+    expect(tool.isError).toBe(true);
+    expect(tool.content[0]!.text).not.toContain("/home/someone");
+  });
+
   it("keeps the ticket in the ledger, reads the request with it in a later session, and records the ship", async () => {
     const ledger = new MemoryLedger();
     const first = await setup({ anonymous: true, getPrincipal: () => null }, {}, ledger);

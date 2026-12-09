@@ -10,7 +10,7 @@
  * Reading the feed sends nothing about the user, so it does not need submission consent.
  * The extension is advertised on the call only when consent allows it.
  */
-import { readJsonFile, writePrivateJson } from "./json-file.js";
+import { readJsonFile, withFileLock, writePrivateJson } from "./json-file.js";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { ResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { discoverSettings, knownSettings } from "./discover.js";
@@ -64,9 +64,17 @@ function compareVersions(a: string, b: string): number {
  * read the feed earlier never moves it back.
  */
 export function mergeChangesLedgers(disk: ChangesLedgerData, saving: ChangesLedgerData): ChangesLedgerData {
-  const key = (e: ChangeEntry) => `${e.version}|${e.type}|${e.summary}`;
+  const key = (e: ChangeEntry) => JSON.stringify([e.version, e.type, e.summary, e.changed ?? null]);
   const seen = new Set(saving.notices.map(key));
-  const out: ChangesLedgerData = { notices: [...saving.notices, ...disk.notices.filter((e) => !seen.has(key(e)))] };
+  const notices = [...saving.notices, ...disk.notices.filter((e) => !seen.has(key(e)))];
+  // Newest first, as ChangesLedgerData keeps them; entries without a time keep their place.
+  const order = notices.map((e, i) => ({ e, i }));
+  order.sort((a, b) =>
+    a.e.publishedAt && b.e.publishedAt && a.e.publishedAt !== b.e.publishedAt
+      ? (a.e.publishedAt < b.e.publishedAt ? 1 : -1)
+      : a.i - b.i,
+  );
+  const out: ChangesLedgerData = { notices: order.map((x) => x.e) };
   const lastVersion =
     saving.lastVersion && disk.lastVersion
       ? compareVersions(saving.lastVersion, disk.lastVersion) >= 0 ? saving.lastVersion : disk.lastVersion
@@ -75,18 +83,23 @@ export function mergeChangesLedgers(disk: ChangesLedgerData, saving: ChangesLedg
   return out;
 }
 
-/** One JSON file per server, kept next to the request ledger, and kept as FileLedger keeps its file (private, never silently replaced). */
+function parseChanges(parsed: Record<string, unknown> | undefined): ChangesLedgerData {
+  const notices = parsed?.["notices"];
+  const valid = (e: unknown): e is ChangeEntry =>
+    !!e && typeof e === "object" && typeof (e as ChangeEntry).version === "string" && typeof (e as ChangeEntry).summary === "string";
+  const data: ChangesLedgerData = { notices: Array.isArray(notices) ? notices.filter(valid) : [] };
+  if (typeof parsed?.["lastVersion"] === "string") data.lastVersion = parsed["lastVersion"];
+  return data;
+}
+
+/** One JSON file per server, kept next to the request ledger, and kept as FileLedger keeps its file (private, locked, never silently replaced). */
 export class FileChangesLedger implements ChangesLedger {
   constructor(private readonly path: string) {}
   load(): ChangesLedgerData {
-    const parsed = readJsonFile(this.path);
-    const notices = parsed?.["notices"];
-    const data: ChangesLedgerData = { notices: Array.isArray(notices) ? (notices as ChangeEntry[]) : [] };
-    if (typeof parsed?.["lastVersion"] === "string") data.lastVersion = parsed["lastVersion"];
-    return data;
+    return withFileLock(this.path, () => parseChanges(readJsonFile(this.path, (d) => d["notices"] === undefined || Array.isArray(d["notices"]))));
   }
   save(data: ChangesLedgerData): void {
-    writePrivateJson(this.path, mergeChangesLedgers(this.load(), data));
+    withFileLock(this.path, () => writePrivateJson(this.path, mergeChangesLedgers(parseChanges(readJsonFile(this.path, (d) => d["notices"] === undefined || Array.isArray(d["notices"]))), data)));
   }
 }
 

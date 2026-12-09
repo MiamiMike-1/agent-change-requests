@@ -4,7 +4,7 @@
     {
       "version": "2026.12.09",
       "type": "changed",
-      "summary": "relayedBy names the relaying server, never the requester, and the extension defines no field by which a requester names itself (Section 3). A server's scorecard counts only the requests it holds: a request filed directly with a maintainers' endpoint, even by the server's own operator, is counted on that endpoint's scorecard alone; a server must not add it to its own figures, and filing through the server counts it there as relayed (Section 13). The one new rule is met by any server whose requests count is the requests it stores, as Section 13 already defines it.",
+      "summary": "relayedBy names the relaying server, never the requester; no field lets a requester name itself (Section 3). A server's scorecard counts only the requests it holds: one filed directly with a maintainers' endpoint, even by the server's operator, is counted there alone and must not be added to the server's figures. Filing through the server counts it there as relayed (Section 13). Servers that count what they store already comply.",
       "changed": [
         {
           "type": "extension",

@@ -37,11 +37,17 @@ export const DEFAULT_RULES: readonly RedactionRule[] = [
   { name: "file_uri", pattern: /(["'`])file:\/+[^"'`\n]*\1/gi, replacement: "$1file://<path>$1" },
   // All the slashes at once, so a URI the rule above already cleaned is left as it is.
   { name: "file_uri", pattern: /(?<![\w+.-])file:(?=(\/+))\1(?!<)[^\s"<>]+/gi, replacement: "file://<path>" },
-  // Schemes that carry a local path or share (an editor's file link, a network share), and
-  // any URI on this machine's own host.
+  // Network shares and local repositories, an app's link to a file on this machine
+  // (<scheme>://file/...), and any URI on this machine's own host. RedactOptions.localSchemes
+  // adds an app's own schemes.
   {
     name: "local_uri",
-    pattern: /(?<![\w+.-])(vscode(?:-insiders)?|cursor|windsurf|zed|smb|nfs|afp|cifs|resource|repo):\/+[^\s"<>]+/gi,
+    pattern: /(?<![\w+.-])(smb|nfs|afp|cifs|resource|repo):\/+[^\s"<>]+/gi,
+    replacement: "$1://<path>",
+  },
+  {
+    name: "local_uri",
+    pattern: /(?<![\w+.-])([a-z][a-z0-9+.-]*):\/\/file\/[^\s"<>]+/gi,
     replacement: "$1://<path>",
   },
   {
@@ -65,6 +71,8 @@ export interface RedactOptions {
   rules?: readonly RedactionRule[];
   /** Rules added after the defaults. */
   extraRules?: readonly RedactionRule[];
+  /** URI schemes that carry a local path in this app (an editor's own link scheme, say): any URI with one is redacted. */
+  localSchemes?: readonly string[];
 }
 
 /** Where a rule fired. It never includes the value that was removed. */
@@ -82,6 +90,15 @@ export class Redactor {
 
   constructor(options: RedactOptions = {}) {
     this.rules = [...(options.rules ?? DEFAULT_RULES), ...(options.extraRules ?? [])];
+    const schemes = (options.localSchemes ?? []).filter((v) => /^[a-z][a-z0-9+.-]*$/i.test(v));
+    if (schemes.length > 0) {
+      // First, so the path rules do not split the URI.
+      this.rules.unshift({
+        name: "local_uri",
+        pattern: new RegExp(`(?<![\\w+.-])(${schemes.map(escapeRegExp).join("|")}):[^\\s"<>]+`, "gi"),
+        replacement: "$1:<path>",
+      });
+    }
     const literal = (values: readonly string[] | undefined, name: string, replacement: string) => {
       const usable = (values ?? []).filter((v) => v.trim().length >= 2).sort((a, b) => b.length - a.length);
       if (usable.length === 0) return;
@@ -147,7 +164,10 @@ export function redactSubmission<T extends Record<string, unknown>>(
       out[key] = value;
     } else if (key === "target" && value && typeof value === "object") {
       const names = new Redactor({ ...options, rules: [], extraRules: [] });
-      const paths = new Redactor({ rules: (options.rules ?? DEFAULT_RULES).filter((r) => PATH_RULES.has(r.name)) });
+      const paths = new Redactor({
+        rules: (options.rules ?? DEFAULT_RULES).filter((r) => PATH_RULES.has(r.name)),
+        ...(options.localSchemes ? { localSchemes: options.localSchemes } : {}),
+      });
       const target: Record<string, unknown> = {};
       for (const [field, inner] of Object.entries(value as Record<string, unknown>)) {
         if (field === "type") target[field] = inner;

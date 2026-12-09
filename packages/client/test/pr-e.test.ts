@@ -49,7 +49,7 @@ describe("the duplicate check reads the inbox (client 0.8.0)", () => {
   it("points out an open request another session filed for the same target", async () => {
     const one = await setup();
     const id = await file(one.cr);
-    const two = await setup({}, { service: one.service } as never);
+    const two = await setup({ inboxDuplicateCheck: true }, { service: one.service } as never);
     const outcome = await two.cr.submit({ ...gap(1), title: "Other words" });
     expect(outcome).toMatchObject({ submitted: false, reason: "possible_duplicate", matches: [{ requestId: id }] });
     expect((await two.cr.submit({ ...gap(1), title: "Other words" }, { newProblem: true })).submitted).toBe(true);
@@ -60,18 +60,31 @@ describe("the duplicate check reads the inbox (client 0.8.0)", () => {
     const open = await file(one.cr, 1);
     const gone = await file(one.cr, 2);
     await one.cr.withdraw(gone);
-    const two = await setup({ dailyCap: 0 }, { service: one.service } as never);
+    const two = await setup({ dailyCap: 0, inboxDuplicateCheck: true }, { service: one.service } as never);
     expect(await two.cr.submit({ ...gap(1), target: undefined })).toMatchObject({ reason: "possible_duplicate", matches: [{ requestId: open }] });
     expect((await two.cr.submit(gap(2))).submitted).toBe(true);
-    const three = await setup({ inboxDuplicateCheck: false }, { service: one.service } as never);
+    const three = await setup({}, { service: one.service } as never);
     expect((await three.cr.submit(gap(1))).submitted).toBe(true);
+  });
+
+  it("keeps the changes its inbox read found for the next checkInbox", async () => {
+    let clock = Date.now();
+    const one = await setup({ dailyCap: 0, inboxDuplicateCheck: true, now: () => new Date(clock) });
+    const id = await file(one.cr, 1);
+    await one.service.transition(id, { status: "needs_info", message: "Which customer field?" });
+    // Past the cached read, so this submission reads the inbox again.
+    clock += 6 * 60_000;
+    await one.cr.submit(gap(2));
+    expect(one.ledger.load().requests[id]!.status).toBe("needs_info");
+    const check = await one.cr.checkInbox();
+    expect(check.updated.map((s) => s.requestId)).toContain(id);
   });
 
   it("files as before when the caller has no inbox", async () => {
     const anon = { anonymous: true, getPrincipal: () => null };
     const one = await setup({}, anon);
     await file(one.cr);
-    const two = await setup({}, { ...anon, service: one.service } as never);
+    const two = await setup({ inboxDuplicateCheck: true }, { ...anon, service: one.service } as never);
     expect((await two.cr.submit(gap(1))).submitted).toBe(true);
   });
 });

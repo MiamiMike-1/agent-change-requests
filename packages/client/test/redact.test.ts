@@ -75,12 +75,17 @@ describe("local paths in other forms (client 0.8.0)", () => {
   const clean = (description: string) => redactSubmission({ kind: "bug", title: "t", description }).params.description;
 
   it("removes paths carried by editor links, shares and this machine's own host", () => {
-    expect(clean("open vscode://file/home/dana/acme/src/app.ts:12 now")).toBe("open vscode://<path> now");
+    expect(clean("open editor://file/home/dana/acme/src/app.ts:12 now")).toBe("open editor://<path> now");
     expect(clean("see smb://fileserver/finance/q3.xlsx")).toBe("see smb://<path>");
     expect(clean("from resource://localhost/C:/Users/dana/x")).toBe("from resource://<path>");
     expect(clean("a repo:///srv/acme/repo link")).toBe("a repo://<path> link");
     expect(clean("call http://localhost:3000/api/customers/acme")).toBe("call http://localhost/<path>");
     expect(clean("but https://example.com/docs stays")).toBe("but https://example.com/docs stays");
+  });
+
+  it("redacts an app's own local schemes when given", () => {
+    const out = redactSubmission({ kind: "bug", title: "t", description: "see myeditor:open?path=/srv/acme/a.ts now" }, { localSchemes: ["myeditor"] });
+    expect(out.params.description).toBe("see myeditor:<path> now");
   });
 
   it("removes drive-letter paths written with forward slashes, not URI schemes", () => {

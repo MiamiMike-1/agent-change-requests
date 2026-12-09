@@ -74,8 +74,10 @@ export interface ChangeRequestsClientOptions extends ConsentOptions {
    * Before filing, also look among the principal's open requests on the server (its
    * inbox) for the same target or title, so two sessions with their own ledgers do not
    * file one gap twice (SEP section 3). One inbox read per five minutes, plus a read of at
-   * most ten requests to learn their targets. On by default; an anonymous caller has no
-   * inbox, and a failed read files as before.
+   * most ten requests to learn their targets. Off by default: reading the inbox marks its
+   * updates seen on the server (SEP section 7), so another session sharing the principal
+   * no longer gets their notice. This client's next checkInbox still lists the changes the
+   * read found. An anonymous caller has no inbox, and a failed read files as before.
    */
   inboxDuplicateCheck?: boolean;
   /**
@@ -554,6 +556,8 @@ export class ChangeRequestsClient {
   private readonly now: () => Date;
   /** Shipments this client reported, so a ledger that cannot be written does not mean reporting them on every read. */
   private readonly reportedHere = new Set<string>();
+  /** Changes the duplicate check's inbox read found, which the next checkInbox lists. */
+  private readonly unseen = new Map<string, StatusObject>();
   /** The principal's open requests, read for the duplicate check, and when. */
   private inboxCache?: { at: number; open: StatusObject[] };
   /** Targets of inbox requests read for the duplicate check (null: none filed). */
@@ -1258,6 +1262,11 @@ export class ChangeRequestsClient {
     }
 
     const updated = [...latest.values()].filter((status) => changedFrom(own(before.requests, status.requestId), status));
+    // Changes the duplicate check read (and so cleared on the server) since the last check.
+    for (const [id, status] of this.unseen) {
+      if (!updated.some((u) => u.requestId === id)) updated.push(latest.get(id) ?? status);
+    }
+    this.unseen.clear();
     const shipped = updated.filter(obsoletes);
     if (pageError !== undefined) throw pageError;
     // A callback that failed is tried again on a later check; its error reaches the caller.
@@ -1502,7 +1511,7 @@ export class ChangeRequestsClient {
    * same target or carry the same title. Never fails a submission: a read that fails finds none.
    */
   private async inboxMatches(input: SubmitParams, data: LedgerData): Promise<{ entry: LedgerEntry; status: StatusObject }[]> {
-    if (this.options.inboxDuplicateCheck === false) return [];
+    if (this.options.inboxDuplicateCheck !== true) return [];
     const norm = (s: unknown) => (typeof s === "string" ? s.trim().replace(/\s+/g, " ").toLowerCase() : "");
     try {
       const nowMs = this.now().getTime();
@@ -1510,9 +1519,14 @@ export class ChangeRequestsClient {
         const open: StatusObject[] = [];
         let cursor: string | undefined;
         let pages = 0;
+        const before = this.ledger.load();
         do {
           const page = await this.list({ status: [...OPEN_STATUSES] as Status[], ...(cursor ? { cursor } : {}) });
           open.push(...page.requests);
+          // The read cleared these updates on the server: keep them for the next checkInbox.
+          for (const status of page.requests) {
+            if (changedFrom(own(before.requests, status.requestId), status)) this.unseen.set(status.requestId, status);
+          }
           cursor = nextCursor(page.nextCursor, cursor, ++pages);
         } while (cursor && pages < INBOX_PAGES);
         this.inboxCache = { at: nowMs, open };

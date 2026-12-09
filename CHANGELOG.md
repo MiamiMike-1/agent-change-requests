@@ -4,9 +4,9 @@
 
 **Client package 0.8.0**
 
-- The duplicate check also reads the principal's open requests on the server, so a session with its own ledger no longer files a gap another session already filed. A request there that names the same target, or carries the same title, comes back as `possible_duplicate` (call again with `newProblem: true` to file anyway). The inbox read is reused for five minutes, reads at most four pages, and reads at most ten requests per submission to learn their targets. A submission with the caller's own `idempotencyKey` skips it (the server answers a retry). It never fails a submission: an anonymous caller has no inbox, and a failed read files as before. New option `inboxDuplicateCheck: false` turns it off.
+- New option `inboxDuplicateCheck: true`: the duplicate check also reads the principal's open requests on the server, so a session with its own ledger does not file a gap another session already filed. A request there that names the same target, or carries the same title, comes back as `possible_duplicate` (call again with `newProblem: true` to file anyway). The inbox read is reused for five minutes, reads at most four pages, and reads at most ten requests per submission to learn their targets. A submission with the caller's own `idempotencyKey` skips it (the server answers a retry). It never fails a submission: an anonymous caller has no inbox, and a failed read files as before. It is off by default because reading the inbox marks its updates seen on the server (SEP section 7), so another session under the same principal no longer gets the notice; this client's next `checkInbox()` still lists the changes the read found.
 - Redaction removes local paths in more forms:
-  - links that carry a path or share (`vscode://file/…`, `cursor:`, `smb://`, `nfs://`, `afp://`, `cifs://`, `resource://`, `repo://`);
+  - links that carry a path or share (`<scheme>://file/…`, `smb://`, `nfs://`, `afp://`, `cifs://`, `resource://`, `repo://`), and any scheme an app names in the new `localSchemes` redaction option;
   - any URI on this machine's own host (`localhost`, `[::1]`);
   - drive-letter paths written with forward slashes (`C:/Users/…`);
   - a quoted `file:` URI that holds spaces.
@@ -19,7 +19,7 @@
 
 ### Upgrading
 
-- `submit()` can now return `possible_duplicate` for a request this ledger never filed. Hosts that file from several sessions under one principal see fewer duplicates. Set `inboxDuplicateCheck: false` to keep the old behaviour.
+- Nothing changes unless you set `inboxDuplicateCheck: true`; then `submit()` can return `possible_duplicate` for a request this ledger never filed.
 - `LedgerData` gains an optional `salt`. A custom `Ledger` should keep it like the other fields.
 
 ## onShipped once per shipment, and inbox adoption with limits (December 9, 2026)

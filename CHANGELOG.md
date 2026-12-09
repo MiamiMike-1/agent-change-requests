@@ -1,17 +1,17 @@
 # Changelog
 
-## Duplicates across sessions, more local paths redacted, a salted target digest (December 9, 2026)
+## More local paths redacted, a salted target digest (December 9, 2026)
 
 **Client package 0.8.0**
 
-- New option `inboxDuplicateCheck: true`: the duplicate check also reads the principal's open requests on the server, so a session with its own ledger does not file a gap another session already filed. A request there that names the same target, or carries the same title, comes back as `possible_duplicate` (call again with `newProblem: true` to file anyway). The inbox read is reused for five minutes, reads at most four pages, and reads at most ten requests per submission to learn their targets. A submission with the caller's own `idempotencyKey` skips it (the server answers a retry). It never fails a submission: an anonymous caller has no inbox, and a failed read files as before. It is off by default because reading the inbox marks its updates seen on the server (SEP section 7), so another session under the same principal no longer gets the notice; this client's next `checkInbox()` still lists the changes the read found.
 - Redaction removes local paths in more forms:
-  - links that carry a path or share (`<scheme>://file/…`, `smb://`, `nfs://`, `afp://`, `cifs://`, `resource://`, `repo://`), and any scheme an app names in the new `localSchemes` redaction option;
-  - any URI on this machine's own host (`localhost`, `[::1]`);
-  - drive-letter paths written with forward slashes (`C:/Users/…`);
-  - a quoted `file:` URI that holds spaces.
-- The name of a tool, prompt or extension target that holds a path (a separator or a URI scheme) now goes through the path rules as well as the other-servers check. A `file:` URI used as any target's name is replaced whole, spaces and all; a tool named `file:read` (no slash) keeps its name.
-- The ledger's target digest (`targetKey`) is an HMAC keyed with a random salt stored in the ledger (`salt`), so a private name cannot be recovered by hashing guesses. The salt is made on the first submission with a target, and the first one saved wins when sessions race. Digests from earlier ledgers still match.
+  - network shares (`smb://`, `nfs://`, `afp://`, `cifs://`, credentials included), an app's link to a file on this machine (`<scheme>://file/…`), any URI with an empty host (`<scheme>:///…`), and any scheme an app names in the new `localSchemes` redaction option;
+  - the path of a URI on this machine's own host (`localhost`, `127.x.x.x`, `0.0.0.0`, `[::1]`, with or without a scheme); the host and port stay, so `ws://localhost:8080` is unchanged;
+  - drive-letter paths written with forward slashes (`C:/Users/…`; at least one folder, so a phrase like `a:/b` stays);
+  - a quoted `file:` URI that holds spaces (or an apostrophe).
+  Every new rule leaves text it already cleaned as it is, so a review hook that returns what it was shown is not redacted twice. Server resource URIs such as `resource://invoices/123` stay as they are.
+- The name of a tool, prompt or extension target that is a path (a drive, a home folder, three or more levels, a backslash, or a URI) now goes through the path rules as well as the other-servers check; a name like `/fs/read` stays. A `file:/` URI used as any target's name is replaced whole, spaces and all; a tool named `file:read` keeps its name.
+- The ledger's target digest (`targetKey`) is an HMAC keyed with a random salt stored in the ledger (`salt`), so precomputed tables of common paths do not work across ledgers. The salt sits in the same 0600 file, so it does not stop someone holding the file from testing guesses. The first salt saved wins when sessions race. When the ledger does not keep the salt (a custom ledger that saves only the fields it knows, or a failed write), the plain digest is used instead. Plain digests from earlier ledgers still match, for the duplicate check and for replays.
 
 **Demo**
 
@@ -19,8 +19,8 @@
 
 ### Upgrading
 
-- Nothing changes unless you set `inboxDuplicateCheck: true`; then `submit()` can return `possible_duplicate` for a request this ledger never filed.
-- `LedgerData` gains an optional `salt`. A custom `Ledger` should keep it like the other fields.
+- `LedgerData` gains an optional `salt`. A custom `Ledger` should keep it like the other fields; one that does not keeps working with the plain digest.
+- A 0.7.x client writing the same ledger file drops the salt. Digests made with it then stop matching, and the next 0.8.0 submission makes a new one. Upgrade every client sharing a ledger together.
 
 ## onShipped once per shipment, and inbox adoption with limits (December 9, 2026)
 

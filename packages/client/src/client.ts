@@ -22,7 +22,6 @@ import { MemoryLedger, type Ledger, type LedgerData, type LedgerEntry } from "./
 import { redactSubmission, type RedactOptions, type RedactionFinding } from "./redact.js";
 import {
   TERMINAL_STATUSES,
-  type Target,
   type AcceptanceTest,
   type ConfirmParams,
   type InitiatedBy,
@@ -70,16 +69,6 @@ export interface ChangeRequestsClientOptions extends ConsentOptions {
    * checkTickets then reject with that error, other reads ignore it.
    */
   onShipped?: (status: StatusObject, entry: LedgerEntry) => void | Promise<void>;
-  /**
-   * Before filing, also look among the principal's open requests on the server (its
-   * inbox) for the same target or title, so two sessions with their own ledgers do not
-   * file one gap twice (SEP section 3). One inbox read per five minutes, plus a read of at
-   * most ten requests to learn their targets. Off by default: reading the inbox marks its
-   * updates seen on the server (SEP section 7), so another session sharing the principal
-   * no longer gets their notice. This client's next checkInbox still lists the changes the
-   * read found. An anonymous caller has no inbox, and a failed read files as before.
-   */
-  inboxDuplicateCheck?: boolean;
   /**
    * Record requests found in the inbox that this ledger does not hold (filed in another
    * session, or on another machine of the same principal), so their shipments reach
@@ -256,11 +245,6 @@ const reported = (entry: LedgerEntry) => entry.shipReported === true || (entry.w
 interface AdoptBudget {
   adopted: number;
 }
-
-/** How long the duplicate check's inbox read is reused, how many pages it reads, and how many requests it reads for their target. */
-const INBOX_CACHE_MS = 5 * 60_000;
-const INBOX_PAGES = 4;
-const INBOX_TARGET_READS = 10;
 
 /** How long a session's claim on reporting a shipment holds before another may take it over. */
 const CLAIM_MS = 10 * 60_000;
@@ -556,14 +540,6 @@ export class ChangeRequestsClient {
   private readonly now: () => Date;
   /** Shipments this client reported, so a ledger that cannot be written does not mean reporting them on every read. */
   private readonly reportedHere = new Set<string>();
-  /** Changes the duplicate check's inbox read found, which the next checkInbox lists. */
-  private readonly unseen = new Map<string, StatusObject>();
-  /** The principal's open requests, read for the duplicate check, and when. */
-  private inboxCache?: { at: number; open: StatusObject[] };
-  /** Targets of inbox requests read for the duplicate check (null: none filed). */
-  private readonly inboxTargets = new Map<string, Target | null>();
-  /** A salt for a ledger that could not save one. */
-  private memorySalt?: string;
   /**
    * Shipments this client claimed without the ledger (it could not be written) and is
    * reporting now: when, and the claim id a writable read stored for it meanwhile. A claim
@@ -769,8 +745,6 @@ export class ChangeRequestsClient {
     );
     const retry = open.find((o) => o.entry.fingerprint === fingerprint);
     if (retry) return { submitted: false, reason: "already_filed", requestId: retry.status.requestId, status: retry.status.status };
-    // A caller's own idempotency key is a deliberate retry: the server answers it.
-    if (!options.newProblem && input.idempotencyKey === undefined) open.push(...(await this.inboxMatches(input, data)));
     if (open.length > 0 && !options.newProblem) {
       return {
         submitted: false,
@@ -787,13 +761,18 @@ export class ChangeRequestsClient {
     // The digest the ledger keeps is of the target as named before redaction. A reviewer
     // who names another target has named it unredacted too, so the digest follows theirs.
     let filedTargetKey = targetKey;
+    // The plain digest too: a ledger from before 0.8.0 kept that one.
+    let filedLegacyKey = legacyKey;
     if (this.options.review && (this.options.reviewAll || findings.length > 0)) {
       const shown = params.target;
       const verdict = await this.options.review(params, findings);
       if (verdict === false) return { submitted: false, reason: "cancelled" };
       if (verdict !== true) {
         const same = (!shown && !verdict.target) || sameTarget(verdict.target, shown);
-        if (!same) filedTargetKey = targetKeyOf(verdict.target, salt ?? (verdict.target ? this.saltOf(data) : undefined));
+        if (!same) {
+          filedTargetKey = targetKeyOf(verdict.target, salt ?? (verdict.target ? this.saltOf(data) : undefined));
+          filedLegacyKey = targetKeyOf(verdict.target);
+        }
         ({ params, findings } = redactSubmission(verdict, this.options.redaction));
       }
     }
@@ -841,7 +820,8 @@ export class ChangeRequestsClient {
         // told apart by what the server stored: only a digest this ledger kept can.
         ((!input.target && !params.target) ||
           sameTarget(input.target, params.target) ||
-          (!!filedTargetKey && own(data.requests, result.requestId)?.targetKey === filedTargetKey)));
+          (!!filedTargetKey &&
+            [filedTargetKey, filedLegacyKey].includes(own(data.requests, result.requestId)?.targetKey))));
 
     // The server has filed the request: a ledger that cannot be read now must not turn
     // that into a failure, or the caller loses the request id and ticket and files again.
@@ -1262,11 +1242,6 @@ export class ChangeRequestsClient {
     }
 
     const updated = [...latest.values()].filter((status) => changedFrom(own(before.requests, status.requestId), status));
-    // Changes the duplicate check read (and so cleared on the server) since the last check.
-    for (const [id, status] of this.unseen) {
-      if (!updated.some((u) => u.requestId === id)) updated.push(latest.get(id) ?? status);
-    }
-    this.unseen.clear();
     const shipped = updated.filter(obsoletes);
     if (pageError !== undefined) throw pageError;
     // A callback that failed is tried again on a later check; its error reaches the caller.
@@ -1506,66 +1481,19 @@ export class ChangeRequestsClient {
   }
 
   /** This client's open requests that match, each checked against the server. */
-  /**
-   * Open requests in the principal's inbox that this ledger does not hold and that name the
-   * same target or carry the same title. Never fails a submission: a read that fails finds none.
-   */
-  private async inboxMatches(input: SubmitParams, data: LedgerData): Promise<{ entry: LedgerEntry; status: StatusObject }[]> {
-    if (this.options.inboxDuplicateCheck !== true) return [];
-    const norm = (s: unknown) => (typeof s === "string" ? s.trim().replace(/\s+/g, " ").toLowerCase() : "");
-    try {
-      const nowMs = this.now().getTime();
-      if (!this.inboxCache || nowMs - this.inboxCache.at >= INBOX_CACHE_MS) {
-        const open: StatusObject[] = [];
-        let cursor: string | undefined;
-        let pages = 0;
-        const before = this.ledger.load();
-        do {
-          const page = await this.list({ status: [...OPEN_STATUSES] as Status[], ...(cursor ? { cursor } : {}) });
-          open.push(...page.requests);
-          // The read cleared these updates on the server: keep them for the next checkInbox.
-          for (const status of page.requests) {
-            if (changedFrom(own(before.requests, status.requestId), status)) this.unseen.set(status.requestId, status);
-          }
-          cursor = nextCursor(page.nextCursor, cursor, ++pages);
-        } while (cursor && pages < INBOX_PAGES);
-        this.inboxCache = { at: nowMs, open };
-      }
-      const title = norm(input.title);
-      const out: { entry: LedgerEntry; status: StatusObject }[] = [];
-      let reads = 0;
-      for (const status of this.inboxCache.open) {
-        if (own(data.requests, status.requestId) || !OPEN_STATUSES.has(status.status)) continue;
-        let same = title !== "" && norm(status.title) === title;
-        if (!same && input.target) {
-          let target = status.target ?? this.inboxTargets.get(status.requestId);
-          if (target === undefined && reads < INBOX_TARGET_READS) {
-            reads++;
-            target = (await this.get(status.requestId)).target;
-            this.inboxTargets.set(status.requestId, target ?? null);
-          }
-          same = !!target && sameTarget(input.target, target);
-        }
-        if (same) out.push({ entry: entryFrom(status), status });
-      }
-      return out;
-    } catch {
-      // No inbox (an anonymous caller), or the read failed: file as before.
-      return [];
-    }
-  }
-
   /** The ledger's salt for target digests, made and saved on first use (or kept in memory when the ledger cannot be written). */
-  private saltOf(data: LedgerData): string {
+  private saltOf(data: LedgerData): string | undefined {
     if (data.salt) return data.salt;
     try {
-      const salt = this.mutate((d) => (d.salt ??= randomBytes(16).toString("hex")));
+      const salt = this.mutate((d) => (d.salt ||= randomBytes(16).toString("hex")));
+      // Only a salt the ledger kept: a digest keyed with one it dropped (a custom ledger
+      // that keeps only the fields it knows) would never match again. Else the plain digest.
+      if (this.ledger.load().salt !== salt) return undefined;
       data.salt = salt;
       return salt;
     } catch {
-      // The submission below fails on the same ledger and says so; this digest is not kept.
-      this.memorySalt ??= randomBytes(16).toString("hex");
-      return this.memorySalt;
+      // Not saved (a lock held too long, a read-only ledger): the plain digest.
+      return undefined;
     }
   }
 

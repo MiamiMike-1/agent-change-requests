@@ -29,35 +29,40 @@ export const DEFAULT_RULES: readonly RedactionRule[] = [
     pattern: /\b(api[_-]?key|access[_-]?token|auth[_-]?token|secret|password|passwd|pwd)(\s*[:=]\s*)("[^"]*"|'[^']*'|\S+)/gi,
     replacement: "$1$2<secret>",
   },
+  // The path of a URI on this machine's own host; the host and port stay. Before the IP
+  // and credential rules, which would otherwise split it.
+  {
+    name: "local_uri",
+    pattern: /(?<![\w+.-])([a-z][a-z0-9+.-]*):\/\/((?:[^\s/@"<>]+@)?(?:localhost\.?|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[[0:]*:0*1\])(?::\d+)?)\/(?!<path>)[^\s"<>]+/gi,
+    replacement: "$1://$2/<path>",
+  },
+  { name: "local_uri", pattern: /(?<![\w./@:-])(localhost(?::\d+)?)\/(?!<path>)[^\s"<>]+/gi, replacement: "$1/<path>" },
   { name: "url_credentials", pattern: /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+:[^\s/@]+@/gi, replacement: "$1<credentials>@" },
   { name: "email", pattern: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, replacement: "<email>" },
   { name: "phone", pattern: /(?<![\w-])(?:\+\d{1,3}[\s.-]?)?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}(?![\w-])/g, replacement: "<phone>" },
   { name: "ip_address", pattern: /\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/g, replacement: "<ip>" },
-  // A quoted file URI may hold spaces: the quotes say where it ends.
-  { name: "file_uri", pattern: /(["'`])file:\/+[^"'`\n]*\1/gi, replacement: "$1file://<path>$1" },
+  // A quoted file URI may hold spaces: the quote it opened with says where it ends.
+  { name: "file_uri", pattern: /(["'`])file:\/+(?:(?!\1)[^\n])*\1/gi, replacement: "$1file://<path>$1" },
   // All the slashes at once, so a URI the rule above already cleaned is left as it is.
   { name: "file_uri", pattern: /(?<![\w+.-])file:(?=(\/+))\1(?!<)[^\s"<>]+/gi, replacement: "file://<path>" },
-  // Network shares and local repositories, an app's link to a file on this machine
-  // (<scheme>://file/...), and any URI on this machine's own host. RedactOptions.localSchemes
-  // adds an app's own schemes.
+  // Network shares, and an app's link to a file on this machine (<scheme>://file/...).
+  // RedactOptions.localSchemes adds an app's own schemes. Each leaves a cleaned URI alone.
   {
     name: "local_uri",
-    pattern: /(?<![\w+.-])(smb|nfs|afp|cifs|resource|repo):\/+[^\s"<>]+/gi,
+    pattern: /(?<![\w+.-])(smb|nfs|afp|cifs):\/\/(?:<credentials>@)?(?!<)[^\s"<>]+/gi,
     replacement: "$1://<path>",
   },
   {
     name: "local_uri",
-    pattern: /(?<![\w+.-])([a-z][a-z0-9+.-]*):\/\/file\/[^\s"<>]+/gi,
+    pattern: /(?<![\w+.-])([a-z][a-z0-9+.-]*):\/\/file\/(?!<)[^\s"<>]+/gi,
     replacement: "$1://<path>",
   },
-  {
-    name: "local_uri",
-    pattern: /(?<![\w+.-])([a-z][a-z0-9+.-]*):\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?![\w.-])[^\s"<>]*/gi,
-    replacement: "$1://localhost/<path>",
-  },
+  // Any URI with an empty host (scheme:///...) names something on this machine.
+  { name: "local_uri", pattern: /(?<![\w+.-])([a-z][a-z0-9+.-]*):\/\/\/(?!<)[^\s"<>]+/gi, replacement: "$1:///<path>" },
   { name: "windows_path", pattern: /\b[A-Za-z]:\\(?:[^\\\s:*?"<>|]+\\)*[^\\\s:*?"<>|]*/g, replacement: "<path>" },
-  // A drive letter with forward slashes (C:/Users/...), not a URI's scheme (https://).
-  { name: "windows_path", pattern: /(?<![\w+.-])[A-Za-z]:\/(?!\/)(?:[^/\s:*?"<>|]+\/)*[^/\s:*?"<>|]*/g, replacement: "<path>" },
+  // A drive letter with forward slashes and at least one folder (C:/Users/...), not a
+  // URI's scheme (https://) or a phrase like "a:/b".
+  { name: "windows_path", pattern: /(?<![\w+.-])[A-Za-z]:\/(?!\/)(?:[^/\s:*?"<>|]+\/)+[^/\s:*?"<>|]*/g, replacement: "<path>" },
   { name: "file_path", pattern: /(?<![\w.:/-])(?:~|\.{1,2})?\/(?:[\w.@-]+\/)+[\w.@-]*/g, replacement: "<path>" },
   { name: "long_token", pattern: /\b(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{40,}\b/g, replacement: "<token>" },
 ];
@@ -142,6 +147,7 @@ export class Redactor {
 
 /** The default rules that find paths, run over a tool, prompt or extension name that looks like one. */
 const PATH_RULES = new Set(["file_uri", "local_uri", "windows_path", "file_path"]);
+const PATH_LIKE = /\\|^\s*(?:[A-Za-z]:\/|~\/|\/(?:[^/]+\/){2,}|[a-z][a-z0-9+.-]*:\/\/)/i;
 
 /** Fields that hold fixed vocabulary, never model-written text. */
 const FIXED_FIELDS = new Set(["kind", "idempotencyKey", "failureMode", "impact", "origin", "about"]);
@@ -177,10 +183,11 @@ export function redactSubmission<T extends Record<string, unknown>>(
           findings.push({ path: "target.name", rule: "file_uri" });
         }
         else if (field === "name" && typeof inner === "string" && (value as { type?: unknown }).type !== "resource") {
-          // An identifier is checked against other servers' names. One that holds a path
-          // (a separator or a URI scheme) goes through the path rules too.
+          // An identifier is checked against other servers' names. One that is a path (a
+          // drive, a home folder, three or more levels, a backslash, a URI) goes through the
+          // path rules too; a name like /fs/read stays.
           const named = names.text(inner, "target.name", findings);
-          target[field] = /[\\/]|^\s*[a-z][a-z0-9+.-]*:/i.test(named) ? paths.text(named, "target.name", findings) : named;
+          target[field] = PATH_LIKE.test(named) ? paths.text(named, "target.name", findings) : named;
         } else target[field] = redactor.value(inner, `target.${field}`, findings);
       }
       out[key] = target;

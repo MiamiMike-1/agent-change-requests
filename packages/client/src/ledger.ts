@@ -86,8 +86,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v =
 
 /** Whether a parsed file has a ledger's shape; one that does not is set aside, not replaced. */
 function isLedger(raw: Record<string, unknown>): boolean {
-  const { requests, submissions, salt } = raw;
-  if (salt !== undefined && typeof salt !== "string") return false;
+  const { requests, submissions } = raw;
   if (requests !== undefined && !isRecord(requests)) return false;
   if (submissions !== undefined && !isRecord(submissions)) return false;
   return (
@@ -100,7 +99,8 @@ function parse(raw: Record<string, unknown> | undefined): LedgerData {
   return {
     requests: (isRecord(raw?.["requests"]) ? raw["requests"] : {}) as LedgerData["requests"],
     submissions: (isRecord(raw?.["submissions"]) ? raw["submissions"] : {}) as LedgerData["submissions"],
-    ...(typeof raw?.["salt"] === "string" ? { salt: raw["salt"] } : {}),
+    // Anything but a non-empty string is no salt (the plain digest), never a reason to set the file aside.
+    ...(typeof raw?.["salt"] === "string" && raw["salt"] !== "" ? { salt: raw["salt"] } : {}),
   };
 }
 
@@ -142,7 +142,7 @@ export function mergeLedgers(disk: LedgerData, saving: LedgerData, base?: Ledger
     submissions[day] = base ? onDisk + Math.max(0, count - (base.submissions[day] ?? 0)) : Math.max(count, onDisk);
   }
   // The first salt written stays: digests made with it must keep matching.
-  const salt = disk.salt ?? saving.salt;
+  const salt = disk.salt || saving.salt || undefined;
   return salt === undefined ? { requests, submissions } : { requests, submissions, salt };
 }
 

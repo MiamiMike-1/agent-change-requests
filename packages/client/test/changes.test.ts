@@ -3,7 +3,8 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { describe, expect, it } from "vitest";
-import { ChangesFeed, MemoryChangesLedger, changesCount, type ChangeEntry } from "../src/index.js";
+import { ChangeRequestsClient, ChangesFeed, MemoryChangesLedger, MemoryLedger, changesCount, type ChangeEntry } from "../src/index.js";
+import { z } from "zod";
 
 const EXT = "com.example/change-requests";
 
@@ -78,5 +79,43 @@ describe("ChangesFeed", () => {
     const { feed } = await setup({}, "1.0.0", false);
     expect(feed.available()).toBe(false);
     expect((await feed.callTool({})).isError).toBe(true);
+  });
+});
+
+describe("server/discover", () => {
+  // A server that names the extension only in its server/discover answer, as a server on
+  // a newer protocol may, and one with no server/discover at all.
+  async function connect(discover: boolean) {
+    const server = new McpServer({ name: "newer", version: "1.0.0" });
+    if (discover) {
+      const settings = { kinds: ["bug"], acceptanceTests: false, events: false, anonymous: false, changes: true };
+      server.server.setRequestHandler(z.object({ method: z.literal("server/discover"), params: z.any().optional() }), async () =>
+        ({ supportedVersions: ["2025-11-25"], capabilities: { extensions: { [EXT]: settings } } }) as never,
+      );
+    }
+    const client = new Client({ name: "agent", version: "1.0.0" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(a), client.connect(b)]);
+    return client;
+  }
+
+  it("reads the settings from server/discover when initialize did not name them, and keeps them", async () => {
+    const client = await connect(true);
+    const cr = new ChangeRequestsClient(client, { extensionId: EXT, ledger: new MemoryLedger(), consent: true, ephemeral: false });
+    const feed = new ChangesFeed(client, { extensionId: EXT });
+    expect(cr.settings()).toBeNull();
+    expect(feed.available()).toBe(false);
+    expect(await cr.discover()).toMatchObject({ kinds: ["bug"] });
+    // Kept for this client: both readers see it now without asking again.
+    expect(cr.settings()).toMatchObject({ kinds: ["bug"] });
+    expect(feed.available()).toBe(true);
+    expect(await feed.discover()).toBe(true);
+  });
+
+  it("treats a server without server/discover as not advertising the extension there", async () => {
+    const client = await connect(false);
+    const cr = new ChangeRequestsClient(client, { extensionId: EXT, ledger: new MemoryLedger(), consent: true, ephemeral: false });
+    expect(await cr.discover()).toBeNull();
+    expect(cr.enabled()).toBe(false);
   });
 });

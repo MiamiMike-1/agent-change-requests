@@ -14,7 +14,7 @@
  *   and hides the submit tool from clients that do (Backward Compatibility).
  */
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { McpError } from "@modelcontextprotocol/sdk/types.js";
+import { McpError, SUPPORTED_PROTOCOL_VERSIONS } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { isChangeRequestError } from "./errors.js";
 import { registerChangeRequestTools, withUpdateNotice, type CallInfo, type McpAdapterOptions } from "./mcp.js";
@@ -29,6 +29,12 @@ export const CLIENT_CAPABILITIES_META_KEY = "io.modelcontextprotocol/clientCapab
 
 /** The event type name from SEP section 8. */
 export const CHANGE_REQUEST_UPDATED = "changeRequest.updated";
+
+/** The MCP method a client calls to learn a server's versions and capabilities. */
+export const DISCOVER_METHOD = "server/discover";
+
+/** Where a discovery result names the server (MCP's server/discover). */
+export const SERVER_INFO_META_KEY = "io.modelcontextprotocol/serverInfo";
 
 export const METHODS = {
   submit: "changeRequests/submit",
@@ -116,6 +122,11 @@ export interface ChangeRequestsOptions extends Omit<ServiceOptions, "store"> {
   legacyTools?: boolean;
   /** Add the update notice to every tool registered after this call. Default true. */
   noticeOnAllTools?: boolean;
+  /**
+   * Answer server/discover (SEP section 1) when the server does not answer it already.
+   * Default true. The MCP SDK this package builds on has no handler of its own for it yet.
+   */
+  discover?: boolean;
   /** Extra text for the legacy submit tool's description. */
   submitGuidance?: string;
   timeZone?: string;
@@ -310,6 +321,19 @@ export function installChangeRequests(server: McpServer, options: ChangeRequests
     }
   }
 
+  // ---- Discovery -------------------------------------------------------------
+
+  // MCP's server/discover answers with what initialize would: the protocol versions, the
+  // capabilities (this extension's settings among them) and the server's name. A client
+  // can call it first, without initialize, as a stateless one does. The versions are the
+  // SDK's own, so a client that needs a newer one learns it should use initialize.
+  if (options.discover !== false) {
+    const handlers = (low as unknown as { _requestHandlers?: Map<string, unknown> })._requestHandlers;
+    if (!handlers?.has(DISCOVER_METHOD)) {
+      low.setRequestHandler(requestSchema(DISCOVER_METHOD), async () => discoveryResult(low));
+    }
+  }
+
   if (options.noticeOnAllTools !== false) {
     const register = server.registerTool.bind(server);
     server.registerTool = ((name: string, config: unknown, callback: (...args: unknown[]) => unknown) =>
@@ -322,4 +346,24 @@ export function installChangeRequests(server: McpServer, options: ChangeRequests
     withUpdateNotice: (handler) => withUpdateNotice(adapter, handler),
     clientSupports,
   };
+}
+
+/**
+ * The server/discover answer, read when the call arrives so it holds every capability
+ * registered by then, the host's own included. The SDK keeps these fields private.
+ */
+function discoveryResult(low: McpServer["server"]): Record<string, unknown> {
+  const inner = low as unknown as {
+    _capabilities?: Record<string, unknown>;
+    _serverInfo?: { name: string; version: string };
+    _instructions?: string;
+  };
+  const result: Record<string, unknown> = {
+    resultType: "complete",
+    supportedVersions: [...SUPPORTED_PROTOCOL_VERSIONS],
+    capabilities: structuredClone(inner._capabilities ?? {}),
+  };
+  if (inner._serverInfo) result._meta = { [SERVER_INFO_META_KEY]: { ...inner._serverInfo } };
+  if (inner._instructions) result.instructions = inner._instructions;
+  return result;
 }

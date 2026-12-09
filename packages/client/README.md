@@ -126,6 +126,7 @@ It is a safety net, not a guarantee. When the client cannot verify that a reques
 ## Not in this version
 
 - Events subscriptions. The inbox covers the return path; push delivery comes with an Events client.
+- Reading the server's settings from `server/discover`. `settings()` reads them from `initialize`; when a server names the extension only in its `server/discover` answer, call `discover()` once (on `ChangeRequestsClient` or `ChangesFeed`) and both see them from then on. A server without `server/discover` counts as not advertising the extension there.
 - Per-request `_meta` advertisement on calls the app makes itself. The client advertises at `initialize`, which is what SDK 1.x servers read, and adds the per-request form on its own `changeRequests/*` calls.
 
 ## Releasing (maintainers)

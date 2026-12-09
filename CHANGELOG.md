@@ -1,5 +1,26 @@
 # Changelog
 
+## Servers answer server/discover (December 9, 2026)
+
+MCP's `server/discover` lets a client learn a server's protocol versions and capabilities with one call, before or without `initialize`. Section 1 of the SEP says a server advertises this extension there, but the MCP SDK the packages build on has no `server/discover` yet, so the reference server advertised it only at `initialize`.
+
+**Server package 0.17.0**
+
+- `installChangeRequests` answers `server/discover` with the SDK's supported protocol versions, every capability the server registered (this extension's settings among them), the server's name and version, and its instructions. The answer is built when the call arrives, so it holds capabilities the host registered after the middleware.
+- It also answers in the stateless fetch handler, with no `initialize` first.
+- A server that already answers `server/discover` keeps its own handler. `discover: false` turns the middleware's off.
+- The `initialize` advertisement is unchanged, so clients on older protocol versions see no difference.
+- `DISCOVER_METHOD` and `SERVER_INFO_META_KEY` are exported from `@agent-change-requests/server/middleware`.
+
+**Client package 0.7.6**
+
+- `ChangeRequestsClient.discover()` and `ChangesFeed.discover()` read the server's settings from `server/discover` when `initialize` did not name the extension, and keep them for that client, so `settings()`, `enabled()` and `available()` see them from then on. A server without `server/discover` counts as not advertising the extension there; any other failure is passed on and asked again next time.
+- `discoverSettings()` and `knownSettings()` do the same for any MCP client.
+
+**SEP**
+
+- Reference Implementation: the server middleware answers `server/discover`. No normative text changed, so the revision stays `2026.12.08.1`.
+
 ## Relayed requests can be subtracted exactly (December 8, 2026)
 
 Reviews of the change below found that `relayed` alone could not do its job. A reader had no count of relayed requests that shipped, and relayed requests are not all in `byTarget.extension`, so the overlap with the maintainers' endpoint could not be removed. A relay using the GitHub issue sink also still wrote its server name into the issue.
@@ -33,7 +54,7 @@ Reviews of the change below found that `relayed` alone could not do its job. A r
 - When a reviewer changes the target of a submission, the duplicate check remembers the target that was filed.
 - Redaction covers everything inside `target`: a resource's name (a URI that may hold a local path), `component`, and any other key. Tool, prompt and extension names are still checked only against other servers' names. A new default rule replaces `file://` URIs. The ledger keeps a digest of the target as named (`targetKey`), so a second request about a target whose name was redacted is still pointed out.
 
-**Upgrading from 0.14**
+**Upgrading from 0.15 or earlier**
 
 - The relay's idempotency key changed in 0.15.0 and again here, where it became a random value stored with the request. A forward that reached the maintainers on an older version but failed before the relay recorded it, and is retried after the upgrade, files a second copy upstream. That needs a lost answer to straddle the upgrade. Run `forwardPending()` before upgrading, or mark the second copy duplicate.
 

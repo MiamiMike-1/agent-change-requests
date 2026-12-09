@@ -50,6 +50,14 @@ describe("changeRequestsFetchHandler", () => {
     expect(((await got.json()) as { result: { status: string } }).result.status).toBe("declined");
   });
 
+  it("answers server/discover with no initialize first", async () => {
+    const { handler } = endpoint();
+    const found = await post(handler, { jsonrpc: "2.0", id: 1, method: "server/discover", params: {} });
+    expect(found.status).toBe(200);
+    const { result } = (await found.json()) as { result: { capabilities: { extensions: Record<string, { anonymous: boolean }> } } };
+    expect(result.capabilities.extensions[EXT]).toMatchObject({ anonymous: true });
+  });
+
   it("works with the relay's endpoint sink through a full MCP client", async () => {
     const { handler, service } = endpoint();
     const realFetch = globalThis.fetch;

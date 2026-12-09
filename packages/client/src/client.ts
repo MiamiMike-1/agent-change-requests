@@ -14,7 +14,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { ClientCapabilities } from "@modelcontextprotocol/sdk/types.js";
 import { ResultSchema } from "@modelcontextprotocol/sdk/types.js";
-import { runAcceptanceTest } from "./acceptance.js";
+import { AcceptanceTestError, runAcceptanceTest } from "./acceptance.js";
 import { CHANGES_NOTICE_LINE } from "./changes.js";
 import { discoverSettings, knownSettings } from "./discover.js";
 import { LedgerError } from "./json-file.js";
@@ -252,7 +252,9 @@ function reasonOf(error: unknown): string | undefined {
 class InvalidAnswerError extends Error {}
 
 /** Server reasons that concern one request only; any other failure concerns the whole run. */
-const REQUEST_REASONS: readonly string[] = ["not_found", "invalid_params", "not_shipped", "terminal_status", "tests_unsupported", "invalid_transition", "kind_unsupported"];
+// rate_limited here is a confirmation limit on one request's ticket; a reason this client
+// does not know stops the run.
+const REQUEST_REASONS: readonly string[] = ["rate_limited", "not_found", "invalid_params", "not_shipped", "terminal_status", "tests_unsupported", "invalid_transition", "kind_unsupported"];
 
 /** Whether an error refuses one request (so a run goes on), rather than the session or the transport. */
 function isRequestRefusal(error: unknown): boolean {
@@ -695,7 +697,10 @@ export class ChangeRequestsClient {
         (current.description === undefined || current.description === params.description) &&
         // A status carrying the description is the whole stored request, target included,
         // so a missing target there means none was filed.
-        (current.target ? sameTarget(params.target, current.target) : current.description === undefined || !params.target));
+        (current.target ? sameTarget(params.target, current.target) : current.description === undefined || !params.target) &&
+        // A target redaction changed (two local files both read file://<path>) cannot be
+        // told apart by what the server stored: only a digest this ledger kept can.
+        (sameTarget(input.target, params.target) || (!!filedTargetKey && own(data.requests, result.requestId)?.targetKey === filedTargetKey)));
 
     // A replay's read may have cleared the server's update notice, so a shipment it found
     // is reported here, judged against the ledger as this submit first loaded it (the
@@ -852,7 +857,8 @@ export class ChangeRequestsClient {
   async list(query: { status?: Status[]; updatedSince?: string; cursor?: string } = {}): Promise<{ requests: StatusObject[]; nextCursor?: string }> {
     const page = (await this.call("changeRequests/list", query)) as unknown as { requests: StatusObject[]; nextCursor?: string };
     // A status without a string id or a known status cannot be recorded or compared: drop it.
-    page.requests = Array.isArray(page.requests) ? page.requests.filter(validStatus) : [];
+    if (!page || !Array.isArray(page.requests)) throw new Error("The server's answer to changeRequests/list has no requests list.");
+    page.requests = page.requests.filter(validStatus);
     this.remember(page.requests);
     return page;
   }
@@ -1169,8 +1175,15 @@ export class ChangeRequestsClient {
         runs.push({ index, outcome: "not_evaluated", reasons: [] });
         continue;
       }
-      const run = await runAcceptanceTest(this.client, test);
-      runs.push({ index, ...run });
+      try {
+        const run = await runAcceptanceTest(this.client, test);
+        runs.push({ index, ...run });
+      } catch (error) {
+        // A test that cannot be evaluated as written is not_evaluated; a call that got no
+        // answer fails the check (see runAcceptanceTest).
+        if (!(error instanceof AcceptanceTestError)) throw error;
+        runs.push({ index, outcome: "not_evaluated", reasons: [] });
+      }
     }
     const results = runs.map(({ index, outcome }) => ({ index, outcome }));
     const anyFail = runs.some((r) => r.outcome === "fail");
@@ -1305,6 +1318,8 @@ export class ChangeRequestsClient {
   /** Tools the server marks readOnlyHint. Read fresh each time: a new version can change them. */
   private async readOnlyTools(): Promise<Set<string>> {
     const names = new Set<string>();
+    // A server without tools (resources or prompts only) has none to mark read-only.
+    if (!this.client.getServerCapabilities()?.tools) return names;
     let cursor: string | undefined;
     try {
       do {

@@ -710,6 +710,26 @@ describe("inbox and replays across sessions", () => {
     expect(ledger.load().requests[filed.result.requestId]!.acceptanceTests).toBeUndefined();
   });
 
+  it("sends no verdict for a test whose call timed out, and rejects a list without requests", async () => {
+    const { cr, service, client } = await setup({}, { replayPolicy: () => true });
+    const tests = [{ call: { method: "tools/call" as const, params: { name: "list_invoices", arguments: {} } }, expect: { isError: true } }];
+    const filed = await cr.submit({ ...gap, acceptanceTests: tests });
+    if (!filed.submitted) throw new Error("not filed");
+    await service.transition(filed.result.requestId, { status: "shipped", resolution: { availability: "all" } });
+    const call = client.request.bind(client);
+    client.request = (async (...args: Parameters<typeof call>) => {
+      if ((args[0] as { method: string }).method === "tools/call") throw Object.assign(new Error("Request timed out"), { code: -32001 });
+      return call(...args);
+    }) as typeof call;
+    await expect(cr.confirmShipped()).rejects.toThrow("Request timed out");
+    expect((await service.listAll()).items[0]!.confirmations).toEqual([]);
+    cr.list = (async () => ({})) as never;
+    client.request = (async (...args: Parameters<typeof call>) =>
+      (args[0] as { method: string }).method === "changeRequests/list" ? {} : call(...args)) as typeof call;
+    const fresh = new ChangeRequestsClient(client, { extensionId: EXT, ledger: new MemoryLedger(), consent: true, ephemeral: false });
+    await expect(fresh.checkInbox()).rejects.toThrow("no requests list");
+  });
+
   it("stops paging when the server repeats a cursor", async () => {
     const { cr } = await setup();
     let calls = 0;

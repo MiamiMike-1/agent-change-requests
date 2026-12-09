@@ -4,7 +4,7 @@
  * them), the workaround it is relying on, the last status it saw, and the daily count
  * behind the submission cap. Nothing in it is sent to the server.
  */
-import { readJsonFile, withFileLock, writePrivateJson } from "./json-file.js";
+import { readJsonFile, readLocked, withFileLock, writePrivateJson } from "./json-file.js";
 import type { AcceptanceTest, Status, Target } from "./types.js";
 
 export interface LedgerEntry {
@@ -61,36 +61,55 @@ function isLedger(raw: Record<string, unknown>): boolean {
   const { requests, submissions } = raw;
   if (requests !== undefined && !isRecord(requests)) return false;
   if (submissions !== undefined && !isRecord(submissions)) return false;
-  return Object.values((requests ?? {}) as Record<string, unknown>).every(isRecord);
+  return (
+    Object.values((requests ?? {}) as Record<string, unknown>).every(isRecord) &&
+    Object.values((submissions ?? {}) as Record<string, unknown>).every((n) => typeof n === "number" && Number.isFinite(n))
+  );
 }
 
 function parse(raw: Record<string, unknown> | undefined): LedgerData {
-  const submissions: LedgerData["submissions"] = {};
-  for (const [day, count] of Object.entries(isRecord(raw?.["submissions"]) ? raw["submissions"] : {})) {
-    if (typeof count === "number" && Number.isFinite(count)) submissions[day] = count;
-  }
-  return { requests: (isRecord(raw?.["requests"]) ? raw["requests"] : {}) as LedgerData["requests"], submissions };
+  return {
+    requests: (isRecord(raw?.["requests"]) ? raw["requests"] : {}) as LedgerData["requests"],
+    submissions: (isRecord(raw?.["submissions"]) ? raw["submissions"] : {}) as LedgerData["submissions"],
+  };
 }
 
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
 /**
- * Merges what is on disk into what a session is saving, so a session that loaded before
- * another one saved does not drop the other's entries. Nothing is ever deleted from a
- * ledger, so an entry only on disk is kept. For an entry in both, the copy with the later
- * updatedAt wins (the saving session's on a tie), and fields only in the other copy (such
- * as a ticket) are kept. The daily count adds the saving session's own submissions (its
- * count less the count it loaded, base) to the count on disk; without a base it takes the
- * larger of the two.
+ * Applies what a session changed to what is on disk, so sessions sharing a ledger never
+ * undo each other. base is the snapshot the session loaded, and saving is that snapshot
+ * as the session is saving it:
+ *
+ * - a request field the session changed (it differs from base) takes the saved value;
+ *   every other field keeps the value on disk, so a status, verdict or ticket another
+ *   session recorded since is kept;
+ * - a daily count adds the session's own submissions (saved less loaded) to the disk's;
+ * - nothing is removed: an entry or field only on disk is kept.
+ *
+ * Without a base (a snapshot this ledger did not load), the saved fields win over the
+ * disk's and a daily count is the larger of the two. No timestamps are compared, so the
+ * client's clock and the server's never meet.
  */
-export function mergeLedgers(disk: LedgerData, saving: LedgerData, base?: LedgerData["submissions"]): LedgerData {
+export function mergeLedgers(disk: LedgerData, saving: LedgerData, base?: LedgerData): LedgerData {
   const requests: LedgerData["requests"] = { ...disk.requests };
   for (const [id, entry] of Object.entries(saving.requests)) {
     const old = disk.requests[id];
-    requests[id] = old && old.updatedAt > entry.updatedAt ? { ...entry, ...old } : { ...old, ...entry };
+    const loaded = base?.requests[id];
+    if (!old || !loaded) {
+      requests[id] = { ...old, ...entry };
+      continue;
+    }
+    const merged: Record<string, unknown> = { ...old };
+    for (const [key, value] of Object.entries(entry)) {
+      if (!same(value, (loaded as unknown as Record<string, unknown>)[key])) merged[key] = value;
+    }
+    requests[id] = merged as unknown as LedgerEntry;
   }
   const submissions: LedgerData["submissions"] = { ...disk.submissions };
   for (const [day, count] of Object.entries(saving.submissions)) {
     const onDisk = disk.submissions[day] ?? 0;
-    submissions[day] = base ? onDisk + Math.max(0, count - (base[day] ?? 0)) : Math.max(count, onDisk);
+    submissions[day] = base ? onDisk + Math.max(0, count - (base.submissions[day] ?? 0)) : Math.max(count, onDisk);
   }
   return { requests, submissions };
 }
@@ -99,29 +118,30 @@ export function mergeLedgers(disk: LedgerData, saving: LedgerData, base?: Ledger
  * A ledger in one JSON file per server, for clients whose sessions come and go.
  *
  * The file is private to this account (0600). A missing file reads as empty. A file that
- * is not valid JSON is renamed aside (`<path>.unreadable-<time>-…`) and the ledger starts
- * empty; any other read failure throws LedgerReadError rather than replacing the file.
- * Each save merges in what another session saved since this one loaded (see mergeLedgers),
- * and sessions take turns through a lock file next to the ledger, so the read, merge and
- * write of one save never interleave with another's.
+ * is not a ledger (not JSON, or the wrong shape) is renamed aside
+ * (`<path>.unreadable-<time>-…`) and the ledger starts empty; any other failure throws
+ * LedgerError and leaves the file alone. Loading needs only read access. A save takes a
+ * lock file next to the ledger, reads the file again, applies only what this session
+ * changed since it loaded that snapshot (see mergeLedgers), and replaces the file whole.
  */
 export class FileLedger implements Ledger {
-  /** The daily counts as last loaded, so a save adds only this session's submissions. */
-  private base: LedgerData["submissions"] = {};
+  /** Each snapshot this ledger handed out, as it was when loaded or last saved. */
+  private readonly bases = new WeakMap<LedgerData, LedgerData>();
 
   constructor(private readonly path: string) {}
 
   load(): LedgerData {
-    const data = withFileLock(this.path, () => parse(readJsonFile(this.path, isLedger)));
-    this.base = { ...data.submissions };
+    const data = parse(readJsonFile(this.path, isLedger));
+    this.bases.set(data, structuredClone(data));
     return data;
   }
 
   save(data: LedgerData): void {
-    withFileLock(this.path, () => {
-      const merged = mergeLedgers(parse(readJsonFile(this.path, isLedger)), data, this.base);
-      writePrivateJson(this.path, merged);
-      this.base = { ...merged.submissions };
+    withFileLock(this.path, (lock) => {
+      const merged = mergeLedgers(parse(readLocked(this.path, isLedger)), data, this.bases.get(data));
+      writePrivateJson(this.path, merged, lock);
     });
+    // A later save of the same snapshot applies only what changed after this one.
+    this.bases.set(data, structuredClone(data));
   }
 }

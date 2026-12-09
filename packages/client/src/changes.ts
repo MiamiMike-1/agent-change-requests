@@ -10,8 +10,7 @@
  * Reading the feed sends nothing about the user, so it does not need submission consent.
  * The extension is advertised on the call only when consent allows it.
  */
-import { readJsonFile, withFileLock, writePrivateJson } from "./json-file.js";
-import { compareVersions } from "./versions.js";
+import { readJsonFile, readLocked, withFileLock, writePrivateJson } from "./json-file.js";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { ResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { discoverSettings, knownSettings } from "./discover.js";
@@ -44,48 +43,66 @@ export class MemoryChangesLedger implements ChangesLedger {
   }
 }
 
+const time = (e: ChangeEntry) => {
+  const t = e.publishedAt ? Date.parse(e.publishedAt) : NaN;
+  return Number.isNaN(t) ? -Infinity : t;
+};
+
 /**
- * Merges what is on disk into what a session is saving: notices only on disk are kept
- * (after the saving session's), and lastVersion is the later of the two, so a session that
- * read the feed earlier never moves it back.
+ * Applies what a session saved to what is on disk: every distinct notice from either is
+ * kept, newest first by publication time (notices without one last, in their order). When
+ * base (the snapshot the session loaded) is given, lastVersion takes the saved value only
+ * if the session changed it; otherwise, and without a base, the saved value wins when set.
+ * No versions are compared, since a server may order its versions its own way.
  */
-export function mergeChangesLedgers(disk: ChangesLedgerData, saving: ChangesLedgerData): ChangesLedgerData {
-  const key = (e: ChangeEntry) => JSON.stringify([e.version, e.type, e.summary, e.changed ?? null]);
-  const seen = new Set(saving.notices.map(key));
-  const notices = [...saving.notices, ...disk.notices.filter((e) => !seen.has(key(e)))];
-  // Newest first, as ChangesLedgerData keeps them; entries without a time keep their place.
-  const order = notices.map((e, i) => ({ e, i }));
-  order.sort((a, b) =>
-    a.e.publishedAt && b.e.publishedAt && a.e.publishedAt !== b.e.publishedAt
-      ? (a.e.publishedAt < b.e.publishedAt ? 1 : -1)
-      : a.i - b.i,
-  );
+export function mergeChangesLedgers(disk: ChangesLedgerData, saving: ChangesLedgerData, base?: ChangesLedgerData): ChangesLedgerData {
+  const seen = new Set<string>();
+  const notices = [...saving.notices, ...disk.notices].filter((e) => {
+    const key = JSON.stringify(e);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  const order = notices.map((e, i) => ({ e, i, t: time(e) }));
+  order.sort((a, b) => (a.t === b.t ? a.i - b.i : b.t > a.t ? 1 : -1));
   const out: ChangesLedgerData = { notices: order.map((x) => x.e) };
-  const lastVersion =
-    saving.lastVersion && disk.lastVersion
-      ? compareVersions(saving.lastVersion, disk.lastVersion) >= 0 ? saving.lastVersion : disk.lastVersion
-      : saving.lastVersion ?? disk.lastVersion;
+  const changed = !base || saving.lastVersion !== base.lastVersion;
+  const lastVersion = changed ? saving.lastVersion ?? disk.lastVersion : disk.lastVersion ?? saving.lastVersion;
   if (lastVersion) out.lastVersion = lastVersion;
   return out;
 }
 
+const isNotice = (e: unknown): e is ChangeEntry =>
+  !!e && typeof e === "object" && typeof (e as ChangeEntry).version === "string" && typeof (e as ChangeEntry).summary === "string";
+
+/** Whether a parsed file is a changes ledger; one that is not is set aside, not replaced. */
+function isChanges(d: Record<string, unknown>): boolean {
+  const { notices, lastVersion } = d;
+  if (lastVersion !== undefined && typeof lastVersion !== "string") return false;
+  return notices === undefined || (Array.isArray(notices) && notices.every(isNotice));
+}
+
 function parseChanges(parsed: Record<string, unknown> | undefined): ChangesLedgerData {
   const notices = parsed?.["notices"];
-  const valid = (e: unknown): e is ChangeEntry =>
-    !!e && typeof e === "object" && typeof (e as ChangeEntry).version === "string" && typeof (e as ChangeEntry).summary === "string";
-  const data: ChangesLedgerData = { notices: Array.isArray(notices) ? notices.filter(valid) : [] };
+  const data: ChangesLedgerData = { notices: Array.isArray(notices) ? (notices as ChangeEntry[]) : [] };
   if (typeof parsed?.["lastVersion"] === "string") data.lastVersion = parsed["lastVersion"];
   return data;
 }
 
-/** One JSON file per server, kept next to the request ledger, and kept as FileLedger keeps its file (private, locked, never silently replaced). */
+/** One JSON file per server, kept next to the request ledger, and kept as FileLedger keeps its file (private, locked for writes, never silently replaced). */
 export class FileChangesLedger implements ChangesLedger {
+  private readonly bases = new WeakMap<ChangesLedgerData, ChangesLedgerData>();
   constructor(private readonly path: string) {}
   load(): ChangesLedgerData {
-    return withFileLock(this.path, () => parseChanges(readJsonFile(this.path, (d) => d["notices"] === undefined || Array.isArray(d["notices"]))));
+    const data = parseChanges(readJsonFile(this.path, isChanges));
+    this.bases.set(data, structuredClone(data));
+    return data;
   }
   save(data: ChangesLedgerData): void {
-    withFileLock(this.path, () => writePrivateJson(this.path, mergeChangesLedgers(parseChanges(readJsonFile(this.path, (d) => d["notices"] === undefined || Array.isArray(d["notices"]))), data)));
+    withFileLock(this.path, (lock) =>
+      writePrivateJson(this.path, mergeChangesLedgers(parseChanges(readLocked(this.path, isChanges)), data, this.bases.get(data)), lock),
+    );
+    this.bases.set(data, structuredClone(data));
   }
 }
 
@@ -114,6 +131,8 @@ export interface ChangesCheck {
   changes: ChangeEntry[];
   /** Of those, the breaking and deprecated entries that affect this client's targets. */
   notable: ChangeEntry[];
+  /** Set when the ledger could not record this check; the next check reads the same range again. */
+  notRecorded?: Error;
 }
 
 /** Whether an entry is one a client should surface to the user. */
@@ -193,12 +212,20 @@ export class ChangesFeed {
     const known = new Set(before.notices.map(key));
     const notable = changes.filter((e) => isNotable(e) && affects(e) && !known.has(key(e)));
 
-    const after = this.ledger.load();
-    after.notices = [...notable, ...after.notices];
-    if (currentVersion) after.lastVersion = currentVersion;
-    this.ledger.save(after);
+    // The server has answered: tell the user even if the ledger cannot record it now.
+    let recordError: unknown;
+    try {
+      const after = this.ledger.load();
+      after.notices = [...notable, ...after.notices];
+      if (currentVersion) after.lastVersion = currentVersion;
+      this.ledger.save(after);
+    } catch (error) {
+      recordError = error;
+    }
     for (const entry of notable) await this.options.onChange?.(entry);
-    return { currentVersion, changes, notable };
+    const out: ChangesCheck = { currentVersion, changes, notable };
+    if (recordError !== undefined) out.notRecorded = recordError instanceof Error ? recordError : new Error(String(recordError));
+    return out;
   }
 
   /** Breaking and deprecated entries recorded so far, for the user or a later session. */

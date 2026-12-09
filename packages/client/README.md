@@ -120,9 +120,9 @@ The server's status object does not return the acceptance tests or the target, a
 A ledger can hold anonymous tickets, which are credentials, so `FileLedger` and `FileChangesLedger` keep their files private and whole:
 
 - The file is written readable only by the account that runs the client (mode 0600), and a folder the ledger creates is 0700. An older file is narrowed on its next save. Windows ignores these modes, so keep the ledger in the user's own profile there.
-- Sessions sharing a ledger take turns through a lock file next to it. Each save reads the file, merges in what another session saved since this one loaded, and renames a new private file over it. A save never removes anything: an entry, field or notice missing from the saved data is kept. To prune a ledger, edit the file while no session runs.
-- A missing file reads as empty. A file that is not valid JSON or not a ledger's shape is renamed aside, to `<file>.unreadable-<time>-<random>` (private too), and the ledger starts empty. Any other read failure throws `LedgerReadError` and the file is left alone.
-- After the server has answered, a ledger failure does not fail the call: `submit()` returns the filed request with `notRecorded` set (keep its ticket yourself then), the other calls return the server's answer, and `onLedgerError` is told.
+- A save applies only what this session changed since it loaded that snapshot: under a lock file next to the ledger it reads the file again, keeps every field the session did not change (so another session's status, verdict or ticket stays), adds the session's own submissions to the daily count, and renames a new private file over it. A save never removes anything: an entry, field or notice missing from the saved data is kept. To prune a ledger, edit the file while no session runs. Loading takes no lock, so a read-only folder works.
+- A missing file reads as empty. A file that is not valid JSON or not a ledger's shape is renamed aside, to `<file>.unreadable-<time>-<random>` (private too), and the ledger starts empty. Any other failure, reading or writing, throws `LedgerError` and the file is left alone.
+- After the server has answered, a ledger failure does not fail the call: `submit()` returns the filed request with `notRecorded` set (keep its ticket yourself then), the other calls and `ChangesFeed.check()` return the server's answer, and `onLedgerError` is told.
 
 ## Redaction
 

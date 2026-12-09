@@ -17,7 +17,7 @@ import { ResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { runAcceptanceTest } from "./acceptance.js";
 import { CHANGES_NOTICE_LINE } from "./changes.js";
 import { discoverSettings, knownSettings } from "./discover.js";
-import { LedgerReadError } from "./json-file.js";
+import { LedgerError } from "./json-file.js";
 import { MemoryLedger, type Ledger, type LedgerData, type LedgerEntry } from "./ledger.js";
 import { redactSubmission, type RedactOptions, type RedactionFinding } from "./redact.js";
 import {
@@ -63,11 +63,12 @@ export interface ChangeRequestsClientOptions extends ConsentOptions {
   /** Called once per newly shipped request whose workaround is now obsolete. */
   onShipped?: (status: StatusObject, entry: LedgerEntry) => void | Promise<void>;
   /**
-   * Called when the ledger file cannot be read (LedgerReadError) just after the server has
-   * acted, so the call returns the server's answer instead of throwing; the ledger was not
-   * updated. Tell the operator: the file may need its permissions fixed.
+   * Called when the ledger fails (for a file ledger, a LedgerError) just after the server
+   * has acted, so the call returns the server's answer instead of throwing; the ledger was
+   * not updated. Tell the operator: the file may need its permissions fixed, or the disk
+   * may be full. An error thrown here is ignored.
    */
-  onLedgerError?: (error: LedgerReadError) => void;
+  onLedgerError?: (error: Error) => void;
   /** Name of the model-facing submission tool. Default file_change_request. */
   toolName?: string;
   /**
@@ -110,8 +111,8 @@ export type SubmitOutcome =
       result: SubmitResult;
       findings: RedactionFinding[];
       /**
-       * Set when the server filed the request but the ledger could not be read to record it
-       * (LedgerReadError). result still holds the request id and, for an anonymous caller,
+       * Set when the server filed the request but the ledger could not record it (for a file
+       * ledger, a LedgerError). result still holds the request id and, for an anonymous caller,
        * the ticket: keep it somewhere, as the ledger does not have it.
        */
       notRecorded?: Error;
@@ -402,7 +403,12 @@ export class ChangeRequestsClient {
       const { newProblem, ...params } = args as SubmitParams & { newProblem?: unknown };
       const outcome = await this.submit(params as SubmitParams, { newProblem: newProblem === true });
       if (outcome.submitted) {
-        return text(`Filed as ${outcome.result.requestId} (${outcome.result.status}). You will hear back through the inbox when it changes.`);
+        const filed = `Filed as ${outcome.result.requestId} (${outcome.result.status}).`;
+        return text(
+          outcome.notRecorded
+            ? `${filed} This client could not record it, so it will not show in the inbox and it may not be able to read it again. Tell the user.`
+            : `${filed} You will hear back through the inbox when it changes.`,
+        );
       }
       switch (outcome.reason) {
         case "already_filed":
@@ -424,8 +430,8 @@ export class ChangeRequestsClient {
       }
     } catch (error) {
       // A local ledger failure names a file path, which must not reach the model.
-      if (error instanceof LedgerReadError) {
-        return text("This client could not read its own record of change requests, so nothing was filed. Tell the user.", true);
+      if (error instanceof LedgerError) {
+        return text("This client could not use its own record of change requests, so nothing was filed. Tell the user.", true);
       }
       return text(`The server refused the request: ${error instanceof Error ? error.message : "unknown error"}`, true);
     }
@@ -505,11 +511,7 @@ export class ChangeRequestsClient {
       fresh.requests[result.requestId] = entry;
       this.ledger.save(fresh);
     } catch (error) {
-      if (error instanceof LedgerReadError) {
-        this.options.onLedgerError?.(error);
-        return { submitted: true, result, findings, notRecorded: error };
-      }
-      throw error;
+      return { submitted: true, result, findings, notRecorded: this.ledgerFailed(error) };
     }
     return { submitted: true, result, findings };
   }
@@ -961,16 +963,26 @@ export class ChangeRequestsClient {
 
   /**
    * Runs a ledger step that follows a call the server has already answered. A ledger that
-   * cannot be read must not turn that answer into a failure: report it and go on.
+   * cannot be used must not turn that answer into a failure: report it and go on.
    */
   private afterCall<T>(step: () => T, fallback: T): T {
     try {
       return step();
     } catch (error) {
-      if (!(error instanceof LedgerReadError)) throw error;
-      this.options.onLedgerError?.(error);
+      this.ledgerFailed(error);
       return fallback;
     }
+  }
+
+  /** Reports a ledger failure to onLedgerError, which may not itself break the call. */
+  private ledgerFailed(error: unknown): Error {
+    const err = error instanceof Error ? error : new Error(String(error));
+    try {
+      this.options.onLedgerError?.(err);
+    } catch {
+      // The server's answer matters more than the report.
+    }
+    return err;
   }
 
   private remember(statuses: StatusObject[]): void {

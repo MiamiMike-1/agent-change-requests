@@ -4,7 +4,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { ChangeRequestsClient, LedgerReadError, MemoryLedger, changeRequestsCapabilities, type ChangeRequestsClientOptions } from "../src/index.js";
+import { ChangeRequestsClient, LedgerError, MemoryLedger, changeRequestsCapabilities, type ChangeRequestsClientOptions } from "../src/index.js";
 
 const EXT = "com.example/change-requests";
 type Result = { content: { type: string; text: string }[]; structuredContent?: unknown; _meta?: Record<string, unknown> };
@@ -131,7 +131,7 @@ describe("anonymous tickets", () => {
       loads = 0;
       failFrom = Infinity;
       override load() {
-        if (++this.loads >= this.failFrom) throw new LedgerReadError("ledger.json", new Error("EACCES"));
+        if (++this.loads >= this.failFrom) throw new LedgerError("ledger.json", new Error("EACCES"));
         return super.load();
       }
     }
@@ -141,14 +141,35 @@ describe("anonymous tickets", () => {
     const filed = await cr.submit({ kind: "bug", title: "Totals are wrong", description: "The invoice total ignores tax." });
     if (!filed.submitted) throw new Error("not filed");
     expect(filed.result.ticket).toMatch(/^crt_/);
-    expect(filed.notRecorded).toBeInstanceOf(LedgerReadError);
+    expect(filed.notRecorded).toBeInstanceOf(LedgerError);
+  });
+
+  it("returns the filed request when the ledger cannot be written, even if onLedgerError throws, and says so to the model", async () => {
+    class FullDisk extends MemoryLedger {
+      full = false;
+      override save(data: Parameters<MemoryLedger["save"]>[0]) {
+        if (this.full) throw Object.assign(new Error("ENOSPC: no space left on device, /home/someone/x.tmp"), { code: "ENOSPC" });
+        super.save(data);
+      }
+    }
+    const ledger = new FullDisk();
+    const { cr } = await setup({ anonymous: true, getPrincipal: () => null }, { onLedgerError: () => { throw new Error("log sink down"); } }, ledger);
+    ledger.full = true;
+    const filed = await cr.submit({ kind: "bug", title: "Totals are wrong", description: "The invoice total ignores tax." });
+    if (!filed.submitted) throw new Error("not filed");
+    expect(filed.result.ticket).toMatch(/^crt_/);
+    expect(filed.notRecorded?.message).toContain("ENOSPC");
+    const tool = await cr.callSubmissionTool({ kind: "bug", title: "Other gap", description: "Another gap entirely." });
+    expect(tool.isError).toBeUndefined();
+    expect(tool.content[0]!.text).toMatch(/^Filed as .* could not record it/);
+    expect(tool.content[0]!.text).not.toContain("/home/someone");
   });
 
   it("returns the server's answer after a call when the ledger cannot be read, and tells the host", async () => {
     class BrokenLedger extends MemoryLedger {
       broken = false;
       override load() {
-        if (this.broken) throw new LedgerReadError("/home/someone/ledger.json", new Error("EACCES"));
+        if (this.broken) throw new LedgerError("/home/someone/ledger.json", new Error("EACCES"));
         return super.load();
       }
     }

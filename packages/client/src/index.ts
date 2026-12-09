@@ -18,7 +18,7 @@ export { DISCOVER_METHOD, discoverSettings, knownSettings } from "./discover.js"
 export { runAcceptanceTest, type TestRun } from "./acceptance.js";
 export { DEFAULT_RULES, Redactor, redactSubmission, type RedactOptions, type RedactionFinding, type RedactionRule } from "./redact.js";
 export { FileLedger, MemoryLedger, mergeLedgers, type Ledger, type LedgerData, type LedgerEntry } from "./ledger.js";
-export { LedgerReadError } from "./json-file.js";
+export { LedgerError } from "./json-file.js";
 export {
   ChangesFeed,
   FileChangesLedger,

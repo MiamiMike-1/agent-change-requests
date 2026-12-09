@@ -43,22 +43,39 @@ export class MemoryChangesLedger implements ChangesLedger {
   }
 }
 
-/** One JSON file per server, kept next to the request ledger. */
+/** Orders two version strings by their dot-separated parts, numerically where both are numbers. */
+function compareVersions(a: string, b: string): number {
+  const pa = a.split("."), pb = b.split(".");
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const x = pa[i], y = pb[i];
+    if (x === y) continue;
+    if (x === undefined) return -1;
+    if (y === undefined) return 1;
+    const nx = /^\d+$/.test(x) ? Number(x) : NaN, ny = /^\d+$/.test(y) ? Number(y) : NaN;
+    if (!Number.isNaN(nx) && !Number.isNaN(ny)) return nx - ny;
+    return x < y ? -1 : 1;
+  }
+  return 0;
+}
+
 /**
  * Merges what is on disk into what a session is saving: notices only on disk are kept
- * (after the saving session's), and the saving session's lastVersion wins, as it has just
- * read the feed.
+ * (after the saving session's), and lastVersion is the later of the two, so a session that
+ * read the feed earlier never moves it back.
  */
 export function mergeChangesLedgers(disk: ChangesLedgerData, saving: ChangesLedgerData): ChangesLedgerData {
   const key = (e: ChangeEntry) => `${e.version}|${e.type}|${e.summary}`;
   const seen = new Set(saving.notices.map(key));
   const out: ChangesLedgerData = { notices: [...saving.notices, ...disk.notices.filter((e) => !seen.has(key(e)))] };
-  const lastVersion = saving.lastVersion ?? disk.lastVersion;
+  const lastVersion =
+    saving.lastVersion && disk.lastVersion
+      ? compareVersions(saving.lastVersion, disk.lastVersion) >= 0 ? saving.lastVersion : disk.lastVersion
+      : saving.lastVersion ?? disk.lastVersion;
   if (lastVersion) out.lastVersion = lastVersion;
   return out;
 }
 
-/** A changes ledger in one JSON file, kept as FileLedger keeps its file (private, never silently replaced). */
+/** One JSON file per server, kept next to the request ledger, and kept as FileLedger keeps its file (private, never silently replaced). */
 export class FileChangesLedger implements ChangesLedger {
   constructor(private readonly path: string) {}
   load(): ChangesLedgerData {

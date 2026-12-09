@@ -17,6 +17,7 @@ import { ResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { runAcceptanceTest } from "./acceptance.js";
 import { CHANGES_NOTICE_LINE } from "./changes.js";
 import { discoverSettings, knownSettings } from "./discover.js";
+import { LedgerReadError } from "./json-file.js";
 import { MemoryLedger, type Ledger, type LedgerData, type LedgerEntry } from "./ledger.js";
 import { redactSubmission, type RedactOptions, type RedactionFinding } from "./redact.js";
 import {
@@ -98,7 +99,17 @@ export interface PossibleDuplicate {
 }
 
 export type SubmitOutcome =
-  | { submitted: true; result: SubmitResult; findings: RedactionFinding[] }
+  | {
+      submitted: true;
+      result: SubmitResult;
+      findings: RedactionFinding[];
+      /**
+       * Set when the server filed the request but the ledger could not be read to record it
+       * (LedgerReadError). result still holds the request id and, for an anonymous caller,
+       * the ticket: keep it somewhere, as the ledger does not have it.
+       */
+      notRecorded?: Error;
+    }
   /** The same request (kind, title, description, target) is already open: an exact retry. */
   | { submitted: false; reason: "already_filed"; requestId: string; status: Status }
   /** Open requests about the same target exist. Submit again with { newProblem: true } if this is a different problem. */
@@ -467,19 +478,26 @@ export class ChangeRequestsClient {
 
     const result = (await this.call("changeRequests/submit", params)) as unknown as SubmitResult;
 
-    const at = this.now().toISOString();
-    const fresh = this.ledger.load();
-    fresh.submissions[day] = (fresh.submissions[day] ?? 0) + 1;
-    const entry: LedgerEntry = { requestId: result.requestId, title: params.title, status: result.status, submittedAt: at, updatedAt: at, fingerprint };
-    if (params.target) entry.target = params.target;
-    if (filedTargetKey) entry.targetKey = filedTargetKey;
-    // Keep the tests as sent, so the client re-runs exactly what the server stored.
-    if (params.acceptanceTests) entry.acceptanceTests = params.acceptanceTests;
-    // Anonymous submissions: the ticket is the only way back to the request (SEP section 3).
-    if (typeof result.ticket === "string") entry.ticket = result.ticket;
-    if (input.context?.workaround) entry.workaround = input.context.workaround;
-    fresh.requests[result.requestId] = entry;
-    this.ledger.save(fresh);
+    // The server has filed the request: a ledger that cannot be read now must not turn
+    // that into a failure, or the caller loses the request id and ticket and files again.
+    try {
+      const at = this.now().toISOString();
+      const fresh = this.ledger.load();
+      fresh.submissions[day] = (fresh.submissions[day] ?? 0) + 1;
+      const entry: LedgerEntry = { requestId: result.requestId, title: params.title, status: result.status, submittedAt: at, updatedAt: at, fingerprint };
+      if (params.target) entry.target = params.target;
+      if (filedTargetKey) entry.targetKey = filedTargetKey;
+      // Keep the tests as sent, so the client re-runs exactly what the server stored.
+      if (params.acceptanceTests) entry.acceptanceTests = params.acceptanceTests;
+      // Anonymous submissions: the ticket is the only way back to the request (SEP section 3).
+      if (typeof result.ticket === "string") entry.ticket = result.ticket;
+      if (input.context?.workaround) entry.workaround = input.context.workaround;
+      fresh.requests[result.requestId] = entry;
+      this.ledger.save(fresh);
+    } catch (error) {
+      if (error instanceof LedgerReadError) return { submitted: true, result, findings, notRecorded: error };
+      throw error;
+    }
     return { submitted: true, result, findings };
   }
 

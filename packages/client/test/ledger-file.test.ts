@@ -59,7 +59,7 @@ describe("file ledgers", () => {
     one.save({ requests: { ...one.load().requests, b: entry("b", { ticket: "t-b" }) }, submissions: { "2026-12-09": 2 } });
 
     const { ticket: _drop, ...withoutTicket } = stale.requests["a"]!;
-    stale.requests["a"] = { ...withoutTicket, status: "triaged" };
+    stale.requests["a"] = { ...withoutTicket, status: "triaged", updatedAt: "2026-12-09T01:00:00Z" };
     stale.requests["c"] = entry("c");
     two.save(stale);
 
@@ -74,11 +74,26 @@ describe("file ledgers", () => {
     const path = join(dir, "changes.json");
     const one = new FileChangesLedger(path);
     const two = new FileChangesLedger(path);
-    const n = (v: string) => ({ version: v, type: "removed" as const, summary: v, breaking: true });
+    const n = (v: string) => ({ version: v, type: "removed" as const, summary: v, breaking: true, publishedAt: "2026-12-09T00:00:00Z" });
     const stale = two.load();
     one.save({ notices: [n("1")], lastVersion: "1" });
     two.save({ ...stale, notices: [n("2")], lastVersion: "2" });
     expect(one.load()).toEqual({ notices: [n("2"), n("1")], lastVersion: "2" });
+  });
+
+  it("never moves lastVersion back, and keeps a newer status another session saved", () => {
+    const changes = new FileChangesLedger(join(dir, "changes.json"));
+    changes.save({ notices: [], lastVersion: "2026.12.08.10" });
+    changes.save({ notices: [], lastVersion: "2026.12.08.9" });
+    expect(changes.load().lastVersion).toBe("2026.12.08.10");
+
+    const path = join(dir, "ledger.json");
+    const one = new FileLedger(path);
+    const stale = one.load();
+    one.save({ requests: { a: entry("a", { status: "shipped", updatedAt: "2026-12-09T02:00:00Z" }) }, submissions: {} });
+    stale.requests["a"] = entry("a", { status: "triaged", updatedAt: "2026-12-09T01:00:00Z", confirmed: "pass" });
+    one.save(stale);
+    expect(one.load().requests["a"]).toMatchObject({ status: "shipped", confirmed: "pass" });
   });
 
   it("reads a missing file as empty", () => {

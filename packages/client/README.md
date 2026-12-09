@@ -120,8 +120,8 @@ The server's status object does not return the acceptance tests or the target, a
 A ledger can hold anonymous tickets, which are credentials, so `FileLedger` and `FileChangesLedger` keep their files private:
 
 - The file is written readable only by the account that runs the client (mode 0600), and a folder the ledger creates is 0700. An older file is narrowed on its next save. Windows ignores these modes, so keep the ledger in the user's own profile there.
-- Each save writes its own temporary file and renames it over the ledger, and merges in what another session saved since this one loaded: entries are never dropped, and for an entry in both, the saving session's fields win while fields only on disk (such as a ticket) are kept. Two saves at the same instant can still race; the next save of either session restores what it holds.
-- A missing file reads as empty. A file that is not valid JSON is renamed aside, to `<file>.unreadable-<time>`, and the ledger starts empty. Any other read failure (permissions, I/O) throws `LedgerReadError` and the file is left alone, so a client call that reads the ledger fails rather than losing tickets.
+- Each save writes its own temporary file and renames it over the ledger, and merges in what another session saved since this one loaded: entries are never dropped, and for an entry in both, the copy with the later `updatedAt` wins while fields only in the other (such as a ticket) are kept. Two saves at the same instant can still race; the next save of either session restores what it holds, and the daily count can then be one short.
+- A missing file reads as empty. A file that is not valid JSON is renamed aside, to `<file>.unreadable-<time>-<pid>-<random>`, and the ledger starts empty. Any other read failure (permissions, I/O) throws `LedgerReadError` and the file is left alone, so a client call that reads the ledger fails rather than losing tickets. If that happens just after the server filed a request, `submit()` still returns the result (request id and any ticket) with `notRecorded` set, so keep the ticket yourself then.
 
 ## Redaction
 

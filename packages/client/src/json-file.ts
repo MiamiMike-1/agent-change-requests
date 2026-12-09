@@ -21,7 +21,7 @@ export class LedgerReadError extends Error {
 /**
  * The parsed contents of a JSON file, or undefined when the file does not exist.
  * A file that is not valid JSON (or not an object) is renamed aside, to
- * `<path>.unreadable-<time>`, so its contents are kept, and undefined is returned.
+ * `<path>.unreadable-<time>-<pid>-<random>`, so its contents are kept, and undefined is returned.
  * Any other read failure (permissions, I/O) throws LedgerReadError.
  */
 export function readJsonFile(path: string, now: () => Date = () => new Date()): Record<string, unknown> | undefined {
@@ -32,22 +32,36 @@ export function readJsonFile(path: string, now: () => Date = () => new Date()): 
     if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return undefined;
     throw new LedgerReadError(path, error);
   }
-  let parsed: unknown;
+  const parsed = parseObject(text);
+  if (parsed) return parsed;
+  // Another session may have set the bad file aside and saved a good one since this read.
+  // Look once more, so a good ledger is never the one moved aside.
+  let again: string;
   try {
-    parsed = JSON.parse(text);
-  } catch {
-    parsed = undefined;
+    again = readFileSync(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return undefined;
+    throw new LedgerReadError(path, error);
   }
-  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
-  const aside = `${path}.unreadable-${now().toISOString().replace(/[:.]/g, "-")}`;
+  const now2 = parseObject(again);
+  if (now2) return now2;
+  const aside = `${path}.unreadable-${now().toISOString().replace(/[:.]/g, "-")}-${process.pid}-${randomBytes(4).toString("hex")}`;
   try {
     renameSync(path, aside);
   } catch (error) {
-    // Another session may have set it aside or replaced it already; only a file that is
-    // still there and still unreadable is a reason to stop.
+    // Another session set it aside first; only a file still there is a reason to stop.
     if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw new LedgerReadError(path, error);
   }
   return undefined;
+}
+
+function parseObject(text: string): Record<string, unknown> | undefined {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**

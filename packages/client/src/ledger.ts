@@ -66,13 +66,17 @@ function parse(raw: Record<string, unknown> | undefined): LedgerData {
 /**
  * Merges what is on disk into what a session is saving, so a session that loaded before
  * another one saved does not drop the other's entries. Nothing is ever deleted from a
- * ledger, so an entry only on disk is kept; for an entry in both, the saving session's
- * fields win and fields only on disk (such as a ticket) are kept. The daily count takes
- * the larger of the two.
+ * ledger, so an entry only on disk is kept. For an entry in both, the copy with the later
+ * updatedAt wins (the saving session's on a tie), and fields only in the other copy (such
+ * as a ticket) are kept. The daily count takes the larger of the two, so two sessions that
+ * submit at the same moment can each count one where two were filed.
  */
 export function mergeLedgers(disk: LedgerData, saving: LedgerData): LedgerData {
   const requests: LedgerData["requests"] = { ...disk.requests };
-  for (const [id, entry] of Object.entries(saving.requests)) requests[id] = { ...disk.requests[id], ...entry };
+  for (const [id, entry] of Object.entries(saving.requests)) {
+    const old = disk.requests[id];
+    requests[id] = old && old.updatedAt > entry.updatedAt ? { ...entry, ...old } : { ...old, ...entry };
+  }
   const submissions: LedgerData["submissions"] = { ...disk.submissions };
   for (const [day, count] of Object.entries(saving.submissions)) submissions[day] = Math.max(count, disk.submissions[day] ?? 0);
   return { requests, submissions };
@@ -82,9 +86,9 @@ export function mergeLedgers(disk: LedgerData, saving: LedgerData): LedgerData {
  * A ledger in one JSON file per server, for clients whose sessions come and go.
  *
  * The file is private to this account (0600). A missing file reads as empty. A file that
- * is not valid JSON is renamed aside (`<path>.unreadable-<time>`) and the ledger starts
+ * is not valid JSON is renamed aside (`<path>.unreadable-<time>-…`) and the ledger starts
  * empty; any other read failure throws LedgerReadError rather than replacing the file.
- * Each save merges in what another session saved since this one loaded.
+ * Each save merges in what another session saved since this one loaded (see mergeLedgers).
  */
 export class FileLedger implements Ledger {
   constructor(private readonly path: string) {}

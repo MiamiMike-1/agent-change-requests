@@ -4,7 +4,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { ChangeRequestsClient, MemoryLedger, changeRequestsCapabilities, type ChangeRequestsClientOptions } from "../src/index.js";
+import { ChangeRequestsClient, LedgerReadError, MemoryLedger, changeRequestsCapabilities, type ChangeRequestsClientOptions } from "../src/index.js";
 
 const EXT = "com.example/change-requests";
 type Result = { content: { type: string; text: string }[]; structuredContent?: unknown; _meta?: Record<string, unknown> };
@@ -126,6 +126,24 @@ describe("the changes line for hosts that show structured content (SEP section 1
 });
 
 describe("anonymous tickets", () => {
+  it("returns the filed request and its ticket when the ledger cannot be read after the server filed it", async () => {
+    class FlakyLedger extends MemoryLedger {
+      loads = 0;
+      failFrom = Infinity;
+      override load() {
+        if (++this.loads >= this.failFrom) throw new LedgerReadError("ledger.json", new Error("EACCES"));
+        return super.load();
+      }
+    }
+    const ledger = new FlakyLedger();
+    const { cr } = await setup({ anonymous: true, getPrincipal: () => null }, {}, ledger);
+    ledger.failFrom = ledger.loads + 2; // the duplicate check reads it once; the record after filing fails
+    const filed = await cr.submit({ kind: "bug", title: "Totals are wrong", description: "The invoice total ignores tax." });
+    if (!filed.submitted) throw new Error("not filed");
+    expect(filed.result.ticket).toMatch(/^crt_/);
+    expect(filed.notRecorded).toBeInstanceOf(LedgerReadError);
+  });
+
   it("keeps the ticket in the ledger, reads the request with it in a later session, and records the ship", async () => {
     const ledger = new MemoryLedger();
     const first = await setup({ anonymous: true, getPrincipal: () => null }, {}, ledger);

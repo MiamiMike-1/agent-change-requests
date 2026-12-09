@@ -42,6 +42,18 @@ async function setup(
   return { service, client, cr, shipped, ledger };
 }
 
+
+/** Answers changeRequests/list from pages(n) for the nth call; other calls go to the server. */
+function mockList(client: Client, pages: (n: number) => unknown) {
+  const call = client.request.bind(client);
+  let n = 0;
+  client.request = (async (...args: Parameters<typeof call>) => {
+    if ((args[0] as { method: string }).method === "changeRequests/list") return pages(++n);
+    return call(...args);
+  }) as typeof call;
+  return () => n;
+}
+
 const gap = {
   kind: "missing_capability" as const,
   title: "list_invoices cannot filter by customer",
@@ -282,7 +294,8 @@ describe("anonymous tickets", () => {
     const data = ledger.load();
     data.requests[filed.result.requestId]!.ticket = "crt_not_a_real_ticket";
     ledger.save(data);
-    await expect(cr.checkTickets()).rejects.toThrow();
+    // The server says there is no such request: reported under failed, not thrown.
+    expect((await cr.checkTickets()).failed).toHaveLength(1);
   });
 
   it("reads every other ticket when one cannot be read", async () => {
@@ -401,25 +414,24 @@ describe("inbox and replays across sessions", () => {
   });
 
   it("reports what earlier pages changed when a later inbox page fails", async () => {
-    const { cr, shipped, ledger } = await setup();
+    const { cr, client, shipped, ledger } = await setup();
     const data = ledger.load();
     data.requests["crq_page1"] = { requestId: "crq_page1", title: "t", status: "planned", submittedAt: "t", updatedAt: "t" };
     ledger.save(data);
     const page1: StatusObject = { requestId: "crq_page1", status: "shipped", updatedAt: "2026-12-09T00:00:00Z", demand: 1, title: "t", resolution: { availability: "all", workaroundObsolete: true } };
-    let calls = 0;
-    cr.list = async () => {
-      if (++calls === 1) return { requests: [page1], nextCursor: "c2" };
+    mockList(client, (n) => {
+      if (n === 1) return { requests: [page1], nextCursor: "c2" };
       throw new Error("page 2 failed");
-    };
+    });
     await expect(cr.checkInbox()).rejects.toThrow("page 2 failed");
     expect(shipped).toEqual(["crq_page1"]);
   });
 
   it("never lets a request id from the server reach Object.prototype", async () => {
-    const { cr } = await setup();
+    const { cr, client } = await setup();
     const evil = { requestId: "__proto__", status: "shipped", updatedAt: "pwned", demand: 1, resolution: { availability: "all", workaroundObsolete: true } } as StatusObject;
     const ctor = { ...evil, requestId: "constructor" } as StatusObject;
-    cr.list = async () => ({ requests: [evil, ctor] });
+    mockList(client, () => ({ requests: [evil, ctor] }));
     const check = await cr.checkInbox();
     expect(check.updated.map((s) => s.requestId)).toEqual(["__proto__", "constructor"]);
     expect(({} as Record<string, unknown>)["updatedAt"]).toBeUndefined();
@@ -504,7 +516,7 @@ describe("inbox and replays across sessions", () => {
     const data = ledger.load();
     data.requests[filed.result.requestId]!.ticket = "crt_not_a_real_ticket";
     ledger.save(data);
-    await expect(cr.checkTickets()).rejects.toThrow();
+    expect((await cr.checkTickets()).failed).toHaveLength(1);
     expect(ledger.load().requests[filed.result.requestId]!.unreadable).toBe(true);
     expect(await cr.checkTickets()).toEqual({ updated: [], shipped: [] });
     void client;
@@ -542,7 +554,7 @@ describe("inbox and replays across sessions", () => {
     const good = data.requests[filed.result.requestId]!.ticket;
     data.requests[filed.result.requestId]!.ticket = "crt_not_a_real_ticket";
     ledger.save(data);
-    await expect(cr.checkTickets()).rejects.toThrow();
+    expect((await cr.checkTickets()).failed).toHaveLength(1);
     const fixed = ledger.load();
     fixed.requests[filed.result.requestId]!.ticket = good;
     ledger.save(fixed);
@@ -562,14 +574,13 @@ describe("inbox and replays across sessions", () => {
   });
 
   it("reports a request listed on two pages once, with its later status", async () => {
-    const { cr, shipped, ledger } = await setup();
+    const { cr, client, shipped, ledger } = await setup();
     const data = ledger.load();
     data.requests["crq_moved"] = { requestId: "crq_moved", title: "t", status: "triaged", submittedAt: "t", updatedAt: "t" };
     ledger.save(data);
     const planned: StatusObject = { requestId: "crq_moved", status: "planned", updatedAt: "2026-12-09T00:00:00Z", demand: 1 };
     const done: StatusObject = { ...planned, status: "shipped", updatedAt: "2026-12-09T01:00:00Z", resolution: { availability: "all", workaroundObsolete: true } };
-    let calls = 0;
-    cr.list = async () => (++calls === 1 ? { requests: [planned], nextCursor: "c2" } : { requests: [done] });
+    mockList(client, (n) => (n === 1 ? { requests: [planned], nextCursor: "c2" } : { requests: [done] }));
     const check = await cr.checkInbox();
     expect(check.updated).toEqual([done]);
     expect(shipped).toEqual(["crq_moved"]);
@@ -756,14 +767,10 @@ describe("inbox and replays across sessions", () => {
   });
 
   it("stops paging when the server repeats a cursor", async () => {
-    const { cr } = await setup();
-    let calls = 0;
-    cr.list = async () => {
-      calls++;
-      return { requests: [], nextCursor: "same" };
-    };
-    await cr.checkInbox();
-    expect(calls).toBe(2);
+    const { cr, client } = await setup();
+    const calls = mockList(client, () => ({ requests: [], nextCursor: "same" }));
+    expect((await cr.checkInbox()).incomplete).toBe(true);
+    expect(calls()).toBe(2);
   });
 
   it("drops inbox statuses without a string id or a known status", async () => {

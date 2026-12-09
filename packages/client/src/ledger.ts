@@ -34,6 +34,14 @@ export interface LedgerEntry {
   unreadable?: boolean;
   /** Counted against the daily cap, so a replay never counts it again. */
   counted?: boolean;
+  /** When the verdict in confirmed was given, so a delayed read never replaces a newer one. */
+  confirmedAt?: string;
+  /** Recorded from the inbox (adoptFromInbox), not filed through this ledger. */
+  adopted?: boolean;
+  /** onShipped has had this shipment (false: claimed or failed, to be offered again). */
+  shipReported?: boolean;
+  /** When a session claimed the shipment for onShipped ("" once released). */
+  shipClaimedAt?: string;
 }
 
 export interface LedgerData {
@@ -45,6 +53,12 @@ export interface LedgerData {
 export interface Ledger {
   load(): LedgerData;
   save(data: LedgerData): void;
+  /**
+   * Optional: reads the ledger, lets fn change it, and saves it, with no other session's
+   * save in between (FileLedger holds its lock throughout). Without it the client loads
+   * and saves, and concurrent sessions may both report one shipment.
+   */
+  update?<T>(fn: (data: LedgerData) => T): T;
 }
 
 function empty(): LedgerData {
@@ -150,5 +164,16 @@ export class FileLedger implements Ledger {
     });
     // A later save of the same snapshot applies only what changed after this one.
     this.bases.set(data, structuredClone(data));
+  }
+
+  update<T>(fn: (data: LedgerData) => T): T {
+    return withFileLock(this.path, (lock) => {
+      const data = parse(readLocked(this.path, isLedger));
+      const before = JSON.stringify(data);
+      const out = fn(data);
+      // Unchanged: nothing is written, so a read-only ledger still serves reads.
+      if (JSON.stringify(data) !== before) writePrivateJson(this.path, data, lock);
+      return out;
+    });
   }
 }

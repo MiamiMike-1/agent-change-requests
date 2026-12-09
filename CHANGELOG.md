@@ -6,16 +6,17 @@ MCP's `server/discover` lets a client learn a server's protocol versions and cap
 
 **Server package 0.17.0**
 
-- `installChangeRequests` answers `server/discover` with the SDK's supported protocol versions, every capability the server registered (this extension's settings among them), the server's name and version, and its instructions. The answer is built when the call arrives, so it holds capabilities the host registered after the middleware.
-- It also answers in the stateless fetch handler, with no `initialize` first.
-- A server that already answers `server/discover` when `installChangeRequests` runs keeps its own handler. A handler the host registers later replaces the middleware's, as any SDK handler does, so it should carry the extension's settings itself. `discover: false` turns the middleware's off.
+- `installChangeRequests` answers `server/discover` with the SDK's supported protocol versions, every capability the server registered (this extension's settings among them), the server's name and version, its instructions, and MCP's caching hints: `ttlMs` (five minutes, or `discoverTtlMs`) and `cacheScope: "private"`. The answer is built when the call arrives, so it holds capabilities the host registered after the middleware.
+- It answers before `initialize` over stdio, in memory, and in the stateless fetch handler, for a client on a protocol version the SDK speaks. A client that names a newer version in `_meta` (MCP 2026-07-28) gets MCP's unsupported-version error, which lists the versions the server does speak, and falls back to `initialize`. Over HTTP the SDK's transport turns away such a client's version header before the handler runs, with the same result.
+- A server that already answers `server/discover` when `installChangeRequests` runs, with its own handler or a fallback handler, keeps it. A handler the host registers later replaces the middleware's, as any SDK handler does, so it should carry the extension's settings itself. `discover: false` turns the middleware's off.
 - The `initialize` advertisement is unchanged, so clients on older protocol versions see no difference.
-- `DISCOVER_METHOD` and `SERVER_INFO_META_KEY` are exported from `@agent-change-requests/server/middleware`.
+- `DISCOVER_METHOD`, `DISCOVER_TTL_MS`, `SERVER_INFO_META_KEY`, `PROTOCOL_VERSION_META_KEY` and `UNSUPPORTED_PROTOCOL_VERSION` are exported from `@agent-change-requests/server/middleware`.
 
 **Client package 0.7.6**
 
-- `ChangeRequestsClient.discover()` and `ChangesFeed.discover()` read the server's settings from `server/discover` when `initialize` did not name the extension, and keep them for that client's connection, so `settings()`, `enabled()` and `available()` see them until the client connects again. A server that answers method not found or invalid request counts as not advertising the extension there; any other failure is passed on and asked again next time.
+- `ChangeRequestsClient.discover()` and `ChangesFeed.discover()` read the server's settings from `server/discover` when `initialize` did not name the extension, and keep them for that client's connection, so `settings()`, `enabled()` and `available()` see them until the client connects again. `discover()` asks again once the answer is stale by its `ttlMs` (at once when it gives none). A server that answers with any JSON-RPC error, or an HTTP 404 or 405, counts as not advertising the extension there for the rest of the connection; a timeout (10 seconds by default) is passed on. An answer that is not complete is ignored.
 - `discoverSettings()` and `knownSettings()` do the same for any MCP client.
+- A server's settings count only when `kinds` is a nonempty list of strings (SEP section 1), at `initialize` too. An empty list used to give the model a submission tool with no kinds.
 
 **SEP**
 

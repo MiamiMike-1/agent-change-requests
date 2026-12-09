@@ -53,6 +53,16 @@ describe("installChangeRequests", () => {
     // The host's own capabilities are there too: the app registered a tool.
     expect(found.capabilities.tools).toBeDefined();
     expect(found._meta).toEqual({ "io.modelcontextprotocol/serverInfo": { name: "demo", version: "1.0.0" } });
+    // MCP's caching hints, which a discovery answer must carry.
+    expect([found.ttlMs, found.cacheScope]).toEqual([300_000, "private"]);
+    expect((await (await session({ discoverTtlMs: 0 })).call("server/discover")).ttlMs).toBe(0);
+  });
+
+  it("tells a client on a protocol version it does not speak which ones it does", async () => {
+    const { call } = await session();
+    const asking = (version: string) => call("server/discover", { _meta: { "io.modelcontextprotocol/protocolVersion": version } });
+    await expect(asking("2026-07-28")).rejects.toMatchObject({ code: -32022, data: { requested: "2026-07-28", supported: expect.arrayContaining([LATEST_PROTOCOL_VERSION]) } });
+    expect((await asking(LATEST_PROTOCOL_VERSION)).capabilities.extensions[EXT]).toBeDefined();
   });
 
   it("leaves a server/discover handler the host registered alone, and can be turned off", async () => {
@@ -63,6 +73,15 @@ describe("installChangeRequests", () => {
     const [a, b] = InMemoryTransport.createLinkedPair();
     await Promise.all([server.connect(a), client.connect(b)]);
     expect(await client.request({ method: "server/discover", params: {} } as never, ResultSchema)).toMatchObject({ own: true });
+
+    // A host that answers every unknown method with a fallback handler keeps that answer.
+    const viaFallback = new McpServer({ name: "demo", version: "1.0.0" });
+    viaFallback.server.fallbackRequestHandler = async () => ({ fallback: true }) as never;
+    installChangeRequests(viaFallback, { appName: "Demo", extensionId: EXT, getPrincipal: () => "user_a" });
+    const other = new Client({ name: "agent", version: "1.0.0" });
+    const [c, d] = InMemoryTransport.createLinkedPair();
+    await Promise.all([viaFallback.connect(c), other.connect(d)]);
+    expect(await other.request({ method: "server/discover", params: {} } as never, ResultSchema)).toMatchObject({ fallback: true });
 
     const { call } = await session({ discover: false });
     await expect(call("server/discover")).rejects.toThrow(/not found/i);

@@ -4,7 +4,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildSync } from "esbuild";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { FileChangesLedger } from "../src/changes.js";
 import { LedgerError, withFileLock, writePrivateJson } from "../src/json-file.js";
@@ -99,6 +99,30 @@ describe("file ledgers", () => {
     stale.requests["a"]!.confirmed = "fail";
     one.save(stale);
     expect(one.load().requests["a"]).toMatchObject({ status: "shipped", confirmed: "fail", ticket: "t" });
+  });
+
+  it("keeps a ticket a save sets to undefined, and a request named __proto__", () => {
+    const path = join(dir, "ledger.json");
+    const ledger = new FileLedger(path);
+    ledger.save({ requests: { a: entry("a", { ticket: "t" }) }, submissions: {} });
+    const data = ledger.load();
+    data.requests["a"]!.ticket = undefined;
+    ledger.save(data);
+    expect(ledger.load().requests["a"]?.ticket).toBe("t");
+
+    const odd = join(dir, "odd.json");
+    const requests = JSON.parse(`{"__proto__": ${JSON.stringify(entry("__proto__", { ticket: "p" }))}}`) as LedgerData["requests"];
+    new FileLedger(odd).save({ requests, submissions: {} });
+    expect(Object.hasOwn(new FileLedger(odd).load().requests, "__proto__")).toBe(true);
+  });
+
+  it.runIf(posix)("saves through a link whose ledger does not exist yet", () => {
+    const real = join(dir, "later.json");
+    const link = join(dir, "link.json");
+    symlinkSync(real, link);
+    new FileLedger(link).save({ requests: { a: entry("a") }, submissions: {} });
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(Object.keys(new FileLedger(real).load().requests)).toEqual(["a"]);
   });
 
   it("counts each snapshot's own submissions once, and never adds a count it did not load", () => {
@@ -247,6 +271,13 @@ describe("file ledgers", () => {
     new FileLedger(link).save({ requests: { b: entry("b") }, submissions: {} });
     expect(lstatSync(link).isSymbolicLink()).toBe(true);
     expect(Object.keys(new FileLedger(real).load().requests).sort()).toEqual(["a", "b"]);
+    // Set aside through the link: the link keeps pointing at the same place.
+    writeFileSync(real, "not json");
+    const viaLink = new FileLedger(link);
+    viaLink.load();
+    viaLink.save({ requests: { c: entry("c") }, submissions: {} });
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(Object.keys(new FileLedger(real).load().requests)).toEqual(["c"]);
     const lockFor = (name: string) => createHash("sha256").update(name.toLowerCase()).digest("hex");
     expect(lockFor("Ledger.json")).toBe(lockFor("ledger.json"));
   });
@@ -279,7 +310,7 @@ describe("file ledgers", () => {
       logLevel: "silent",
     });
     const script = `
-      const { FileLedger } = await import(${JSON.stringify("file://" + dist)});
+      const { FileLedger } = await import(${JSON.stringify(pathToFileURL(dist).href)});
       const [path, who] = process.argv.slice(1);
       const ledger = new FileLedger(path);
       for (let i = 0; i < 25; i++) {

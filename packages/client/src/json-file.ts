@@ -12,13 +12,14 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 /**
  * Thrown when a ledger file exists but cannot be read, cannot be written, or is held by
@@ -52,10 +53,16 @@ function guarded<T>(path: string, fn: () => T): T {
  * The file the ledger really is: a symbolic link is followed, so a link keeps pointing at
  * the same file after a save or a set-aside.
  */
-function target(path: string): string {
+function target(path: string, depth = 0): string {
   try {
     return realpathSync(path);
   } catch {
+    // A link whose file is missing (for example, set aside) still names that file.
+    try {
+      if (depth < 32 && lstatSync(path).isSymbolicLink()) return target(resolve(dirname(path), readlinkSync(path)), depth + 1);
+    } catch {
+      // Not there at all.
+    }
     return path;
   }
 }
@@ -91,6 +98,10 @@ interface Lock {
 }
 
 /**
+ * Lock files cannot stop a writer that pauses for longer than the stale limit between its
+ * last token check and its rename (a laptop sleeping at that instant, say); its rename can
+ * then replace the next writer's save. The window is a few microseconds.
+ *
  * Runs fn while holding `<dir>/.<hash>.lock`, created exclusively and holding a random
  * token. Another session waits up to five seconds. A lock older than thirty seconds is
  * taken to be left by a session that died, and removed; should that session still be
@@ -109,9 +120,12 @@ export function withFileLock<T>(path: string, fn: (lock: Lock) => T): T {
         const fd = openSync(lock, "wx", 0o600);
         try {
           writeFileSync(fd, token);
-        } finally {
+        } catch (error) {
           closeSync(fd);
+          rmSync(lock, { force: true });
+          throw error;
         }
+        closeSync(fd);
         return;
       } catch (error) {
         if (errno(error) !== "EEXIST") throw error;
@@ -193,15 +207,16 @@ export function readLocked(
   if (parsed && valid(parsed)) return parsed;
   const aside = `${file}.unreadable-${now().toISOString().replace(/[:.]/g, "-")}-${randomBytes(4).toString("hex")}`;
   guarded(path, () => {
+    // It may hold tickets, and a rename keeps the mode: make it private first, and leave it
+    // where it is if that fails (another account's file, say). target() followed any link,
+    // so this is the file itself.
     try {
+      chmodSync(file, 0o600);
       renameSync(file, aside);
     } catch (error) {
       if (errno(error) === "ENOENT") return;
       throw error;
     }
-    // It may hold tickets, and a rename keeps the old mode. target() followed any link,
-    // so this is the file itself.
-    if (lstatSync(aside).isFile()) chmodSync(aside, 0o600);
   });
   return undefined;
 }

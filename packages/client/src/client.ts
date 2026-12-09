@@ -66,9 +66,9 @@ export interface ChangeRequestsClientOptions extends ConsentOptions {
    * Called when the ledger fails (for a file ledger, a LedgerError) just after the server
    * has acted, so the call returns the server's answer instead of throwing; the ledger was
    * not updated. Tell the operator: the file may need its permissions fixed, or the disk
-   * may be full. An error thrown here is ignored.
+   * may be full. An error it throws, or a promise it rejects, is ignored.
    */
-  onLedgerError?: (error: Error) => void;
+  onLedgerError?: (error: Error) => void | Promise<void>;
   /** Name of the model-facing submission tool. Default file_change_request. */
   toolName?: string;
   /**
@@ -518,7 +518,10 @@ export class ChangeRequestsClient {
 
   /** Reads one request. Passes the ledger's ticket for a request filed anonymously. */
   async get(requestId: string): Promise<StatusObject> {
-    const ticket = this.ledger.load().requests[requestId]?.ticket;
+    return this.getWith(requestId, this.ledger.load().requests[requestId]?.ticket);
+  }
+
+  private async getWith(requestId: string, ticket: string | undefined): Promise<StatusObject> {
     const params: Record<string, unknown> = ticket ? { requestId, ticket } : { requestId };
     const status = (await this.call("changeRequests/get", params)) as unknown as StatusObject;
     this.remember([status]);
@@ -535,7 +538,8 @@ export class ChangeRequestsClient {
     const updated: StatusObject[] = [];
     for (const entry of Object.values(before.requests)) {
       if (!entry.ticket || TERMINAL_STATUSES.includes(entry.status)) continue;
-      const status = await this.get(entry.requestId);
+      // The ticket from the starting snapshot, so a ledger that fails mid-loop stops nothing.
+      const status = await this.getWith(entry.requestId, entry.ticket);
       if (status.status !== entry.status || status.updatedAt !== entry.updatedAt) updated.push(status);
     }
     const shipped = updated.filter((s) => s.status === "shipped" && s.resolution?.workaroundObsolete === true);
@@ -625,7 +629,16 @@ export class ChangeRequestsClient {
     const changes = this.announcedChanges(result);
     const unconfirmed = this.announcedUnconfirmed(result);
     const base = { updates, unconfirmed, changes, result, notice, confirmNotice, changesNotice, modelContent };
-    if (updates > 0 && this.enabled()) return { ...base, inbox: await this.checkInbox() };
+    if (updates > 0 && this.enabled()) {
+      // The tool call has been answered: a ledger that fails here must not lose that answer.
+      try {
+        return { ...base, inbox: await this.checkInbox() };
+      } catch (error) {
+        if (!(error instanceof LedgerError)) throw error;
+        this.ledgerFailed(error);
+        return base;
+      }
+    }
     return base;
   }
 
@@ -796,7 +809,9 @@ export class ChangeRequestsClient {
     note?: string,
     options: { initiatedBy?: InitiatedBy } = {},
   ): Promise<{ outcome: "pass" | "fail" | "not_evaluated"; tests: { index: number; outcome: TestOutcome }[]; status: StatusObject | null }> {
-    const entry = this.ledger.load().requests[requestId];
+    // Inside confirmShipped this follows earlier confirmations, so a failing ledger only
+    // means the tests come from the server.
+    const entry = this.afterCall(() => this.ledger.load().requests[requestId], undefined);
     // A later session, or another machine of the same principal, has no ledger entry: the
     // server returns the tests while the request waits for a check (SEP section 6). They
     // run under the same replay policy as the client's own.
@@ -850,7 +865,7 @@ export class ChangeRequestsClient {
     if (!this.enabled()) return [];
     const results: { requestId: string; outcome: "pass" | "fail" | "not_evaluated" | "no_tests" }[] = [];
     for (const status of await this.pendingVerification(options)) {
-      const known = this.ledger.load().requests[status.requestId]?.acceptanceTests ?? status.acceptanceTests ?? [];
+      const known = this.afterCall(() => this.ledger.load().requests[status.requestId]?.acceptanceTests, undefined) ?? status.acceptanceTests ?? [];
       if (known.length === 0) {
         results.push({ requestId: status.requestId, outcome: "no_tests" });
         continue;
@@ -978,7 +993,8 @@ export class ChangeRequestsClient {
   private ledgerFailed(error: unknown): Error {
     const err = error instanceof Error ? error : new Error(String(error));
     try {
-      this.options.onLedgerError?.(err);
+      const reported = this.options.onLedgerError?.(err);
+      if (reported && typeof reported.then === "function") reported.then(undefined, () => undefined);
     } catch {
       // The server's answer matters more than the report.
     }

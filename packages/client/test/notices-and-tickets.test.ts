@@ -153,7 +153,7 @@ describe("anonymous tickets", () => {
       }
     }
     const ledger = new FullDisk();
-    const { cr } = await setup({ anonymous: true, getPrincipal: () => null }, { onLedgerError: () => { throw new Error("log sink down"); } }, ledger);
+    const { cr } = await setup({ anonymous: true, getPrincipal: () => null }, { onLedgerError: () => Promise.reject(new Error("log sink down")) }, ledger);
     ledger.full = true;
     const filed = await cr.submit({ kind: "bug", title: "Totals are wrong", description: "The invoice total ignores tax." });
     if (!filed.submitted) throw new Error("not filed");
@@ -182,6 +182,11 @@ describe("anonymous tickets", () => {
     const withdrawn = await cr.withdraw(filed.result.requestId);
     expect(withdrawn.status).toBe("withdrawn");
     expect(errors).toHaveLength(1);
+
+    // A tool result announcing updates still comes back whole.
+    const seen = await cr.inspect({ content: [{ type: "text", text: "ok" }], _meta: { [EXT]: { updates: 1 } } });
+    expect(seen.inbox).toBeUndefined();
+    expect(errors.length).toBeGreaterThan(1);
 
     const tool = await cr.callSubmissionTool({ kind: "bug", title: "Other", description: "Another gap." });
     expect(tool.isError).toBe(true);

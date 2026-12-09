@@ -93,18 +93,18 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
  */
 export function mergeLedgers(disk: LedgerData, saving: LedgerData, base?: LedgerData): LedgerData {
   const requests: LedgerData["requests"] = { ...disk.requests };
+  const put = (id: string, entry: LedgerEntry) =>
+    Object.defineProperty(requests, id, { value: entry, enumerable: true, writable: true, configurable: true });
   for (const [id, entry] of Object.entries(saving.requests)) {
-    const old = disk.requests[id];
+    const old = Object.hasOwn(disk.requests, id) ? disk.requests[id] : undefined;
     const loaded = base?.requests[id];
-    if (!old || !loaded) {
-      requests[id] = { ...old, ...entry };
-      continue;
-    }
     const merged: Record<string, unknown> = { ...old };
     for (const [key, value] of Object.entries(entry)) {
-      if (!same(value, (loaded as unknown as Record<string, unknown>)[key])) merged[key] = value;
+      // undefined is an omitted field, as JSON would write it: the disk's value stays.
+      if (value === undefined) continue;
+      if (!old || !loaded || !same(value, (loaded as unknown as Record<string, unknown>)[key])) merged[key] = value;
     }
-    requests[id] = merged as unknown as LedgerEntry;
+    put(id, merged as unknown as LedgerEntry);
   }
   const submissions: LedgerData["submissions"] = { ...disk.submissions };
   for (const [day, count] of Object.entries(saving.submissions)) {

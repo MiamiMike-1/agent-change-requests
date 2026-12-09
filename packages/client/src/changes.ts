@@ -44,7 +44,7 @@ export class MemoryChangesLedger implements ChangesLedger {
 }
 
 const time = (e: ChangeEntry) => {
-  const t = e.publishedAt ? Date.parse(e.publishedAt) : NaN;
+  const t = typeof e.publishedAt === "string" ? Date.parse(e.publishedAt) : NaN;
   return Number.isNaN(t) ? -Infinity : t;
 };
 
@@ -73,7 +73,11 @@ export function mergeChangesLedgers(disk: ChangesLedgerData, saving: ChangesLedg
 }
 
 const isNotice = (e: unknown): e is ChangeEntry =>
-  !!e && typeof e === "object" && typeof (e as ChangeEntry).version === "string" && typeof (e as ChangeEntry).summary === "string";
+  !!e &&
+  typeof e === "object" &&
+  typeof (e as ChangeEntry).version === "string" &&
+  typeof (e as ChangeEntry).summary === "string" &&
+  ["string", "undefined"].includes(typeof (e as ChangeEntry).publishedAt);
 
 /** Whether a parsed file is a changes ledger; one that is not is set aside, not replaced. */
 function isChanges(d: Record<string, unknown>): boolean {

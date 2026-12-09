@@ -6,6 +6,7 @@ export {
   updateNoticeLine,
   changesNoticeLine,
   unconfirmedNoticeLine,
+  workaroundObsolete,
   type ChangeRequestsClientOptions,
   type ConsentOptions,
   type InboxCheck,

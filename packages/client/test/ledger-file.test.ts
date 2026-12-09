@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { buildSync } from "esbuild";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { FileChangesLedger } from "../src/changes.js";
+import { FileChangesLedger, mergeChangesLedgers } from "../src/changes.js";
 import { LedgerError, withFileLock, writePrivateJson } from "../src/json-file.js";
 import { FileLedger, type LedgerData, type LedgerEntry } from "../src/ledger.js";
 
@@ -123,6 +123,23 @@ describe("file ledgers", () => {
     new FileLedger(link).save({ requests: { a: entry("a") }, submissions: {} });
     expect(lstatSync(link).isSymbolicLink()).toBe(true);
     expect(Object.keys(new FileLedger(real).load().requests)).toEqual(["a"]);
+  });
+
+  it.runIf(posix)("follows a missing link's ../ from the folder it really is in", () => {
+    mkdirSync(join(dir, "nested", "child"), { recursive: true });
+    symlinkSync(join(dir, "nested", "child"), join(dir, "alias"));
+    symlinkSync("../ledger.json", join(dir, "nested", "child", "link.json"));
+    new FileLedger(join(dir, "alias", "link.json")).save({ requests: { a: entry("a") }, submissions: {} });
+    expect(existsSync(join(dir, "nested", "ledger.json"))).toBe(true);
+    expect(existsSync(join(dir, "ledger.json"))).toBe(false);
+  });
+
+  it("loads a changes ledger holding a notice with a null publishedAt", () => {
+    const path = join(dir, "changes.json");
+    writeFileSync(path, JSON.stringify({ lastVersion: "2", notices: [{ version: "2", type: "removed", summary: "x", breaking: true, publishedAt: null }] }));
+    const loaded = new FileChangesLedger(path).load();
+    expect(loaded.lastVersion).toBe("2");
+    expect(loaded.notices[0]!.publishedAt).toBe("");
   });
 
   it("counts each snapshot's own submissions once, and never adds a count it did not load", () => {
@@ -330,4 +347,20 @@ describe("file ledgers", () => {
     expect(data.submissions["d"]).toBe(100);
     expect(readdirSync(dir).filter((f) => f !== "ledger-bundle.mjs")).toEqual(["ledger.json"]);
   }, 30_000);
+});
+
+describe("mergeChangesLedgers", () => {
+  it("keeps one copy of a notice whose publishedAt is missing on one side and empty on the other", () => {
+    const notice = { version: "1.1.0", type: "deprecated", summary: "x" } as never;
+    const merged = mergeChangesLedgers({ notices: [{ ...(notice as object), publishedAt: "" } as never] }, { notices: [{ ...(notice as object), publishedAt: null } as never] });
+    expect(merged.notices).toHaveLength(1);
+  });
+
+  it("keeps one copy of a notice saved with its fields in another order", () => {
+    const merged = mergeChangesLedgers(
+      { notices: [{ version: "1.1.0", publishedAt: null, type: "deprecated", summary: "x" } as never] },
+      { notices: [{ summary: "x", type: "deprecated", version: "1.1.0" } as never] },
+    );
+    expect(merged.notices).toHaveLength(1);
+  });
 });

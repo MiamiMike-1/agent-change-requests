@@ -1,8 +1,9 @@
 /**
- * What the client remembers about its own requests, so a later session can find
- * them (SEP sections 7 and 11): the acceptance tests it sent (the server never returns
- * them), the workaround it is relying on, the last status it saw, and the daily count
- * behind the submission cap. Nothing in it is sent to the server.
+ * What the client remembers about its requests, so a later session can find them (SEP
+ * sections 7 and 11): the acceptance tests it sent (the server returns them only while a
+ * request waits for a check), the workaround it is relying on, the last status it saw,
+ * and the daily count behind the submission cap. Nothing in it is sent
+ * to the server, except a ticket, back to the server that issued it.
  */
 import { readJsonFile, readLocked, withFileLock, writePrivateJson } from "./json-file.js";
 import type { AcceptanceTest, Status, Target } from "./types.js";
@@ -25,8 +26,14 @@ export interface LedgerEntry {
   targetKey?: string;
   /** Identifies an exact retry of this request (kind, title, description, target). */
   fingerprint?: string;
-  /** The client's own verdict, once it has re-run its tests. */
+  /** A duplicate only: the status of the request it was merged into, when last read. */
+  originalStatus?: Status;
+  /** The latest verdict on this request the server reported (this client's or another session's), or this client's own. */
   confirmed?: "pass" | "fail";
+  /** The server answered not_found for this request's ticket: checkTickets stops reading it. */
+  unreadable?: boolean;
+  /** Counted against the daily cap, so a replay never counts it again. */
+  counted?: boolean;
 }
 
 export interface LedgerData {

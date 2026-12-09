@@ -57,13 +57,23 @@ function target(path: string, depth = 0): string {
   try {
     return realpathSync(path);
   } catch {
-    // A link whose file is missing (for example, set aside) still names that file.
+    // A link whose file is missing (for example, set aside) still names that file. Its
+    // folder is resolved for real first, so "../" in the link follows the folder it is in.
+    let link: string;
     try {
-      if (depth < 32 && lstatSync(path).isSymbolicLink()) return target(resolve(dirname(path), readlinkSync(path)), depth + 1);
+      if (!lstatSync(path).isSymbolicLink()) return path;
+      link = readlinkSync(path);
     } catch {
-      // Not there at all.
+      return path; // Not there at all.
     }
-    return path;
+    if (depth >= 32) throw new LedgerError(path, new Error("too many symbolic links"));
+    let dir = dirname(path);
+    try {
+      dir = realpathSync(dir);
+    } catch {
+      // A folder that does not exist yet.
+    }
+    return target(resolve(dir, link), depth + 1);
   }
 }
 
@@ -121,8 +131,13 @@ export function withFileLock<T>(path: string, fn: (lock: Lock) => T): T {
         try {
           writeFileSync(fd, token);
         } catch (error) {
-          closeSync(fd);
-          rmSync(lock, { force: true });
+          try {
+            closeSync(fd);
+          } finally {
+            // Nobody holds it: it holds nothing, or part of this attempt's own token.
+            const held = readLock(lock);
+            if (held !== undefined && token.startsWith(held)) rmSync(lock, { force: true });
+          }
           throw error;
         }
         closeSync(fd);
@@ -210,6 +225,8 @@ export function readLocked(
     // It may hold tickets, and a rename keeps the mode: make it private first, and leave it
     // where it is if that fails (another account's file, say). target() followed any link,
     // so this is the file itself.
+    // A file that cannot be renamed stays private: its old mode is never put back, since
+    // by then the path may name another file (swapped in through a link).
     try {
       chmodSync(file, 0o600);
       renameSync(file, aside);

@@ -57,8 +57,10 @@ const time = (e: ChangeEntry) => {
  */
 export function mergeChangesLedgers(disk: ChangesLedgerData, saving: ChangesLedgerData, base?: ChangesLedgerData): ChangesLedgerData {
   const seen = new Set<string>();
-  const notices = [...saving.notices, ...disk.notices].filter((e) => {
-    const key = JSON.stringify(e);
+  // A missing or null publishedAt is "" on both sides, so one notice is not kept twice.
+  const notices = [...saving.notices, ...disk.notices].map(normalNotice).filter((e) => {
+    // Keys sorted, so the same notice saved with its fields in another order is one.
+    const key = JSON.stringify(canonical(e));
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
@@ -72,12 +74,27 @@ export function mergeChangesLedgers(disk: ChangesLedgerData, saving: ChangesLedg
   return out;
 }
 
+/** The value with every object's keys sorted, for comparing saved JSON. */
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (!value || typeof value !== "object") return value;
+  // No prototype, so an own "__proto__" key stays a key.
+  const out: Record<string, unknown> = Object.create(null);
+  for (const key of Object.keys(value).sort()) out[key] = canonical((value as Record<string, unknown>)[key]);
+  return out;
+}
+
+function normalNotice(e: ChangeEntry): ChangeEntry {
+  return typeof e.publishedAt === "string" ? e : { ...e, publishedAt: "" };
+}
+
 const isNotice = (e: unknown): e is ChangeEntry =>
   !!e &&
   typeof e === "object" &&
   typeof (e as ChangeEntry).version === "string" &&
   typeof (e as ChangeEntry).summary === "string" &&
-  ["string", "undefined"].includes(typeof (e as ChangeEntry).publishedAt);
+  // 0.7.7 saved a null publishedAt a server sent; such a file still loads.
+  ((e as ChangeEntry).publishedAt == null || typeof (e as ChangeEntry).publishedAt === "string");
 
 /** Whether a parsed file is a changes ledger; one that is not is set aside, not replaced. */
 function isChanges(d: Record<string, unknown>): boolean {
@@ -88,7 +105,12 @@ function isChanges(d: Record<string, unknown>): boolean {
 
 function parseChanges(parsed: Record<string, unknown> | undefined): ChangesLedgerData {
   const notices = parsed?.["notices"];
-  const data: ChangesLedgerData = { notices: Array.isArray(notices) ? (notices as ChangeEntry[]) : [] };
+  // 0.7.7 could save a null publishedAt; it reads back as "" (no time), as the type allows.
+  const data: ChangesLedgerData = {
+    notices: Array.isArray(notices)
+      ? (notices as ChangeEntry[]).map((e) => (e.publishedAt == null ? { ...e, publishedAt: "" } : e))
+      : [],
+  };
   if (typeof parsed?.["lastVersion"] === "string") data.lastVersion = parsed["lastVersion"];
   return data;
 }

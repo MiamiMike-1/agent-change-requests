@@ -258,6 +258,27 @@ describe("safe replay (SEP section 11)", () => {
     expect(await later.confirmShipped()).toEqual([]);
   });
 
+  it("confirms from a later session whose ledger cannot be read at all", async () => {
+    const { client, service, requestId } = await shippedRequest();
+    const broken = new MemoryLedger();
+    broken.load = () => {
+      throw new Error("disk gone");
+    };
+    const errors: Error[] = [];
+    const later = new ChangeRequestsClient(client, {
+      extensionId: EXT,
+      serverName: "Invoices",
+      ledger: broken,
+      consent: true,
+      ephemeral: false,
+      trustReadOnlyHints: true,
+      onLedgerError: (e) => void errors.push(e),
+    });
+    expect(await later.confirmShipped()).toEqual([{ requestId, outcome: "pass" }]);
+    expect((await service.listAll()).items[0]!.confirmations.at(-1)).toMatchObject({ outcome: "pass", evidence: "replay" });
+    expect(errors.length).toBeGreaterThan(0);
+  });
+
   it("does not replay a tool call unless the host trusts the server's read-only hint", async () => {
     const { cr, service, requestId } = await shippedRequest();
     const result = await cr.retestAndConfirm(requestId);

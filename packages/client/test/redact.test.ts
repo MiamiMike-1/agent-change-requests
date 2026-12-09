@@ -70,3 +70,65 @@ describe("redaction", () => {
     expect(JSON.stringify(findings)).not.toContain("example.com");
   });
 });
+
+describe("local paths in other forms (client 0.8.0)", () => {
+  const clean = (description: string) => redactSubmission({ kind: "bug", title: "t", description }).params.description;
+
+  it("removes paths carried by app file links, shares, empty-host URIs and this machine's own host", () => {
+    expect(clean("open editor://file/home/dana/acme/src/app.ts:12 now")).toBe("open editor://<path> now");
+    expect(clean("see smb://fileserver/finance/q3.xlsx")).toBe("see smb://<path>");
+    expect(clean("see smb://user:pass@intranet/private-folder")).toBe("see smb://<path>");
+    expect(clean("a repo:///srv/acme/repo link")).toBe("a repo:///<path> link");
+    expect(clean("call http://localhost:3000/api/customers/acme")).toBe("call http://localhost:3000/<path>");
+    expect(clean("call http://127.0.0.1:3000/private-route")).toBe("call http://<ip>:3000/<path>");
+    expect(clean("call localhost:3000/api/customers/acme")).toBe("call localhost:3000/<path>");
+    expect(clean("dev server on ws://localhost:8080 is up")).toBe("dev server on ws://localhost:8080 is up");
+    expect(clean("but https://example.com/docs stays")).toBe("but https://example.com/docs stays");
+    expect(clean("server resources resource://invoices/2024/123 and repo://acme/widgets/issues/12 stay")).toBe(
+      "server resources resource://invoices/2024/123 and repo://acme/widgets/issues/12 stay",
+    );
+  });
+
+  it("leaves text it already cleaned as it is", () => {
+    for (const input of [
+      "open editor://file/home/dana/x.ts",
+      "see smb://fileserver/finance/q3.xlsx",
+      "a repo:///srv/acme/repo link",
+      "call http://localhost:3000/api/x",
+      'opened "file:///Users/dana/My Docs/plan.txt"',
+      "file:///Users/dana/plan.txt",
+      "C:/Users/dana/plan.txt",
+    ]) {
+      const once = clean(input);
+      expect(clean(once)).toBe(once);
+    }
+  });
+
+  it("redacts an app's own local schemes when given", () => {
+    const out = redactSubmission({ kind: "bug", title: "t", description: "see myeditor:open?path=/srv/acme/a.ts now" }, { localSchemes: ["myeditor"] });
+    expect(out.params.description).toBe("see myeditor:<path> now");
+  });
+
+  it("removes drive-letter paths written with forward slashes, not URI schemes", () => {
+    expect(clean("saved to C:/Users/dana/Documents/report.pdf today")).toBe("saved to <path> today");
+    expect(clean("https://example.com/a")).toBe("https://example.com/a");
+    expect(clean("Q:/A session, option c:/d")).toBe("Q:/A session, option c:/d");
+  });
+
+  it("removes a quoted file URI that holds spaces", () => {
+    expect(clean('opened "file:///Users/dana/My Documents/plan.txt" twice')).toBe('opened "file://<path>" twice');
+    expect(clean(`opened "file:///Users/dana/it's here/a.txt" twice`)).toBe('opened "file://<path>" twice');
+  });
+
+  it("runs the path rules over an identifier target name that holds a path, and leaves other names alone", () => {
+    const name = (type: string, value: string) =>
+      (redactSubmission({ kind: "bug", title: "t", description: "d", target: { type, name: value } }).params.target as { name: string }).name;
+    expect(name("tool", "/home/dana/bin/export.sh")).toBe("<path>");
+    expect(name("prompt", "C:\\Users\\dana\\prompts\\x")).toBe("<path>");
+    expect(name("tool", "file:read")).toBe("file:read");
+    expect(name("tool", "file:///home/dana/Acme Merger Docs/plan.txt")).toBe("file://<path>");
+    expect(name("tool", "list_invoices")).toBe("list_invoices");
+    expect(name("tool", "/fs/read")).toBe("/fs/read");
+    expect(name("resource", "file:///Users/dana/My Documents/a.txt")).toBe("file://<path>");
+  });
+});

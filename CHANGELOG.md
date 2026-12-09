@@ -1,5 +1,27 @@
 # Changelog
 
+## More local paths redacted, a salted target digest (December 9, 2026)
+
+**Client package 0.8.0**
+
+- Redaction removes local paths in more forms:
+  - network shares (`smb://`, `nfs://`, `afp://`, `cifs://`, credentials included), an app's link to a file on this machine (`<scheme>://file/…`), any URI with an empty host (`<scheme>:///…`), and any scheme an app names in the new `localSchemes` redaction option;
+  - the path of a URI on this machine's own host (`localhost`, `127.x.x.x`, `0.0.0.0`, `[::1]`, with or without a scheme); the host and port stay, so `ws://localhost:8080` is unchanged;
+  - drive-letter paths written with forward slashes (`C:/Users/…`; at least one folder, so a phrase like `a:/b` stays);
+  - a quoted `file:` URI that holds spaces (or an apostrophe).
+  Every new rule leaves text it already cleaned as it is, so a review hook that returns what it was shown is not redacted twice. Server resource URIs such as `resource://invoices/123` stay as they are.
+- The name of a tool, prompt or extension target that is a path (a drive, a home folder, three or more levels, a backslash, or a URI) now goes through the path rules as well as the other-servers check; a name like `/fs/read` stays. A `file:/` URI used as any target's name is replaced whole, spaces and all; a tool named `file:read` keeps its name.
+- The ledger's target digest (`targetKey`) is an HMAC keyed with a random salt stored in the ledger (`salt`), so precomputed tables of common paths do not work across ledgers. The salt sits in the same 0600 file, so it does not stop someone holding the file from testing guesses. The first salt saved wins when sessions race. When the ledger does not keep the salt (a custom ledger that saves only the fields it knows, or a failed write), the plain digest is used instead. Plain digests from earlier ledgers still match, for the duplicate check and for replays.
+
+**Demo**
+
+- The release script reads every page of open requests before shipping, so more than 50 open requests are all shipped.
+
+### Upgrading
+
+- `LedgerData` gains an optional `salt`. A custom `Ledger` should keep it like the other fields; one that does not keeps working with the plain digest.
+- A 0.7.x client writing the same ledger file drops the salt. Digests made with it then stop matching, and the next 0.8.0 submission makes a new one. Upgrade every client sharing a ledger together.
+
 ## onShipped once per shipment, and inbox adoption with limits (December 9, 2026)
 
 **Client package 0.7.9**

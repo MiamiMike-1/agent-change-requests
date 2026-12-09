@@ -10,7 +10,7 @@
  * - Re-runs its own acceptance tests, only when consent and the host's policy allow
  *   each call, and confirms the result with the kind of evidence it is.
  */
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { ClientCapabilities } from "@modelcontextprotocol/sdk/types.js";
 import { ResultSchema } from "@modelcontextprotocol/sdk/types.js";
@@ -516,10 +516,15 @@ function fingerprintOf(input: SubmitParams): string {
   return createHash("sha256").update([input.kind, norm(input.title), norm(input.description), target].join("\n")).digest("hex").slice(0, 32);
 }
 
-/** A digest of the target as the caller named it. The ledger keeps this, not a private name. */
-function targetKeyOf(target: SubmitParams["target"]): string | undefined {
+/**
+ * A digest of the target as the caller named it. The ledger keeps this, not a private
+ * name. Keyed with the ledger's salt, so a name cannot be found by hashing guesses; without
+ * a salt it is the plain digest that ledgers before 0.8.0 kept, still matched.
+ */
+function targetKeyOf(target: SubmitParams["target"], salt?: string): string | undefined {
   if (!target) return undefined;
-  return createHash("sha256").update([target.type, target.name ?? "", target.component ?? ""].join("\n")).digest("hex").slice(0, 32);
+  const text = [target.type, target.name ?? "", target.component ?? ""].join("\n");
+  return (salt ? createHmac("sha256", salt) : createHash("sha256")).update(text).digest("hex").slice(0, 32);
 }
 
 function sameTarget(a: SubmitParams["target"], b: LedgerEntry["target"]): boolean {
@@ -728,10 +733,15 @@ export class ChangeRequestsClient {
     // pointed out: two problems can share a tool, so the caller decides.
     const fingerprint = fingerprintOf(input);
     // Redaction may have changed the target the ledger holds, so match on its digest.
-    const targetKey = targetKeyOf(input.target);
+    const salt = input.target ? this.saltOf(data) : undefined;
+    const targetKey = targetKeyOf(input.target, salt);
+    const legacyKey = targetKeyOf(input.target);
     const open = await this.openRequests(
       data,
-      (e) => e.fingerprint === fingerprint || (targetKey !== undefined && e.targetKey === targetKey) || sameTarget(input.target, e.target),
+      (e) =>
+        e.fingerprint === fingerprint ||
+        (e.targetKey !== undefined && (e.targetKey === targetKey || e.targetKey === legacyKey)) ||
+        sameTarget(input.target, e.target),
     );
     const retry = open.find((o) => o.entry.fingerprint === fingerprint);
     if (retry) return { submitted: false, reason: "already_filed", requestId: retry.status.requestId, status: retry.status.status };
@@ -751,13 +761,18 @@ export class ChangeRequestsClient {
     // The digest the ledger keeps is of the target as named before redaction. A reviewer
     // who names another target has named it unredacted too, so the digest follows theirs.
     let filedTargetKey = targetKey;
+    // The plain digest too: a ledger from before 0.8.0 kept that one.
+    let filedLegacyKey = legacyKey;
     if (this.options.review && (this.options.reviewAll || findings.length > 0)) {
       const shown = params.target;
       const verdict = await this.options.review(params, findings);
       if (verdict === false) return { submitted: false, reason: "cancelled" };
       if (verdict !== true) {
         const same = (!shown && !verdict.target) || sameTarget(verdict.target, shown);
-        if (!same) filedTargetKey = targetKeyOf(verdict.target);
+        if (!same) {
+          filedTargetKey = targetKeyOf(verdict.target, salt ?? (verdict.target ? this.saltOf(data) : undefined));
+          filedLegacyKey = targetKeyOf(verdict.target);
+        }
         ({ params, findings } = redactSubmission(verdict, this.options.redaction));
       }
     }
@@ -805,7 +820,8 @@ export class ChangeRequestsClient {
         // told apart by what the server stored: only a digest this ledger kept can.
         ((!input.target && !params.target) ||
           sameTarget(input.target, params.target) ||
-          (!!filedTargetKey && own(data.requests, result.requestId)?.targetKey === filedTargetKey)));
+          (!!filedTargetKey &&
+            [filedTargetKey, filedLegacyKey].includes(own(data.requests, result.requestId)?.targetKey))));
 
     // The server has filed the request: a ledger that cannot be read now must not turn
     // that into a failure, or the caller loses the request id and ticket and files again.
@@ -1465,6 +1481,22 @@ export class ChangeRequestsClient {
   }
 
   /** This client's open requests that match, each checked against the server. */
+  /** The ledger's salt for target digests, made and saved on first use (or kept in memory when the ledger cannot be written). */
+  private saltOf(data: LedgerData): string | undefined {
+    if (data.salt) return data.salt;
+    try {
+      const salt = this.mutate((d) => (d.salt ||= randomBytes(16).toString("hex")));
+      // Only a salt the ledger kept: a digest keyed with one it dropped (a custom ledger
+      // that keeps only the fields it knows) would never match again. Else the plain digest.
+      if (this.ledger.load().salt !== salt) return undefined;
+      data.salt = salt;
+      return salt;
+    } catch {
+      // Not saved (a lock held too long, a read-only ledger): the plain digest.
+      return undefined;
+    }
+  }
+
   private async openRequests(data: LedgerData, match: (e: LedgerEntry) => boolean): Promise<{ entry: LedgerEntry; status: StatusObject }[]> {
     const isOpen = (s: Status) => !TERMINAL_STATUSES.includes(s);
     const out: { entry: LedgerEntry; status: StatusObject }[] = [];

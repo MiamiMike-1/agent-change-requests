@@ -50,6 +50,11 @@ export interface LedgerData {
   requests: Record<string, LedgerEntry>;
   /** Submissions per UTC day, for the client-side cap. */
   submissions: Record<string, number>;
+  /**
+   * A random key for this ledger's target digests (targetKey), so a private name cannot be
+   * found by hashing guesses. Made on the first submission with a target; never changed.
+   */
+  salt?: string;
 }
 
 export interface Ledger {
@@ -94,6 +99,8 @@ function parse(raw: Record<string, unknown> | undefined): LedgerData {
   return {
     requests: (isRecord(raw?.["requests"]) ? raw["requests"] : {}) as LedgerData["requests"],
     submissions: (isRecord(raw?.["submissions"]) ? raw["submissions"] : {}) as LedgerData["submissions"],
+    // Anything but a non-empty string is no salt (the plain digest), never a reason to set the file aside.
+    ...(typeof raw?.["salt"] === "string" && raw["salt"] !== "" ? { salt: raw["salt"] } : {}),
   };
 }
 
@@ -134,7 +141,9 @@ export function mergeLedgers(disk: LedgerData, saving: LedgerData, base?: Ledger
     const onDisk = disk.submissions[day] ?? 0;
     submissions[day] = base ? onDisk + Math.max(0, count - (base.submissions[day] ?? 0)) : Math.max(count, onDisk);
   }
-  return { requests, submissions };
+  // The first salt written stays: digests made with it must keep matching.
+  const salt = disk.salt || saving.salt || undefined;
+  return salt === undefined ? { requests, submissions } : { requests, submissions, salt };
 }
 
 /**

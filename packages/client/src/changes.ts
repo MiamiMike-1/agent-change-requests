@@ -57,7 +57,8 @@ const time = (e: ChangeEntry) => {
  */
 export function mergeChangesLedgers(disk: ChangesLedgerData, saving: ChangesLedgerData, base?: ChangesLedgerData): ChangesLedgerData {
   const seen = new Set<string>();
-  const notices = [...saving.notices, ...disk.notices].filter((e) => {
+  // A missing or null publishedAt is "" on both sides, so one notice is not kept twice.
+  const notices = [...saving.notices, ...disk.notices].map(normalNotice).filter((e) => {
     const key = JSON.stringify(e);
     if (seen.has(key)) return false;
     seen.add(key);
@@ -70,6 +71,10 @@ export function mergeChangesLedgers(disk: ChangesLedgerData, saving: ChangesLedg
   const lastVersion = changed ? saving.lastVersion ?? disk.lastVersion : disk.lastVersion ?? saving.lastVersion;
   if (lastVersion) out.lastVersion = lastVersion;
   return out;
+}
+
+function normalNotice(e: ChangeEntry): ChangeEntry {
+  return typeof e.publishedAt === "string" ? e : { ...e, publishedAt: "" };
 }
 
 const isNotice = (e: unknown): e is ChangeEntry =>

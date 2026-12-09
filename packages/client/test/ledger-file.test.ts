@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { buildSync } from "esbuild";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { FileChangesLedger } from "../src/changes.js";
+import { FileChangesLedger, mergeChangesLedgers } from "../src/changes.js";
 import { LedgerError, withFileLock, writePrivateJson } from "../src/json-file.js";
 import { FileLedger, type LedgerData, type LedgerEntry } from "../src/ledger.js";
 
@@ -347,4 +347,12 @@ describe("file ledgers", () => {
     expect(data.submissions["d"]).toBe(100);
     expect(readdirSync(dir).filter((f) => f !== "ledger-bundle.mjs")).toEqual(["ledger.json"]);
   }, 30_000);
+});
+
+describe("mergeChangesLedgers", () => {
+  it("keeps one copy of a notice whose publishedAt is missing on one side and empty on the other", () => {
+    const notice = { version: "1.1.0", type: "deprecated", summary: "x" } as never;
+    const merged = mergeChangesLedgers({ notices: [{ ...(notice as object), publishedAt: "" } as never] }, { notices: [{ ...(notice as object), publishedAt: null } as never] });
+    expect(merged.notices).toHaveLength(1);
+  });
 });

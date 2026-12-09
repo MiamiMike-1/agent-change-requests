@@ -406,6 +406,71 @@ describe("inbox and replays across sessions", () => {
     expect(cr.entries().map((e) => e.requestId).sort()).toEqual(["__proto__", "constructor"]);
   });
 
+  it("keeps a replay's newer status when the first answer arrives late, and counts once", async () => {
+    const { cr, service, client, ledger } = await setup();
+    // Hold back the first submit's answer until a replay of the same key has been recorded.
+    const call = client.request.bind(client);
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    let first = true;
+    client.request = (async (...args: Parameters<typeof call>) => {
+      const answer = await call(...args);
+      if (first && (args[0] as { method: string }).method === "changeRequests/submit") {
+        first = false;
+        await held;
+      }
+      return answer;
+    }) as typeof call;
+    const late = cr.submit({ ...gap, idempotencyKey: "key-late" });
+    await new Promise((r) => setTimeout(r, 20));
+    const [row] = (await service.listAll()).items;
+    await service.transition(row!.requestId, { status: "shipped", resolution: { availability: "all", workaroundObsolete: true } });
+    const replay = await cr.submit({ ...gap, idempotencyKey: "key-late" });
+    expect(replay).toMatchObject({ submitted: true, result: { replayed: true, status: "shipped" } });
+    release();
+    await late;
+    const data = ledger.load();
+    expect(Object.values(data.submissions)).toEqual([1]);
+    expect(data.requests[row!.requestId]).toMatchObject({ status: "shipped", workaroundObsolete: true });
+  });
+
+  it("gives onShipped a replay's refreshed entry, with its workaround and tests", async () => {
+    const seen: unknown[] = [];
+    const one = await setup();
+    const filed = await one.cr.submit({ ...gap, idempotencyKey: "key-6" });
+    if (!filed.submitted) throw new Error("not filed");
+    await one.service.transition(filed.result.requestId, { status: "shipped", resolution: { availability: "all", workaroundObsolete: true } });
+    const two = await setup({ service: one.service }, { onShipped: (_s, entry) => void seen.push(entry) });
+    await two.cr.submit({ ...gap, idempotencyKey: "key-6" });
+    expect(seen).toEqual([expect.objectContaining({ requestId: filed.result.requestId, workaround: gap.context.workaround, workaroundObsolete: true, status: "shipped" })]);
+  });
+
+  it("skips onShipped for a request adopted earlier and confirmed elsewhere since", async () => {
+    const first = await setup();
+    const filed = await first.cr.submit(gap);
+    if (!filed.submitted) throw new Error("not filed");
+    await first.service.transition(filed.result.requestId, { status: "triaged" });
+    const second = await setup({ service: first.service });
+    await second.cr.checkInbox();
+    await first.service.transition(filed.result.requestId, { status: "shipped", resolution: { availability: "all", workaroundObsolete: true } });
+    await first.cr.confirm({ requestId: filed.result.requestId, outcome: "pass", evidence: "replay" });
+    await second.cr.checkInbox();
+    expect(second.shipped).toEqual([]);
+    expect(second.cr.entries()).toEqual([expect.objectContaining({ status: "shipped", confirmed: "pass" })]);
+  });
+
+  it("drops inbox statuses without a string id or a known status", async () => {
+    const { cr, client } = await setup();
+    const call = client.request.bind(client);
+    client.request = (async (...args: Parameters<typeof call>) => {
+      if ((args[0] as { method: string }).method === "changeRequests/list")
+        return { requests: [{ requestId: 7, status: "shipped", updatedAt: "t" }, { requestId: "crq_odd", status: "exploded", updatedAt: "t" }] };
+      return call(...args);
+    }) as typeof call;
+    expect((await cr.checkInbox()).updated).toEqual([]);
+    expect(cr.entries()).toEqual([]);
+  });
+
   it("does not retire a workaround for a fix only the original's requester gets", () => {
     const dup = (availability: "all" | "requester"): StatusObject => ({
       requestId: "crq_dup",

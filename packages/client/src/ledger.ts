@@ -29,7 +29,7 @@ export interface LedgerEntry {
   fingerprint?: string;
   /** A duplicate only: the status of the request it was merged into, when last read. */
   originalStatus?: Status;
-  /** The client's own verdict, once it has re-run its tests. */
+  /** The latest verdict on this request the server reported (this client's or another session's), or this client's own. */
   confirmed?: "pass" | "fail";
 }
 

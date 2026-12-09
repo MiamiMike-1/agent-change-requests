@@ -13,9 +13,9 @@
 - Status objects in a `list()` page without a string `requestId` or with an unknown `status` are dropped, and are never recorded in the ledger.
 - Fixes to 0.7.7:
   - `onLedgerError` is typed `(error) => void` again, so a reporter such as `(e) => errors.push(e)` type-checks; a promise (or any thenable) it returns is still caught.
-  - `retestAndConfirm()` and `confirmShipped()` use the ticket and tests they already have, and never read the ledger again before confirming, so a ledger that fails (while tests run, or from the start) no longer stops the confirmation; `inspect()` returns the tool result when any ledger (not only a file ledger) fails to load.
-  - A changes ledger holding a notice with a null `publishedAt` loads again instead of being set aside; the value reads back as `""` (no time), so it stays a string, and a save no longer keeps such a notice twice.
-  - A missing ledger reached through a symbolic link is resolved from the folder the link really is in, and a chain of more than 32 links throws `LedgerError` instead of replacing the last link. A file that cannot be set aside keeps its mode; a lock whose token could not be written is removed only while it is still empty.
+  - `retestAndConfirm()` and `confirmShipped()` use the ticket and tests they already have, and read the ledger at most once more for a ticket before the tests run, so a ledger that fails (while tests run, or from the start) no longer stops the confirmation; `inspect()` returns the tool result when any ledger (not only a file ledger) fails to load.
+  - A changes ledger holding a notice with a null `publishedAt` loads again instead of being set aside; the value reads back as `""` (no time), so it stays a string, and a save no longer keeps such a notice twice, whatever order its fields were saved in.
+  - A missing ledger reached through a symbolic link is resolved from the folder the link really is in, and a chain of more than 32 links throws `LedgerError` instead of replacing the last link. A file that cannot be set aside keeps its mode (restored only after the client's own chmod worked, so a file swapped in through a link is never widened); a lock whose token could not be written is removed only while it is still empty.
 
 ### Upgrading
 

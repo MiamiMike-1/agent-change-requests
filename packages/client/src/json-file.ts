@@ -227,8 +227,11 @@ export function readLocked(
     // so this is the file itself.
     let mode: number | undefined;
     try {
-      mode = statSync(file).mode & 0o777;
+      const before = statSync(file).mode & 0o777;
       chmodSync(file, 0o600);
+      // Restored only after a chmod that worked, so a failed one never changes a file
+      // swapped in since (through a link) to a wider mode.
+      mode = before;
       renameSync(file, aside);
     } catch (error) {
       if (errno(error) === "ENOENT") return;

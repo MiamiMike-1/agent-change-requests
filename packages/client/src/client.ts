@@ -637,6 +637,8 @@ export class ChangeRequestsClient {
         // The ticket the server just returned is the one that works.
         if (result.ticket) existing.ticket = result.ticket;
         if (filedTargetKey && !existing.targetKey) existing.targetKey = filedTargetKey;
+        // An entry adopted from the inbox has no workaround: the one this call names fills it.
+        if (!existing.workaround && input.context?.workaround) existing.workaround = input.context.workaround;
         // An entry adopted from the inbox was never counted as this client's submission.
         if (!existing.fingerprint) {
           fresh.submissions[day] = (fresh.submissions[day] ?? 0) + 1;
@@ -1028,10 +1030,11 @@ export class ChangeRequestsClient {
     // A later session, or another machine of the same principal, has no ledger entry: the
     // server returns the tests while the request waits for a check (SEP section 6). They
     // run under the same replay policy as the client's own.
+    // A ledger that failed once may read now: an anonymous request needs its ticket. One
+    // that fails again is reported and the call goes on without one.
+    const ticket = entry ? entry.ticket : this.afterCall(() => own(this.ledger.load().requests, requestId)?.ticket, undefined);
     let tests = entry?.acceptanceTests ?? inboxTests ?? [];
-    // The ledger is not read again: one that failed above would fail the call here, after
-    // the tests ran. Without an entry there is no ticket to pass.
-    if (tests.length === 0) tests = (await this.getWith(requestId, entry?.ticket)).acceptanceTests ?? [];
+    if (tests.length === 0) tests = (await this.getWith(requestId, ticket)).acceptanceTests ?? [];
     if (tests.length === 0) throw new Error("No acceptance tests recorded for this request. Call confirm() with your own outcome.");
     const readOnly = await this.readOnlyTools();
     const runs: { index: number; outcome: TestOutcome; reasons: string[] }[] = [];
@@ -1065,7 +1068,7 @@ export class ChangeRequestsClient {
     if (text) params.note = text.slice(0, 1000);
     // The ticket read at the start: tests may have run for a while, and the ledger is not
     // read again before confirming.
-    return { outcome, tests: results, status: await this.confirmWith(params, entry?.ticket) };
+    return { outcome, tests: results, status: await this.confirmWith(params, ticket) };
   }
 
   /**

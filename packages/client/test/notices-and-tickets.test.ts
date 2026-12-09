@@ -256,6 +256,24 @@ describe("anonymous tickets", () => {
     expect(cr.entries().find((e) => e.requestId === second.result.requestId)?.originalStatus).toBe("received");
   });
 
+  it("confirms an anonymous request when the ledger fails once, using the ticket it reads next", async () => {
+    const ledger = new MemoryLedger();
+    const { cr, service } = await setup({ anonymous: true, getPrincipal: () => null }, { replayPolicy: () => true }, ledger);
+    const filed = await cr.submit({ ...gap, acceptanceTests: [{ call: { method: "tools/call", params: { name: "list_invoices", arguments: {} } } }] });
+    if (!filed.submitted) throw new Error("not filed");
+    await service.transition(filed.result.requestId, { status: "shipped", resolution: { availability: "all" } });
+    const load = ledger.load.bind(ledger);
+    let failures = 1;
+    ledger.load = () => {
+      if (failures-- > 0) throw new Error("busy");
+      return load();
+    };
+    // The first read fails, so the tests come from the server and need the ticket.
+    const result = await cr.retestAndConfirm(filed.result.requestId);
+    expect(result.outcome).toBe("pass");
+    expect((await service.listAll()).items[0]!.confirmations).toHaveLength(1);
+  });
+
   it("fails as before when no ticket could be read", async () => {
     const ledger = new MemoryLedger();
     const { cr } = await setup({ anonymous: true, getPrincipal: () => null }, {}, ledger);
@@ -358,6 +376,7 @@ describe("inbox and replays across sessions", () => {
     expect(two.cr.entries().map((e) => e.requestId)).toEqual([filed.result.requestId]);
     await two.cr.submit({ ...gap, idempotencyKey: "key-4" });
     expect(Object.values(two.ledger.load().submissions)).toEqual([1]);
+    expect(two.ledger.load().requests[filed.result.requestId]).toMatchObject({ workaround: gap.context.workaround });
   });
 
   it("tells the host when a replay finds the request has shipped", async () => {

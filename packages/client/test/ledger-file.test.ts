@@ -355,4 +355,12 @@ describe("mergeChangesLedgers", () => {
     const merged = mergeChangesLedgers({ notices: [{ ...(notice as object), publishedAt: "" } as never] }, { notices: [{ ...(notice as object), publishedAt: null } as never] });
     expect(merged.notices).toHaveLength(1);
   });
+
+  it("keeps one copy of a notice saved with its fields in another order", () => {
+    const merged = mergeChangesLedgers(
+      { notices: [{ version: "1.1.0", publishedAt: null, type: "deprecated", summary: "x" } as never] },
+      { notices: [{ summary: "x", type: "deprecated", version: "1.1.0" } as never] },
+    );
+    expect(merged.notices).toHaveLength(1);
+  });
 });

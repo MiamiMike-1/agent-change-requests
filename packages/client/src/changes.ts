@@ -59,7 +59,8 @@ export function mergeChangesLedgers(disk: ChangesLedgerData, saving: ChangesLedg
   const seen = new Set<string>();
   // A missing or null publishedAt is "" on both sides, so one notice is not kept twice.
   const notices = [...saving.notices, ...disk.notices].map(normalNotice).filter((e) => {
-    const key = JSON.stringify(e);
+    // Keys sorted, so the same notice saved with its fields in another order is one.
+    const key = JSON.stringify(canonical(e));
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
@@ -70,6 +71,15 @@ export function mergeChangesLedgers(disk: ChangesLedgerData, saving: ChangesLedg
   const changed = !base || saving.lastVersion !== base.lastVersion;
   const lastVersion = changed ? saving.lastVersion ?? disk.lastVersion : disk.lastVersion ?? saving.lastVersion;
   if (lastVersion) out.lastVersion = lastVersion;
+  return out;
+}
+
+/** The value with every object's keys sorted, for comparing saved JSON. */
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (!value || typeof value !== "object") return value;
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(value).sort()) out[key] = canonical((value as Record<string, unknown>)[key]);
   return out;
 }
 

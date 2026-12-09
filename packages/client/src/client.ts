@@ -867,7 +867,14 @@ export class ChangeRequestsClient {
       const notRecorded = this.ledgerFailed(error);
       // Nothing can be recorded, so a shipment the replay's read found (which may have
       // cleared the server's notice) is reported now, as best this call knows it.
-      const known = own(data.requests, result.requestId);
+      // Read again if it can be: a read since this submit loaded may hold a claim on it now.
+      let latest = data;
+      try {
+        latest = this.ledger.load();
+      } catch {
+        // Unreadable: go by what this submit loaded.
+      }
+      const known = own(latest.requests, result.requestId);
       const id = result.requestId;
       if (
         current &&

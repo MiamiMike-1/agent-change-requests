@@ -89,7 +89,12 @@ function isChanges(d: Record<string, unknown>): boolean {
 
 function parseChanges(parsed: Record<string, unknown> | undefined): ChangesLedgerData {
   const notices = parsed?.["notices"];
-  const data: ChangesLedgerData = { notices: Array.isArray(notices) ? (notices as ChangeEntry[]) : [] };
+  // 0.7.7 could save a null publishedAt; it reads back as "" (no time), as the type allows.
+  const data: ChangesLedgerData = {
+    notices: Array.isArray(notices)
+      ? (notices as ChangeEntry[]).map((e) => (e.publishedAt == null ? { ...e, publishedAt: "" } : e))
+      : [],
+  };
   if (typeof parsed?.["lastVersion"] === "string") data.lastVersion = parsed["lastVersion"];
   return data;
 }

@@ -11,9 +11,9 @@
 - A submission the server answers as `replayed` (an `idempotencyKey` used before) that the ledger already recorded is not counted against the daily cap again. If it has shipped since, `onShipped` is called, the ticket the server returned replaces the stored one, and the submission tool tells the model it was already filed. The client reads where the request stands now and returns that status, `duplicateOf` and `demand`; the ledger keeps what it recorded when the request was filed. A replay the ledger never recorded (the first answer was lost) is recorded and counted.
 - `checkTickets()` still rejects when no request could be read at all (a dropped connection, say), so a host that retries on failure keeps doing so. A request adopted from the inbox that was already confirmed elsewhere is recorded with its verdict and not passed to `onShipped`.
 - Fixes to 0.7.7:
-  - `onLedgerError` is typed `(error) => void` again, so a reporter such as `(e) => errors.push(e)` type-checks; a promise it returns is still caught.
+  - `onLedgerError` is typed `(error) => void` again, so a reporter such as `(e) => errors.push(e)` type-checks; a promise (or any thenable) it returns is still caught.
   - `retestAndConfirm()` and `confirmShipped()` use the ticket and tests they already have, so a ledger that fails while tests run no longer stops the confirmation; `inspect()` returns the tool result when any ledger (not only a file ledger) fails to load.
-  - A changes ledger holding a notice with a null `publishedAt` loads again instead of being set aside.
+  - A changes ledger holding a notice with a null `publishedAt` loads again instead of being set aside; the value reads back as `""` (no time), so it stays a string.
   - A missing ledger reached through a symbolic link is resolved from the folder the link really is in, and a chain of more than 32 links throws `LedgerError` instead of replacing the last link. A file that cannot be set aside keeps its mode; a lock whose token could not be written is removed only while it is still empty.
 
 ### Upgrading

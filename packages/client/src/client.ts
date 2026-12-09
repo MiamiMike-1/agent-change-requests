@@ -612,6 +612,11 @@ export class ChangeRequestsClient {
         if (current) record(existing, current);
         // The ticket the server just returned is the one that works.
         if (typeof result.ticket === "string") existing.ticket = result.ticket;
+        // An entry adopted from the inbox was never counted as this client's submission.
+        if (!existing.fingerprint) {
+          fresh.submissions[day] = (fresh.submissions[day] ?? 0) + 1;
+          existing.fingerprint = fingerprint;
+        }
         this.ledger.save(fresh);
         // This read may have cleared the server's update notice: report a shipment here.
         if (current && !wasObsolete && obsoletes(current)) shippedNow = { status: current, entry: existing };
@@ -1153,7 +1158,8 @@ export class ChangeRequestsClient {
     try {
       // An async reporter (allowed by the void type) may reject: never let that go unhandled.
       const reported: unknown = this.options.onLedgerError?.(err);
-      if (reported instanceof Promise) reported.then(undefined, () => undefined);
+      // Any thenable, from any realm.
+      if (reported && typeof (reported as PromiseLike<unknown>).then === "function") Promise.resolve(reported).then(undefined, () => undefined);
     } catch {
       // The server's answer matters more than the report.
     }

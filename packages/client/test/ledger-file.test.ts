@@ -137,7 +137,9 @@ describe("file ledgers", () => {
   it("loads a changes ledger holding a notice with a null publishedAt", () => {
     const path = join(dir, "changes.json");
     writeFileSync(path, JSON.stringify({ lastVersion: "2", notices: [{ version: "2", type: "removed", summary: "x", breaking: true, publishedAt: null }] }));
-    expect(new FileChangesLedger(path).load().lastVersion).toBe("2");
+    const loaded = new FileChangesLedger(path).load();
+    expect(loaded.lastVersion).toBe("2");
+    expect(loaded.notices[0]!.publishedAt).toBe("");
   });
 
   it("counts each snapshot's own submissions once, and never adds a count it did not load", () => {

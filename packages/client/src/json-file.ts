@@ -134,8 +134,9 @@ export function withFileLock<T>(path: string, fn: (lock: Lock) => T): T {
           try {
             closeSync(fd);
           } finally {
-            // Nobody can hold this lock yet: it is empty, and only a token makes it held.
-            if (readLock(lock) === "") rmSync(lock, { force: true });
+            // Nobody holds it: it holds nothing, or part of this attempt's own token.
+            const held = readLock(lock);
+            if (held !== undefined && token.startsWith(held)) rmSync(lock, { force: true });
           }
           throw error;
         }

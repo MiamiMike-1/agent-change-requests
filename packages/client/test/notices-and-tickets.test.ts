@@ -348,6 +348,18 @@ describe("inbox and replays across sessions", () => {
     expect(data.requests[filed.result.requestId]).toMatchObject({ status: "triaged", workaround: gap.context.workaround, title: gap.title });
   });
 
+  it("counts a replay of a request this ledger only adopted from the inbox", async () => {
+    const one = await setup();
+    const filed = await one.cr.submit({ ...gap, idempotencyKey: "key-4" });
+    if (!filed.submitted) throw new Error("not filed");
+    await one.service.transition(filed.result.requestId, { status: "triaged" });
+    const two = await setup({ service: one.service });
+    await two.cr.checkInbox();
+    expect(two.cr.entries().map((e) => e.requestId)).toEqual([filed.result.requestId]);
+    await two.cr.submit({ ...gap, idempotencyKey: "key-4" });
+    expect(Object.values(two.ledger.load().submissions)).toEqual([1]);
+  });
+
   it("tells the host when a replay finds the request has shipped", async () => {
     const { cr, service, shipped } = await setup();
     const filed = await cr.submit({ ...gap, idempotencyKey: "key-3" });

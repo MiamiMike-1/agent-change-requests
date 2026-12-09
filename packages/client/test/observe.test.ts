@@ -185,6 +185,33 @@ describe("onShipped, once per shipment (client 0.7.9)", () => {
     expect(ledger.load().requests[id]!.shipReported).toBe(true);
   });
 
+  it("does not report again from a writable read while a read-only one is still reporting", async () => {
+    class Flaky extends MemoryLedger {
+      locked = false;
+      override save(data: Parameters<MemoryLedger["save"]>[0]): void {
+        if (this.locked) throw new Error("read-only");
+        super.save(data);
+      }
+    }
+    const ledger = new Flaky();
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((r) => (release = r));
+    const seen: string[] = [];
+    const { cr, service } = await setup({ onShipped: async (s) => void (await gate, seen.push(s.requestId)), onLedgerError: () => undefined }, {}, ledger);
+    const id = await file(cr);
+    await service.transition(id, shippedFix);
+    ledger.locked = true;
+    const first = cr.get(id);
+    await new Promise((r) => setTimeout(r, 10));
+    ledger.locked = false;
+    const second = cr.get(id);
+    await new Promise((r) => setTimeout(r, 10));
+    release();
+    await Promise.all([first, second]);
+    await cr.get(id);
+    expect(seen).toEqual([id]);
+  });
+
   it("leaves a report another session owes for a session without onShipped", async () => {
     const path = join(mkdtempSync(join(tmpdir(), "acr-observe-")), "ledger.json");
     let fail = true;

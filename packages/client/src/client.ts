@@ -863,14 +863,21 @@ export class ChangeRequestsClient {
       // Nothing can be recorded, so a shipment the replay's read found (which may have
       // cleared the server's notice) is reported now, as best this call knows it.
       const known = own(data.requests, result.requestId);
-      if (current && obsoletes(current) && !(known && reported(known))) {
+      const id = result.requestId;
+      if (current && obsoletes(current) && !(known && reported(known)) && !this.reportedHere.has(id) && !this.claimingHere.has(id)) {
         const entry: LedgerEntry = known ? { ...known } : entryFrom(current);
         record(entry, current);
         const ticket = ticketOf(result) ?? known?.ticket;
         if (ticket) entry.ticket = ticket;
         const workaround = known?.workaround ?? (sameDraft ? input.context?.workaround : undefined);
         if (workaround) entry.workaround = workaround;
-        await this.reportShipped({ status: current, entry });
+        // The same once-per-process guard as a read of a ledger that cannot be written.
+        this.claimingHere.add(id);
+        try {
+          if (await this.reportShipped({ status: current, entry })) this.reportedHere.add(id);
+        } finally {
+          this.claimingHere.delete(id);
+        }
       }
       return { submitted: true, result, findings, notRecorded };
     }
@@ -881,12 +888,13 @@ export class ChangeRequestsClient {
   }
 
   /** onShipped for a shipment a submit found; its failure never fails the submit. */
-  private async reportShipped(shipped: { status: StatusObject; entry: LedgerEntry } | undefined): Promise<void> {
-    if (!shipped) return;
+  private async reportShipped(shipped: { status: StatusObject; entry: LedgerEntry }): Promise<boolean> {
     try {
       await this.options.onShipped?.(shipped.status, shipped.entry);
+      return true;
     } catch {
       // The server has answered; the host's callback failing is the host's to log.
+      return false;
     }
   }
 
@@ -1598,6 +1606,8 @@ export class ChangeRequestsClient {
       entry.shipReported = true;
       return undefined;
     }
+    // Being reported here from such a read right now: leave it to that call.
+    if (this.claimingHere.has(status.requestId)) return undefined;
     if (claimHeld(prior, now.getTime())) return undefined;
     if (!this.options.onShipped) {
       // No one here to tell. A report another session still owes stays owed.

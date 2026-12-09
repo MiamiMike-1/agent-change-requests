@@ -192,7 +192,7 @@ function record(entry: LedgerEntry, status: StatusObject): void {
 function entryFrom(status: StatusObject): LedgerEntry {
   const entry: LedgerEntry = {
     requestId: status.requestId,
-    title: status.title ?? status.requestId,
+    title: typeof status.title === "string" ? status.title : status.requestId,
     status: status.status,
     // When it was filed, if the server says; else the last change is the best known.
     submittedAt: status.stages?.["requested"] ?? status.updatedAt,
@@ -533,10 +533,14 @@ export class ChangeRequestsClient {
   private readonly options: ChangeRequestsClientOptions;
   private readonly ledger: Ledger;
   private readonly now: () => Date;
-  /** Shipments this process reported, so a ledger that cannot be written does not mean reporting them on every read. */
+  /** Shipments this client reported, so a ledger that cannot be written does not mean reporting them on every read. */
   private readonly reportedHere = new Set<string>();
-  /** Shipments claimed in this process only and being reported now, so a concurrent read does not report them too. */
-  private readonly claimingHere = new Set<string>();
+  /**
+   * Shipments this client claimed without the ledger (it could not be written) and is
+   * reporting now: when, and the claim id a writable read stored for it meanwhile. A claim
+   * older than CLAIM_MS is free again, as a ledger claim is.
+   */
+  private readonly claimingHere = new Map<string, { at: number; claimId?: string }>();
   private serverToolNames: Promise<Set<string>> | null = null;
 
   constructor(client: Client, options: ChangeRequestsClientOptions) {
@@ -866,36 +870,21 @@ export class ChangeRequestsClient {
     } catch (error) {
       const notRecorded = this.ledgerFailed(error);
       // Nothing can be recorded, so a shipment the replay's read found (which may have
-      // cleared the server's notice) is reported now, as best this call knows it.
-      // Read again if it can be: a read since this submit loaded may hold a claim on it now.
-      let latest = data;
-      try {
-        latest = this.ledger.load();
-      } catch {
-        // Unreadable: go by what this submit loaded.
-      }
-      const known = own(latest.requests, result.requestId);
-      const id = result.requestId;
-      if (
-        current &&
-        obsoletes(current) &&
-        !(known && (reported(known) || claimHeld(known, this.now().getTime()))) &&
-        !this.reportedHere.has(id) &&
-        !this.claimingHere.has(id)
-      ) {
-        const entry: LedgerEntry = known ? { ...known } : entryFrom(current);
-        record(entry, current);
-        const ticket = ticketOf(result) ?? known?.ticket;
+      // cleared the server's notice) is reported as a read of an unwritable ledger is.
+      // Another session holding the lock is left to report it.
+      if (current && !lockContention(error)) {
+        const entry = entryFrom(current);
+        const ticket = ticketOf(result);
         if (ticket) entry.ticket = ticket;
-        const workaround = known?.workaround ?? (sameDraft ? input.context?.workaround : undefined);
-        if (workaround) entry.workaround = workaround;
-        // The same once-per-process guard as a read of a ledger that cannot be written.
-        this.claimingHere.add(id);
+        if (sameDraft && input.context?.workaround) entry.workaround = input.context.workaround;
+        let claims: Claim[] = [];
         try {
-          if (await this.reportShipped({ status: current, entry })) this.reportedHere.add(id);
-        } finally {
-          this.claimingHere.delete(id);
+          claims = this.claimLocally([current], entry);
+        } catch {
+          // Not even readable: the failure was reported already.
         }
+        // The host's callback failing never fails the submit.
+        await this.report(claims);
       }
       return { submitted: true, result, findings, notRecorded };
     }
@@ -903,17 +892,6 @@ export class ChangeRequestsClient {
     // is, which reports a shipment once. The host's callback failing never fails the submit.
     if (current) await this.remember([current]);
     return { submitted: true, result, findings };
-  }
-
-  /** onShipped for a shipment a submit found; its failure never fails the submit. */
-  private async reportShipped(shipped: { status: StatusObject; entry: LedgerEntry }): Promise<boolean> {
-    try {
-      await this.options.onShipped?.(shipped.status, shipped.entry);
-      return true;
-    } catch {
-      // The server has answered; the host's callback failing is the host's to log.
-      return false;
-    }
   }
 
   /** Reads one request. Passes the ledger's ticket for a request filed anonymously. */
@@ -1639,15 +1617,18 @@ export class ChangeRequestsClient {
     // Reported here while the ledger could not be written: record that, without a second call.
     if (this.reportedHere.has(status.requestId)) {
       entry.shipReported = true;
+      entry.shipClaimedAt = "";
       return undefined;
     }
     // Being reported here from such a read right now: leave it to that call, holding a
     // claim for it, so other sessions wait and a failure here is offered again once the
     // claim lapses (an unset mark would read as reported).
-    if (this.claimingHere.has(status.requestId)) {
+    const local = this.localHeld(status.requestId, now.getTime()) ? this.claimingHere.get(status.requestId) : undefined;
+    if (local) {
+      local.claimId ??= randomUUID();
       entry.shipReported = false;
-      entry.shipClaimedAt = now.toISOString();
-      entry.shipClaimId = randomUUID();
+      entry.shipClaimedAt = new Date(local.at).toISOString();
+      entry.shipClaimId = local.claimId;
       return undefined;
     }
     if (claimHeld(prior, now.getTime())) return undefined;
@@ -1662,18 +1643,30 @@ export class ChangeRequestsClient {
     return { status, entry: structuredClone(entry) };
   }
 
-  /** Claims from a ledger that can be read but not written, each reported once by this process. */
-  private claimLocally(statuses: StatusObject[]): Claim[] {
+  /** Whether this client is reporting a shipment it claimed without the ledger, and the claim has not lapsed. */
+  private localHeld(id: string, now: number): boolean {
+    const held = this.claimingHere.get(id);
+    if (held && now - held.at < CLAIM_MS) return true;
+    this.claimingHere.delete(id);
+    return false;
+  }
+
+  /**
+   * Claims from a ledger that can be read but not written, each reported at most once by
+   * this client (a new client, or a process started again, may report it again). missing
+   * is the entry to use for a request the ledger lacks (a replayed submit's own).
+   */
+  private claimLocally(statuses: StatusObject[], missing?: LedgerEntry): Claim[] {
     const data = this.ledger.load();
     const now = this.now();
     const claims: Claim[] = [];
     for (const status of statuses) {
-      if (!validStatus(status) || this.reportedHere.has(status.requestId) || this.claimingHere.has(status.requestId)) continue;
-      const entry = own(data.requests, status.requestId);
+      if (!validStatus(status) || this.reportedHere.has(status.requestId) || this.localHeld(status.requestId, now.getTime())) continue;
+      const entry = own(data.requests, status.requestId) ?? (missing?.requestId === status.requestId ? missing : undefined);
       if (!entry || stale(entry, status)) continue;
       const claim = this.claimFor(entry, status, now);
       if (!claim) continue;
-      this.claimingHere.add(status.requestId);
+      this.claimingHere.set(status.requestId, { at: now.getTime() });
       claims.push({ ...claim, local: true });
     }
     return claims;
@@ -1699,8 +1692,25 @@ export class ChangeRequestsClient {
       }
       if (ok) this.reportedHere.add(id);
       if (claim.local) {
-        // Released either way: a failed one is tried again on a later read.
+        // Released either way: a failed one is tried again on a later read. If the ledger
+        // can be written again, record the outcome there too, so another client or a
+        // restart does not report it again.
+        const claimId = this.claimingHere.get(id)?.claimId;
         this.claimingHere.delete(id);
+        try {
+          this.mutate((data) => {
+            const entry = own(data.requests, id);
+            if (!entry || entry.shipReported === true) return;
+            if (ok) {
+              entry.shipReported = true;
+              entry.shipClaimedAt = "";
+            } else if (claimId && entry.shipClaimId === claimId) {
+              entry.shipClaimedAt = "";
+            }
+          });
+        } catch {
+          // Still not writable: reportedHere keeps it from being reported again here.
+        }
         continue;
       }
       this.afterCall(
@@ -1739,7 +1749,8 @@ export class ChangeRequestsClient {
     if (this.ledger.update) {
       // A dry run on an unlocked read first: a change that changes nothing takes no lock,
       // so a ledger in a folder this client can only read still serves reads.
-      const probe = this.ledger.load();
+      // A copy: a custom ledger's load() may hand back its own object.
+      const probe = structuredClone(this.ledger.load());
       const before = JSON.stringify(probe);
       const out = fn(probe);
       if (JSON.stringify(probe) === before) return out;

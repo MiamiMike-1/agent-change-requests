@@ -223,12 +223,87 @@ describe("onShipped, once per shipment (client 0.7.9)", () => {
     await cr.get(id);
     release();
     await first;
-    // The deferring read holds a claim for it, so it is offered again once that lapses.
+    // The failed report released the claim the deferring read stored, so the next read offers it again.
     await cr.get(id);
-    expect(seen).toEqual([]);
+    expect(seen).toEqual([id]);
     clock += 11 * 60_000;
     await cr.get(id);
     expect(seen).toEqual([id]);
+  });
+
+  it("records a report made while the ledger could not be written, so a new client does not repeat it", async () => {
+    class Flaky extends MemoryLedger {
+      locked = false;
+      override save(data: Parameters<MemoryLedger["save"]>[0]): void {
+        if (this.locked) throw new Error("read-only");
+        super.save(data);
+      }
+    }
+    const ledger = new Flaky();
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((r) => (release = r));
+    const seen: string[] = [];
+    const one = await setup({ onShipped: async (s) => void (await gate, seen.push(s.requestId)), onLedgerError: () => undefined }, {}, ledger);
+    const id = await file(one.cr);
+    await one.service.transition(id, shippedFix);
+    ledger.locked = true;
+    const read = one.cr.get(id);
+    await new Promise((r) => setTimeout(r, 10));
+    ledger.locked = false;
+    release();
+    await read;
+    expect(ledger.load().requests[id]!.shipReported).toBe(true);
+    const two = await setup({}, { service: one.service } as never, ledger);
+    await two.cr.get(id);
+    expect([...seen, ...two.shipped]).toEqual([id]);
+  });
+
+  it("lets a local claim lapse when its callback never settles", async () => {
+    class ReadOnly extends MemoryLedger {
+      locked = false;
+      override save(data: Parameters<MemoryLedger["save"]>[0]): void {
+        if (this.locked) throw new Error("read-only");
+        super.save(data);
+      }
+    }
+    const ledger = new ReadOnly();
+    let clock = Date.now();
+    let calls = 0;
+    const { cr, service } = await setup(
+      { onShipped: () => (++calls === 1 ? new Promise<void>(() => undefined) : undefined), onLedgerError: () => undefined, now: () => new Date(clock) },
+      {},
+      ledger,
+    );
+    const id = await file(cr);
+    await service.transition(id, shippedFix);
+    ledger.locked = true;
+    void cr.get(id);
+    await new Promise((r) => setTimeout(r, 10));
+    await cr.get(id);
+    expect(calls).toBe(1);
+    clock += 11 * 60_000;
+    await cr.get(id);
+    expect(calls).toBe(2);
+  });
+
+  it("works with a custom ledger whose load() returns its own object", async () => {
+    class Shared extends MemoryLedger {
+      private store = super.load();
+      override load() {
+        return this.store;
+      }
+      override save(data: ReturnType<MemoryLedger["load"]>) {
+        this.store = data;
+      }
+      update<T>(fn: (data: ReturnType<MemoryLedger["load"]>) => T): T {
+        return fn(this.store);
+      }
+    }
+    const { cr, service, shipped } = await setup({}, {}, new Shared());
+    const id = await file(cr);
+    await service.transition(id, shippedFix);
+    await cr.get(id);
+    expect(shipped).toEqual([id]);
   });
 
   it("leaves a shipment to the session holding the lock instead of reporting it from a stale read", async () => {
@@ -470,6 +545,22 @@ describe("inbox adoption (adoptFromInbox)", () => {
     await two.cr.checkInbox();
     await two.cr.checkInbox();
     expect(asked).toEqual([mine]);
+  });
+
+  it("adopts a request whose title is not a string under its id, without losing the page", async () => {
+    const one = await setup({ dailyCap: 0 });
+    const odd = await file(one.cr, 1);
+    const fine = await file(one.cr, 2);
+    const two = await setup({ adoptFromInbox: true }, { service: one.service } as never);
+    const call = two.client.request.bind(two.client);
+    two.client.request = (async (...args: Parameters<typeof call>) => {
+      const answer = (await call(...args)) as { requests?: StatusObject[] };
+      if ((args[0] as { method: string }).method !== "changeRequests/list") return answer;
+      return { ...answer, requests: answer.requests!.map((r) => (r.requestId === odd ? { ...r, title: { length: 201 } } : r)) };
+    }) as typeof call;
+    await two.cr.checkInbox();
+    const titles = Object.fromEntries(two.cr.entries().map((e) => [e.requestId, e.title]));
+    expect(titles).toEqual({ [odd]: odd, [fine]: "Gap 2" });
   });
 
   it("counts a replay of an adopted request as this client's submission once", async () => {

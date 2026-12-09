@@ -14,7 +14,8 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { ResultSchema } from "@modelcontextprotocol/sdk/types.js";
-import type { ChangeEntry, ChangesPage, ChangesQuery, ServerSettings } from "./types.js";
+import { discoverSettings, knownSettings } from "./discover.js";
+import type { ChangeEntry, ChangesPage, ChangesQuery } from "./types.js";
 
 const CLIENT_CAPABILITIES_META_KEY = "io.modelcontextprotocol/clientCapabilities";
 
@@ -120,11 +121,17 @@ export class ChangesFeed {
     this.ledger = options.ledger ?? new MemoryChangesLedger();
   }
 
-  /** True when the server advertises the extension with changes: true. */
+  /**
+   * True when the server advertises the extension with changes: true, at initialize or in
+   * an earlier discover().
+   */
   available(): boolean {
-    const extensions = (this.client.getServerCapabilities() as { extensions?: Record<string, unknown> } | undefined)?.extensions;
-    const settings = extensions?.[this.options.extensionId] as ServerSettings | undefined;
-    return Boolean(settings && Array.isArray(settings.kinds) && settings.changes === true);
+    return knownSettings(this.client, this.options.extensionId)?.changes === true;
+  }
+
+  /** Asks server/discover when initialize did not name the extension. Then as available(). */
+  async discover(): Promise<boolean> {
+    return (await discoverSettings(this.client, this.options.extensionId))?.changes === true;
   }
 
   /** One page of changeRequests/changes. */

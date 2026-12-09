@@ -16,6 +16,7 @@ import type { ClientCapabilities } from "@modelcontextprotocol/sdk/types.js";
 import { ResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { runAcceptanceTest } from "./acceptance.js";
 import { CHANGES_NOTICE_LINE } from "./changes.js";
+import { discoverSettings, knownSettings } from "./discover.js";
 import { MemoryLedger, type Ledger, type LedgerData, type LedgerEntry } from "./ledger.js";
 import { redactSubmission, type RedactOptions, type RedactionFinding } from "./redact.js";
 import {
@@ -265,7 +266,6 @@ export class ChangeRequestsClient {
     this.now = options.now ?? (() => new Date());
   }
 
-  /** The server's settings for the extension, or null when it does not advertise it. */
   /**
    * The revision of the extension the server says it implements (SEP section 1), or null
    * when the server does not advertise the extension or predates specVersion. Pass it as
@@ -275,10 +275,20 @@ export class ChangeRequestsClient {
     return this.settings()?.specVersion ?? null;
   }
 
+  /**
+   * The server's settings for the extension: from initialize, or from an earlier
+   * discover(). Null when neither names it.
+   */
   settings(): ServerSettings | null {
-    const extensions = (this.client.getServerCapabilities() as { extensions?: Record<string, unknown> } | undefined)?.extensions;
-    const settings = extensions?.[this.extensionId] as ServerSettings | undefined;
-    return settings && Array.isArray(settings.kinds) ? settings : null;
+    return knownSettings(this.client, this.extensionId);
+  }
+
+  /**
+   * Asks server/discover for the server's settings when initialize did not name the
+   * extension, and keeps the answer, so settings() and enabled() see it from then on.
+   */
+  async discover(): Promise<ServerSettings | null> {
+    return discoverSettings(this.client, this.extensionId);
   }
 
   /** Consent given, not ephemeral, and the server supports the extension. */

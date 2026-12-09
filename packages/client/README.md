@@ -123,6 +123,10 @@ The server's status object does not return the acceptance tests or the target, a
 
 It is a safety net, not a guarantee. When the client cannot verify that a request is clean, give it a `review` hook (and `reviewAll: true` to review every request).
 
+## Settings from server/discover
+
+`settings()` reads the server's settings from `initialize`. When a server names the extension only in its `server/discover` answer, call `discover()` (on `ChangeRequestsClient` or `ChangesFeed`). The answer is kept for the connection while it is fresh by its `ttlMs`, so `settings()`, `enabled()` and `available()` see it, and `discover()` asks again once it is stale. A server that answers `server/discover` with any JSON-RPC error, or an HTTP 404 or 405, counts as not advertising the extension there. A timeout is passed on.
+
 ## Not in this version
 
 - Events subscriptions. The inbox covers the return path; push delivery comes with an Events client.

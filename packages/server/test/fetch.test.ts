@@ -50,6 +50,18 @@ describe("changeRequestsFetchHandler", () => {
     expect(((await got.json()) as { result: { status: string } }).result.status).toBe("declined");
   });
 
+  it("answers server/discover with no initialize first, on a protocol version it speaks", async () => {
+    const { handler } = endpoint();
+    const discover = { jsonrpc: "2.0", id: 1, method: "server/discover", params: {} };
+    const found = await post(handler, discover, { "mcp-protocol-version": "2025-11-25" });
+    expect(found.status).toBe(200);
+    const { result } = (await found.json()) as { result: { capabilities: { extensions: Record<string, { anonymous: boolean }> } } };
+    expect(result.capabilities.extensions[EXT]).toMatchObject({ anonymous: true });
+    // A client on a newer protocol is turned away by the SDK's transport before the handler
+    // runs, and falls back to initialize.
+    expect((await post(handler, discover, { "mcp-protocol-version": "2026-07-28" })).status).toBe(400);
+  });
+
   it("works with the relay's endpoint sink through a full MCP client", async () => {
     const { handler, service } = endpoint();
     const realFetch = globalThis.fetch;

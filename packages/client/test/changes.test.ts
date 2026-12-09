@@ -3,7 +3,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { describe, expect, it } from "vitest";
-import { ChangesFeed, MemoryChangesLedger, changesCount, type ChangeEntry } from "../src/index.js";
+import { ChangeRequestsClient, ChangesFeed, MemoryChangesLedger, MemoryLedger, changesCount, discoverSettings, knownSettings, type ChangeEntry } from "../src/index.js";
+import { McpError } from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
 
 const EXT = "com.example/change-requests";
 
@@ -78,5 +80,96 @@ describe("ChangesFeed", () => {
     const { feed } = await setup({}, "1.0.0", false);
     expect(feed.available()).toBe(false);
     expect((await feed.callTool({})).isError).toBe(true);
+  });
+});
+
+describe("server/discover", () => {
+  const settings = { kinds: ["bug"], acceptanceTests: false, events: false, anonymous: false, changes: true };
+  // A server that names the extension only in its server/discover answer, as a server on
+  // a newer protocol may. answer() gives the result, or throws to send an error.
+  async function connect(answer: (() => unknown) | null = () => ({ capabilities: { extensions: { [EXT]: settings } } })) {
+    const server = new McpServer({ name: "newer", version: "1.0.0" });
+    let asked = 0;
+    if (answer) {
+      server.server.setRequestHandler(z.object({ method: z.literal("server/discover"), params: z.any().optional() }), async () => {
+        asked += 1;
+        return { supportedVersions: ["2025-11-25"], ...(answer() as object) } as never;
+      });
+    }
+    const client = new Client({ name: "agent", version: "1.0.0" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(a), client.connect(b)]);
+    return { client, asked: () => asked };
+  }
+  const wrap = (client: Client) => new ChangeRequestsClient(client, { extensionId: EXT, ledger: new MemoryLedger(), consent: true, ephemeral: false });
+
+  it("reads the settings from server/discover when initialize did not name them, and keeps them while fresh", async () => {
+    const { client, asked } = await connect(() => ({ capabilities: { extensions: { [EXT]: settings } }, ttlMs: 60_000 }));
+    const cr = wrap(client);
+    const feed = new ChangesFeed(client, { extensionId: EXT });
+    expect(cr.settings()).toBeNull();
+    expect(feed.available()).toBe(false);
+    expect(await cr.discover()).toMatchObject({ kinds: ["bug"] });
+    // Kept for this connection: both readers see it, and a fresh answer is not asked for again.
+    expect(cr.settings()).toMatchObject({ kinds: ["bug"] });
+    expect(feed.available()).toBe(true);
+    expect(await feed.discover()).toBe(true);
+    expect(asked()).toBe(1);
+  });
+
+  it("asks again once the answer is stale, as an answer without ttlMs is at once", async () => {
+    let offered = true;
+    const { client, asked } = await connect(() => ({ capabilities: { extensions: offered ? { [EXT]: settings } : {} } }));
+    expect(await discoverSettings(client, EXT)).not.toBeNull();
+    offered = false;
+    expect(await discoverSettings(client, EXT)).toBeNull();
+    expect(knownSettings(client, EXT)).toBeNull();
+    expect(asked()).toBe(2);
+  });
+
+  it("forgets what server/discover said when the client connects again", async () => {
+    const { client } = await connect();
+    const cr = wrap(client);
+    expect(await cr.discover()).not.toBeNull();
+    await client.close();
+    const other = new McpServer({ name: "older", version: "1.0.0" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await Promise.all([other.connect(a), client.connect(b)]);
+    expect(cr.settings()).toBeNull();
+    expect(await cr.discover()).toBeNull();
+  });
+
+  it("keeps both answers when two extensions are discovered at once", async () => {
+    const { client } = await connect(() => ({ capabilities: { extensions: { [EXT]: settings } }, ttlMs: 60_000 }));
+    const [mine, theirs] = await Promise.all([discoverSettings(client, EXT), discoverSettings(client, "com.example/other")]);
+    expect([mine?.kinds, theirs]).toEqual([["bug"], null]);
+    expect(knownSettings(client, EXT)).toMatchObject({ kinds: ["bug"] });
+  });
+
+  it("treats a server without server/discover, or one that answers with any error, as not advertising it", async () => {
+    const none = await connect(null);
+    expect(await wrap(none.client).discover()).toBeNull();
+    expect(wrap(none.client).enabled()).toBe(false);
+    const refusing = await connect(() => {
+      throw new McpError(-32602, "Unknown params.");
+    });
+    expect(await discoverSettings(refusing.client, EXT)).toBeNull();
+    // Kept for the connection: it is not asked again.
+    expect(await discoverSettings(refusing.client, EXT)).toBeNull();
+    expect(refusing.asked()).toBe(1);
+    // JSON-RPC lets a server use codes of its own, positive ones included.
+    const own = await connect(() => {
+      throw new McpError(1, "Not here.");
+    });
+    expect(await discoverSettings(own.client, EXT)).toBeNull();
+  });
+
+  it("ignores an answer that is not complete, or names no kinds", async () => {
+    const pending = await connect(() => ({ resultType: "input_required", capabilities: { extensions: { [EXT]: settings } } }));
+    expect(await discoverSettings(pending.client, EXT)).toBeNull();
+    const empty = await connect(() => ({ capabilities: { extensions: { [EXT]: { ...settings, kinds: [] } } } }));
+    expect(await discoverSettings(empty.client, EXT)).toBeNull();
+    const odd = await connect(() => ({ capabilities: { extensions: { [EXT]: { ...settings, kinds: [5, null] } } } }));
+    expect(await discoverSettings(odd.client, EXT)).toBeNull();
   });
 });

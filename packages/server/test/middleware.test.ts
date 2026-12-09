@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { ResultSchema } from "@modelcontextprotocol/sdk/types.js";
+import { LATEST_PROTOCOL_VERSION, ResultSchema } from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
 import { SPEC_VERSION } from "../src/types.js";
 import { describe, expect, it } from "vitest";
 import { installChangeRequests, type ChangeRequestsOptions } from "../src/middleware.js";
@@ -41,6 +42,49 @@ describe("installChangeRequests", () => {
       specVersion: SPEC_VERSION,
       policyUri: "https://example.com/policy",
     });
+  });
+
+  it("answers server/discover with what initialize advertises, the extension included", async () => {
+    const { client, call } = await session({ policyUri: "https://example.com/policy" });
+    const found = await call("server/discover");
+    expect(found.resultType).toBe("complete");
+    expect(found.supportedVersions).toContain(LATEST_PROTOCOL_VERSION);
+    expect(found.capabilities.extensions[EXT]).toEqual((client.getServerCapabilities() as any).extensions[EXT]);
+    // The host's own capabilities are there too: the app registered a tool.
+    expect(found.capabilities.tools).toBeDefined();
+    expect(found._meta).toEqual({ "io.modelcontextprotocol/serverInfo": { name: "demo", version: "1.0.0" } });
+    // MCP's caching hints, which a discovery answer must carry.
+    expect([found.ttlMs, found.cacheScope]).toEqual([300_000, "private"]);
+    expect((await (await session({ discoverTtlMs: 0 })).call("server/discover")).ttlMs).toBe(0);
+  });
+
+  it("tells a client on a protocol version it does not speak which ones it does", async () => {
+    const { call } = await session();
+    const asking = (version: string) => call("server/discover", { _meta: { "io.modelcontextprotocol/protocolVersion": version } });
+    await expect(asking("2026-07-28")).rejects.toMatchObject({ code: -32022, data: { requested: "2026-07-28", supported: expect.arrayContaining([LATEST_PROTOCOL_VERSION]) } });
+    expect((await asking(LATEST_PROTOCOL_VERSION)).capabilities.extensions[EXT]).toBeDefined();
+  });
+
+  it("leaves a server/discover handler the host registered alone, and can be turned off", async () => {
+    const server = new McpServer({ name: "demo", version: "1.0.0" });
+    server.server.setRequestHandler(z.object({ method: z.literal("server/discover"), params: z.any().optional() }), async () => ({ own: true }) as never);
+    installChangeRequests(server, { appName: "Demo", extensionId: EXT, getPrincipal: () => "user_a" });
+    const client = new Client({ name: "agent", version: "1.0.0" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(a), client.connect(b)]);
+    expect(await client.request({ method: "server/discover", params: {} } as never, ResultSchema)).toMatchObject({ own: true });
+
+    // A host that answers every unknown method with a fallback handler keeps that answer.
+    const viaFallback = new McpServer({ name: "demo", version: "1.0.0" });
+    viaFallback.server.fallbackRequestHandler = async () => ({ fallback: true }) as never;
+    installChangeRequests(viaFallback, { appName: "Demo", extensionId: EXT, getPrincipal: () => "user_a" });
+    const other = new Client({ name: "agent", version: "1.0.0" });
+    const [c, d] = InMemoryTransport.createLinkedPair();
+    await Promise.all([viaFallback.connect(c), other.connect(d)]);
+    expect(await other.request({ method: "server/discover", params: {} } as never, ResultSchema)).toMatchObject({ fallback: true });
+
+    const { call } = await session({ discover: false });
+    await expect(call("server/discover")).rejects.toThrow(/not found/i);
   });
 
   it("answers the five methods and puts the update count in _meta", async () => {

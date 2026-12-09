@@ -14,7 +14,7 @@
  *   and hides the submit tool from clients that do (Backward Compatibility).
  */
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { McpError } from "@modelcontextprotocol/sdk/types.js";
+import { McpError, SUPPORTED_PROTOCOL_VERSIONS } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { isChangeRequestError } from "./errors.js";
 import { registerChangeRequestTools, withUpdateNotice, type CallInfo, type McpAdapterOptions } from "./mcp.js";
@@ -29,6 +29,21 @@ export const CLIENT_CAPABILITIES_META_KEY = "io.modelcontextprotocol/clientCapab
 
 /** The event type name from SEP section 8. */
 export const CHANGE_REQUEST_UPDATED = "changeRequest.updated";
+
+/** The MCP method a client calls to learn a server's versions and capabilities. */
+export const DISCOVER_METHOD = "server/discover";
+
+/** How long a client may treat the server/discover answer as fresh, by default. */
+export const DISCOVER_TTL_MS = 300_000;
+
+/** Where a request names its protocol version (MCP 2026-07-28). */
+export const PROTOCOL_VERSION_META_KEY = "io.modelcontextprotocol/protocolVersion";
+
+/** MCP's error code for a protocol version the server does not support. */
+export const UNSUPPORTED_PROTOCOL_VERSION = -32022;
+
+/** Where a discovery result names the server (MCP's server/discover). */
+export const SERVER_INFO_META_KEY = "io.modelcontextprotocol/serverInfo";
 
 export const METHODS = {
   submit: "changeRequests/submit",
@@ -116,6 +131,16 @@ export interface ChangeRequestsOptions extends Omit<ServiceOptions, "store"> {
   legacyTools?: boolean;
   /** Add the update notice to every tool registered after this call. Default true. */
   noticeOnAllTools?: boolean;
+  /**
+   * Answer server/discover (SEP section 1) when the server does not answer it already.
+   * Default true. The MCP SDK this package builds on has no handler of its own for it yet.
+   */
+  discover?: boolean;
+  /**
+   * How long, in milliseconds, a client may treat the server/discover answer as fresh
+   * (MCP caching, ttlMs). Default 300000, five minutes.
+   */
+  discoverTtlMs?: number;
   /** Extra text for the legacy submit tool's description. */
   submitGuidance?: string;
   timeZone?: string;
@@ -310,6 +335,37 @@ export function installChangeRequests(server: McpServer, options: ChangeRequests
     }
   }
 
+  // ---- Discovery -------------------------------------------------------------
+
+  // MCP's server/discover answers with what initialize would: the protocol versions, the
+  // capabilities (this extension's settings among them) and the server's name. Over stdio,
+  // in memory, and in the stateless fetch handler it answers before initialize. The
+  // versions are the SDK's own: a client asking for a newer one gets MCP's unsupported
+  // version error, which lists them, and falls back to initialize. Over HTTP, the SDK's
+  // transport refuses such a client's version header before the handler runs.
+  if (options.discover !== false) {
+    // A host that answers it already, with its own handler or with a fallback handler
+    // that takes every method without one, keeps its answer.
+    const handlers = (low as unknown as { _requestHandlers?: Map<string, unknown> })._requestHandlers;
+    // Without the SDK's handler map in sight, it cannot tell whether the SDK answers it
+    // itself, so it leaves the method alone.
+    if (handlers && !handlers.has(DISCOVER_METHOD) && !low.fallbackRequestHandler) {
+      const ttl = options.discoverTtlMs;
+      const ttlMs = typeof ttl === "number" && Number.isFinite(ttl) && ttl >= 0 ? Math.floor(ttl) : DISCOVER_TTL_MS;
+      low.setRequestHandler(requestSchema(DISCOVER_METHOD), async (request) => {
+        // A client on a protocol version this server does not speak (MCP 2026-07-28 and
+        // later name it in _meta) is told which ones it does, and falls back to initialize.
+        const meta = request.params?._meta as Record<string, unknown> | undefined;
+        const requested = meta?.[PROTOCOL_VERSION_META_KEY];
+        const supported = [...SUPPORTED_PROTOCOL_VERSIONS];
+        if (requested !== undefined && !(typeof requested === "string" && supported.includes(requested))) {
+          throw new McpError(UNSUPPORTED_PROTOCOL_VERSION, "Unsupported protocol version.", { supported, requested });
+        }
+        return discoveryResult(low, ttlMs);
+      });
+    }
+  }
+
   if (options.noticeOnAllTools !== false) {
     const register = server.registerTool.bind(server);
     server.registerTool = ((name: string, config: unknown, callback: (...args: unknown[]) => unknown) =>
@@ -322,4 +378,28 @@ export function installChangeRequests(server: McpServer, options: ChangeRequests
     withUpdateNotice: (handler) => withUpdateNotice(adapter, handler),
     clientSupports,
   };
+}
+
+/**
+ * The server/discover answer, read when the call arrives so it holds every capability
+ * registered by then, the host's own included. The SDK keeps these fields private.
+ */
+function discoveryResult(low: McpServer["server"], ttlMs: number): Record<string, unknown> {
+  const inner = low as unknown as {
+    _capabilities?: Record<string, unknown>;
+    _serverInfo?: { name: string; version: string };
+    _instructions?: string;
+  };
+  const result: Record<string, unknown> = {
+    resultType: "complete",
+    supportedVersions: [...SUPPORTED_PROTOCOL_VERSIONS],
+    capabilities: structuredClone(inner._capabilities ?? {}),
+    // MCP's caching hints, which a discovery answer must carry. Private, because a host
+    // may register different capabilities for different callers.
+    ttlMs,
+    cacheScope: "private",
+  };
+  if (inner._serverInfo) result._meta = { [SERVER_INFO_META_KEY]: { ...inner._serverInfo } };
+  if (inner._instructions) result.instructions = inner._instructions;
+  return result;
 }

@@ -70,3 +70,35 @@ describe("redaction", () => {
     expect(JSON.stringify(findings)).not.toContain("example.com");
   });
 });
+
+describe("local paths in other forms (client 0.8.0)", () => {
+  const clean = (description: string) => redactSubmission({ kind: "bug", title: "t", description }).params.description;
+
+  it("removes paths carried by editor links, shares and this machine's own host", () => {
+    expect(clean("open vscode://file/home/dana/acme/src/app.ts:12 now")).toBe("open vscode://<path> now");
+    expect(clean("see smb://fileserver/finance/q3.xlsx")).toBe("see smb://<path>");
+    expect(clean("from resource://localhost/C:/Users/dana/x")).toBe("from resource://<path>");
+    expect(clean("a repo:///srv/acme/repo link")).toBe("a repo://<path> link");
+    expect(clean("call http://localhost:3000/api/customers/acme")).toBe("call http://localhost/<path>");
+    expect(clean("but https://example.com/docs stays")).toBe("but https://example.com/docs stays");
+  });
+
+  it("removes drive-letter paths written with forward slashes, not URI schemes", () => {
+    expect(clean("saved to C:/Users/dana/Documents/report.pdf today")).toBe("saved to <path> today");
+    expect(clean("https://example.com/a")).toBe("https://example.com/a");
+  });
+
+  it("removes a quoted file URI that holds spaces", () => {
+    expect(clean('opened "file:///Users/dana/My Documents/plan.txt" twice')).toBe('opened "file://<path>" twice');
+  });
+
+  it("runs the path rules over an identifier target name that holds a path, and leaves other names alone", () => {
+    const name = (type: string, value: string) =>
+      (redactSubmission({ kind: "bug", title: "t", description: "d", target: { type, name: value } }).params.target as { name: string }).name;
+    expect(name("tool", "/home/dana/bin/export.sh")).toBe("<path>");
+    expect(name("prompt", "C:\\Users\\dana\\prompts\\x")).toBe("<path>");
+    expect(name("tool", "file:read")).toBe("file:read");
+    expect(name("tool", "list_invoices")).toBe("list_invoices");
+    expect(name("resource", "file:///Users/dana/My Documents/a.txt")).toBe("file://<path>");
+  });
+});

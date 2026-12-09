@@ -33,8 +33,25 @@ export const DEFAULT_RULES: readonly RedactionRule[] = [
   { name: "email", pattern: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, replacement: "<email>" },
   { name: "phone", pattern: /(?<![\w-])(?:\+\d{1,3}[\s.-]?)?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}(?![\w-])/g, replacement: "<phone>" },
   { name: "ip_address", pattern: /\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/g, replacement: "<ip>" },
-  { name: "file_uri", pattern: /(?<![\w+.-])file:\/+[^\s"<>]+/gi, replacement: "file://<path>" },
+  // A quoted file URI may hold spaces: the quotes say where it ends.
+  { name: "file_uri", pattern: /(["'`])file:\/+[^"'`\n]*\1/gi, replacement: "$1file://<path>$1" },
+  // All the slashes at once, so a URI the rule above already cleaned is left as it is.
+  { name: "file_uri", pattern: /(?<![\w+.-])file:(?=(\/+))\1(?!<)[^\s"<>]+/gi, replacement: "file://<path>" },
+  // Schemes that carry a local path or share (an editor's file link, a network share), and
+  // any URI on this machine's own host.
+  {
+    name: "local_uri",
+    pattern: /(?<![\w+.-])(vscode(?:-insiders)?|cursor|windsurf|zed|smb|nfs|afp|cifs|resource|repo):\/+[^\s"<>]+/gi,
+    replacement: "$1://<path>",
+  },
+  {
+    name: "local_uri",
+    pattern: /(?<![\w+.-])([a-z][a-z0-9+.-]*):\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?![\w.-])[^\s"<>]*/gi,
+    replacement: "$1://localhost/<path>",
+  },
   { name: "windows_path", pattern: /\b[A-Za-z]:\\(?:[^\\\s:*?"<>|]+\\)*[^\\\s:*?"<>|]*/g, replacement: "<path>" },
+  // A drive letter with forward slashes (C:/Users/...), not a URI's scheme (https://).
+  { name: "windows_path", pattern: /(?<![\w+.-])[A-Za-z]:\/(?!\/)(?:[^/\s:*?"<>|]+\/)*[^/\s:*?"<>|]*/g, replacement: "<path>" },
   { name: "file_path", pattern: /(?<![\w.:/-])(?:~|\.{1,2})?\/(?:[\w.@-]+\/)+[\w.@-]*/g, replacement: "<path>" },
   { name: "long_token", pattern: /\b(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{40,}\b/g, replacement: "<token>" },
 ];
@@ -106,6 +123,9 @@ export class Redactor {
   }
 }
 
+/** The default rules that find paths, run over a tool, prompt or extension name that looks like one. */
+const PATH_RULES = new Set(["file_uri", "local_uri", "windows_path", "file_path"]);
+
 /** Fields that hold fixed vocabulary, never model-written text. */
 const FIXED_FIELDS = new Set(["kind", "idempotencyKey", "failureMode", "impact", "origin", "about"]);
 
@@ -127,16 +147,20 @@ export function redactSubmission<T extends Record<string, unknown>>(
       out[key] = value;
     } else if (key === "target" && value && typeof value === "object") {
       const names = new Redactor({ ...options, rules: [], extraRules: [] });
+      const paths = new Redactor({ rules: (options.rules ?? DEFAULT_RULES).filter((r) => PATH_RULES.has(r.name)) });
       const target: Record<string, unknown> = {};
       for (const [field, inner] of Object.entries(value as Record<string, unknown>)) {
         if (field === "type") target[field] = inner;
-        else if (field === "name" && typeof inner === "string" && /^\s*file:/i.test(inner)) {
+        else if (field === "name" && typeof inner === "string" && (value as { type?: unknown }).type === "resource" && /^\s*file:/i.test(inner)) {
           // A local file's URI, whole: a path with spaces would otherwise keep its tail.
           target[field] = "file://<path>";
           findings.push({ path: "target.name", rule: "file_uri" });
         }
         else if (field === "name" && typeof inner === "string" && (value as { type?: unknown }).type !== "resource") {
-          target[field] = names.text(inner, "target.name", findings);
+          // An identifier is checked against other servers' names. One that holds a path
+          // (a separator or a URI scheme) goes through the path rules too.
+          const named = names.text(inner, "target.name", findings);
+          target[field] = /[\\/]|^\s*[a-z][a-z0-9+.-]*:/i.test(named) ? paths.text(named, "target.name", findings) : named;
         } else target[field] = redactor.value(inner, `target.${field}`, findings);
       }
       out[key] = target;

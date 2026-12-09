@@ -1,5 +1,27 @@
 # Changelog
 
+## Duplicates across sessions, more local paths redacted, a salted target digest (December 9, 2026)
+
+**Client package 0.8.0**
+
+- The duplicate check also reads the principal's open requests on the server, so a session with its own ledger no longer files a gap another session already filed. A request there that names the same target, or carries the same title, comes back as `possible_duplicate` (call again with `newProblem: true` to file anyway). The inbox read is reused for five minutes, reads at most four pages, and reads at most ten requests per submission to learn their targets. A submission with the caller's own `idempotencyKey` skips it (the server answers a retry). It never fails a submission: an anonymous caller has no inbox, and a failed read files as before. New option `inboxDuplicateCheck: false` turns it off.
+- Redaction removes local paths in more forms:
+  - links that carry a path or share (`vscode://file/…`, `cursor:`, `smb://`, `nfs://`, `afp://`, `cifs://`, `resource://`, `repo://`);
+  - any URI on this machine's own host (`localhost`, `[::1]`);
+  - drive-letter paths written with forward slashes (`C:/Users/…`);
+  - a quoted `file:` URI that holds spaces.
+- The name of a tool, prompt or extension target that holds a path (a separator or a URI scheme) now goes through the path rules as well as the other-servers check. Only a resource's `file:` name is replaced whole, so a tool named `file:read` keeps its name.
+- The ledger's target digest (`targetKey`) is an HMAC keyed with a random salt stored in the ledger (`salt`), so a private name cannot be recovered by hashing guesses. The salt is made on the first submission with a target, and the first one saved wins when sessions race. Digests from earlier ledgers still match.
+
+**Demo**
+
+- The release script reads every page of open requests before shipping, so more than 50 open requests are all shipped.
+
+### Upgrading
+
+- `submit()` can now return `possible_duplicate` for a request this ledger never filed. Hosts that file from several sessions under one principal see fewer duplicates. Set `inboxDuplicateCheck: false` to keep the old behaviour.
+- `LedgerData` gains an optional `salt`. A custom `Ledger` should keep it like the other fields.
+
 ## onShipped once per shipment, and inbox adoption with limits (December 9, 2026)
 
 **Client package 0.7.9**

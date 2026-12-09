@@ -44,9 +44,14 @@ export async function evaluateTests(tests: AcceptanceTest[], version: string): P
 
 export async function shipFix(storePath: string, version = FIXED_IN): Promise<string[]> {
   const service = new ChangeRequestService({ store: SqliteStore.open(storePath) });
-  const open = (await service.listAll({ status: [...OPEN] })).items.filter(
-    (r) => r.target?.type === "tool" && r.target.name === "list_invoices",
-  );
+  // Every page first, then the changes: a status change could move a request between pages.
+  const open: Awaited<ReturnType<typeof service.listAll>>["items"] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await service.listAll({ status: [...OPEN], ...(cursor ? { cursor } : {}) });
+    open.push(...page.items.filter((r) => r.target?.type === "tool" && r.target.name === "list_invoices"));
+    cursor = page.nextCursor && page.nextCursor !== cursor ? page.nextCursor : undefined;
+  } while (cursor);
   const shipped: string[] = [];
   for (const request of open) {
     const at = () => new Date().toISOString();

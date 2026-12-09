@@ -28,3 +28,24 @@ it("reports what the ship script actually ran, never an assumed pass", async () 
   // The same test against the version that still has the gap fails.
   expect(await evaluateTests([test], "1.0.0")).toEqual([{ index: 0, outcome: "fail" }]);
 });
+
+it("ships every open request about list_invoices, past the first page", async () => {
+  const { ChangeRequestService } = await import("@agent-change-requests/server");
+  const { SqliteStore } = await import("@agent-change-requests/server/sqlite");
+  const { shipFix } = await import("../src/ship.js");
+  const path = join(mkdtempSync(join(tmpdir(), "acr-ship-")), "requests.db");
+  const service = new ChangeRequestService({ store: SqliteStore.open(path), dailyCap: 0 } as never);
+  const ids: string[] = [];
+  for (let n = 0; n < 60; n++) {
+    const filed = await service.submit(`user_${n}`, {
+      kind: "missing_capability",
+      title: `Filter invoices ${n}`,
+      description: `Request number ${n}.`,
+      target: { type: "tool", name: "list_invoices" },
+      idempotencyKey: `key-${n}`,
+    });
+    ids.push(filed.requestId);
+  }
+  const shipped = await shipFix(path, "1.1.0");
+  expect(shipped.sort()).toEqual(ids.sort());
+});

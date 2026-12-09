@@ -86,7 +86,7 @@ A replayed test is a real call under the user's authorization, so the client che
 await changeRequests.confirm({ requestId, outcome: "pass", evidence: "observed", testedVersion: "1.7.0" });
 ```
 
-**Duplicates.** `submit()` drops an exact retry of an open request (same kind, title, description, and target) as `already_filed`. A different request about a target with an open request comes back as `possible_duplicate` with the matches, because two problems can share a tool. Call `submit(params, { newProblem: true })` to file it anyway. The model-facing tool does the same: it lists the open requests and takes `newProblem: true` on a second call.
+**Duplicates.** `submit()` drops an exact retry of an open request (same kind, title, description, and target) as `already_filed`. A different request about a target with an open request comes back as `possible_duplicate` with the matches, because two problems can share a tool. Call `submit(params, { newProblem: true })` to file it anyway. The check also reads the principal's open requests on the server (reused for five minutes), so a request another session filed for the same target or with the same title is pointed out too; set `inboxDuplicateCheck: false` to skip that read. The model-facing tool does the same: it lists the open requests and takes `newProblem: true` on a second call.
 
 ## What's new: the changes feed
 

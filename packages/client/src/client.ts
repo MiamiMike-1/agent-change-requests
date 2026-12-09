@@ -246,6 +246,13 @@ function reasonOf(error: unknown): string | undefined {
   return data && typeof data === "object" ? ((data as { reason?: unknown }).reason as string | undefined) : undefined;
 }
 
+/** retestAndConfirm found no acceptance tests, in the ledger or on the server. */
+class NoTestsError extends Error {
+  constructor() {
+    super("No acceptance tests recorded for this request. Call confirm() with your own outcome.");
+  }
+}
+
 /** Most pages any one listing reads: a server that repeats or never ends its cursor stops there. */
 const MAX_PAGES = 100;
 
@@ -671,7 +678,9 @@ export class ChangeRequestsClient {
         (current.title === undefined || current.title === params.title) &&
         (current.kind === undefined || current.kind === params.kind) &&
         (current.description === undefined || current.description === params.description) &&
-        (!current.target || sameTarget(params.target, current.target)));
+        // A status carrying the description is the whole stored request, target included,
+        // so a missing target there means none was filed.
+        (current.target ? sameTarget(params.target, current.target) : current.description === undefined || !params.target));
 
     // A replay's read may have cleared the server's update notice, so a shipment it found
     // is reported here, judged against the ledger as this submit first loaded it (the
@@ -700,7 +709,11 @@ export class ChangeRequestsClient {
       if (existing) {
         // A replay, or the first answer arriving after a replay already recorded it: keep
         // what this ledger recorded (tests, workaround, a later status), never go back.
-        if (current) record(existing, current);
+        if (current) {
+          record(existing, current);
+          // A title recorded as the id (a replay that could not be read) takes the real one.
+          if (existing.title === existing.requestId && typeof current.title === "string") existing.title = current.title;
+        }
         // The ticket the server just returned is the one that works.
         const ticket = ticketOf(result);
         if (ticket) {
@@ -1121,12 +1134,14 @@ export class ChangeRequestsClient {
     // A ledger that failed once may read now: an anonymous request needs its ticket. One
     // that fails again is reported and the call goes on without one.
     const ticket = entry ? entry.ticket : this.afterCall(() => own(this.ledger.load().requests, requestId)?.ticket, undefined);
-    let tests = entry?.acceptanceTests ?? (validTests(inboxTests) ? inboxTests : undefined) ?? [];
+    // Tests from any source are checked before they run: a ledger written by hand or by an
+    // earlier build may hold one this client cannot run as written.
+    let tests = (validTests(entry?.acceptanceTests) ? entry.acceptanceTests : undefined) ?? (validTests(inboxTests) ? inboxTests : undefined) ?? [];
     if (tests.length === 0) {
       const fromServer = (await this.getWith(requestId, ticket)).acceptanceTests;
       tests = validTests(fromServer) ? fromServer : [];
     }
-    if (tests.length === 0) throw new Error("No acceptance tests recorded for this request. Call confirm() with your own outcome.");
+    if (tests.length === 0) throw new NoTestsError();
     const readOnly = await this.readOnlyTools();
     const runs: { index: number; outcome: TestOutcome; reasons: string[] }[] = [];
     for (const [index, test] of tests.entries()) {
@@ -1176,8 +1191,11 @@ export class ChangeRequestsClient {
     if (!this.enabled()) return [];
     const results: { requestId: string; outcome: "pass" | "fail" | "not_evaluated" | "no_tests" }[] = [];
     for (const status of await this.pendingVerification(options)) {
-      const known = this.afterCall(() => own(this.ledger.load().requests, status.requestId)?.acceptanceTests, undefined) ?? status.acceptanceTests ?? [];
-      if (known.length === 0) {
+      const stored = this.afterCall(() => own(this.ledger.load().requests, status.requestId)?.acceptanceTests, undefined);
+      const known = (validTests(stored) ? stored : undefined) ?? (validTests(status.acceptanceTests) ? status.acceptanceTests : undefined) ?? [];
+      // A list carries tests only for a request that is itself shipped: a duplicate's come
+      // from a read of the request (retest does it).
+      if (known.length === 0 && status.status !== "duplicate") {
         results.push({ requestId: status.requestId, outcome: "no_tests" });
         continue;
       }
@@ -1185,9 +1203,14 @@ export class ChangeRequestsClient {
         const run = await this.retest(status.requestId, undefined, { initiatedBy: options.initiatedBy ?? "schedule" }, known);
         results.push({ requestId: status.requestId, outcome: run.outcome });
       } catch (error) {
-        // A dropped connection or withdrawn consent fails the run, so a host can tell an
-        // outage from a check that could not run.
-        if (!this.enabled() || (reasonOf(error) === undefined && typeof (error as { code?: unknown } | null)?.code === "number")) throw error;
+        if (error instanceof NoTestsError) {
+          results.push({ requestId: status.requestId, outcome: "no_tests" });
+          continue;
+        }
+        // Only the server's refusal of this one request (an error with a reason) leaves it
+        // pending; anything else (a dropped connection, withdrawn consent, a server fault)
+        // fails the run, so a host can tell an outage from a check that could not run.
+        if (!this.enabled() || reasonOf(error) === undefined) throw error;
         // One request that cannot be checked (tests the server sent malformed, a refused
         // confirm) leaves it pending and does not stop the others.
         results.push({ requestId: status.requestId, outcome: "not_evaluated" });

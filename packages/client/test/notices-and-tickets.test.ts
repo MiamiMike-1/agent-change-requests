@@ -616,6 +616,45 @@ describe("inbox and replays across sessions", () => {
     expect(ran).not.toContain("tools/call");
   });
 
+  it("verifies a duplicate from a fresh session with the tests the server keeps for it", async () => {
+    const { cr, service, client } = await setup({}, { replayPolicy: () => true });
+    const tests = [{ call: { method: "tools/call" as const, params: { name: "list_invoices", arguments: {} } } }];
+    const first = await cr.submit(gap);
+    const second = await cr.submit({ ...gap, title: "Filter invoices by customer", description: "Same gap, other words.", acceptanceTests: tests }, { newProblem: true });
+    if (!first.submitted || !second.submitted) throw new Error("not filed");
+    await service.transition(second.result.requestId, { status: "duplicate", duplicateOf: first.result.requestId });
+    await service.transition(first.result.requestId, { status: "shipped", resolution: { availability: "all" } });
+    const later = new ChangeRequestsClient(client, { extensionId: EXT, ledger: new MemoryLedger(), consent: true, ephemeral: false, replayPolicy: () => true });
+    const results = await later.confirmShipped();
+    expect(results).toContainEqual({ requestId: second.result.requestId, outcome: "pass" });
+    expect(results).toContainEqual({ requestId: first.result.requestId, outcome: "no_tests" });
+  });
+
+  it("fails a verification run when the connection drops", async () => {
+    const { cr, service, client } = await setup({}, { replayPolicy: () => true });
+    const tests = [{ call: { method: "tools/call" as const, params: { name: "list_invoices", arguments: {} } } }];
+    const filed = await cr.submit({ ...gap, acceptanceTests: tests });
+    if (!filed.submitted) throw new Error("not filed");
+    await service.transition(filed.result.requestId, { status: "shipped", resolution: { availability: "all" } });
+    const call = client.request.bind(client);
+    client.request = (async (...args: Parameters<typeof call>) => {
+      if ((args[0] as { method: string }).method === "changeRequests/confirm") throw new Error("Not connected");
+      return call(...args);
+    }) as typeof call;
+    await expect(cr.confirmShipped()).rejects.toThrow("Not connected");
+  });
+
+  it("does not take a targeted draft's fingerprint onto a replayed request filed without a target", async () => {
+    const { target: _t, ...untargeted } = gap;
+    const one = await setup();
+    const filed = await one.cr.submit({ ...untargeted, idempotencyKey: "key-11" });
+    if (!filed.submitted) throw new Error("not filed");
+    await one.service.transition(filed.result.requestId, { status: "shipped", resolution: { availability: "all" } });
+    const two = await setup({ service: one.service });
+    await two.cr.submit({ ...gap, idempotencyKey: "key-11" });
+    expect(two.ledger.load().requests[filed.result.requestId]!.fingerprint).toBeUndefined();
+  });
+
   it("stops paging when the server repeats a cursor", async () => {
     const { cr } = await setup();
     let calls = 0;

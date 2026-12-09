@@ -700,7 +700,9 @@ export class ChangeRequestsClient {
         (current.target ? sameTarget(params.target, current.target) : current.description === undefined || !params.target) &&
         // A target redaction changed (two local files both read file://<path>) cannot be
         // told apart by what the server stored: only a digest this ledger kept can.
-        (sameTarget(input.target, params.target) || (!!filedTargetKey && own(data.requests, result.requestId)?.targetKey === filedTargetKey)));
+        ((!input.target && !params.target) ||
+          sameTarget(input.target, params.target) ||
+          (!!filedTargetKey && own(data.requests, result.requestId)?.targetKey === filedTargetKey)));
 
     // A replay's read may have cleared the server's update notice, so a shipment it found
     // is reported here, judged against the ledger as this submit first loaded it (the
@@ -1330,7 +1332,10 @@ export class ChangeRequestsClient {
     } catch (error) {
       // A server without tools/list: nothing counts as read-only. Any other failure (a
       // dropped connection) is the caller's.
-      if ((error as { code?: unknown } | null)?.code !== -32601) throw error;
+      // Re-raised without the server's reason, so no rate limit on discovery reads as a
+      // refusal of one request: it stops the run.
+      if ((error as { code?: unknown } | null)?.code !== -32601)
+        throw new Error(`Tool discovery failed: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
     }
     return names;
   }

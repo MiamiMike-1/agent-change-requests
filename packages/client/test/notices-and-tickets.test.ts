@@ -730,6 +730,31 @@ describe("inbox and replays across sessions", () => {
     await expect(fresh.checkInbox()).rejects.toThrow("no requests list");
   });
 
+  it("recovers an exact replay of a request filed without a target", async () => {
+    const { target: _t, ...untargeted } = gap;
+    const one = await setup();
+    const filed = await one.cr.submit({ ...untargeted, idempotencyKey: "key-13" });
+    if (!filed.submitted) throw new Error("not filed");
+    const two = await setup({ service: one.service });
+    await two.cr.submit({ ...untargeted, idempotencyKey: "key-13" });
+    expect(two.ledger.load().requests[filed.result.requestId]).toMatchObject({ workaround: gap.context.workaround });
+    expect(await two.cr.submit(untargeted)).toMatchObject({ submitted: false, reason: "already_filed" });
+  });
+
+  it("counts a tool's own -32000 error answer as an error result", async () => {
+    const { cr, service, client } = await setup({}, { replayPolicy: () => true });
+    const tests = [{ call: { method: "tools/call" as const, params: { name: "list_invoices", arguments: {} } }, expect: { isError: true } }];
+    const filed = await cr.submit({ ...gap, acceptanceTests: tests });
+    if (!filed.submitted) throw new Error("not filed");
+    await service.transition(filed.result.requestId, { status: "shipped", resolution: { availability: "all" } });
+    const call = client.request.bind(client);
+    client.request = (async (...args: Parameters<typeof call>) => {
+      if ((args[0] as { method: string }).method === "tools/call") throw Object.assign(new Error("MCP error -32000: upstream unavailable"), { code: -32000 });
+      return call(...args);
+    }) as typeof call;
+    expect(await cr.confirmShipped()).toEqual([{ requestId: filed.result.requestId, outcome: "pass" }]);
+  });
+
   it("stops paging when the server repeats a cursor", async () => {
     const { cr } = await setup();
     let calls = 0;

@@ -62,8 +62,11 @@ export async function runAcceptanceTest(client: Client, test: AcceptanceTest): P
     // The server's error answer counts as an error result. A call that never got an
     // answer (a dropped connection, a timeout, a client fault) did not run: it is not a
     // verdict on the fix, so it fails the check instead.
+    // -32000 is also a server-defined error code: only the SDK's own "Connection closed"
+    // means no answer came. -32001 is the SDK's local timeout.
     const code = (error as { code?: unknown } | null)?.code;
-    if (typeof code !== "number" || code === -32000 || code === -32001) throw error;
+    const closed = code === -32000 && /connection closed/i.test(error instanceof Error ? error.message : "");
+    if (typeof code !== "number" || closed || code === -32001) throw error;
     isError = true;
   }
 

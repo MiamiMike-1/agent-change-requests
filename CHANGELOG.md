@@ -4,10 +4,11 @@
 
 **Client package 0.7.8**
 
-- `checkTickets()` keeps reading an anonymous request merged into another as a duplicate until that original finishes. A duplicate whose original shipped with `workaroundObsolete` counts as shipped: it is in `shipped`, goes to `onShipped`, and its ledger entry gets `workaroundObsolete`. The ledger records the original's status as `originalStatus`. `workaroundObsolete(status)` is exported for hosts that check this themselves. `checkInbox()` counts such a duplicate as shipped too.
+- `checkTickets()` keeps reading an anonymous request merged into another as a duplicate until that original finishes. A duplicate whose original shipped for everyone (`availability: "all"`) with `workaroundObsolete` counts as shipped: it is in `shipped`, goes to `onShipped`, and its ledger entry gets `workaroundObsolete`. The ledger records the original's status as `originalStatus`. `workaroundObsolete(status)` is exported for hosts that check this themselves. `checkInbox()` counts such a duplicate as shipped too.
 - One request `checkTickets()` cannot read (gone, or its ticket refused) no longer stops the others. It is listed under the new `failed`, and the shipments read in the same pass are reported.
-- `checkInbox()` records requests this ledger did not know, such as ones filed in another session or on another machine of the same principal, before the server clears its update notice, and passes a shipped one to `onShipped`.
-- A submission the server answers as `replayed` (an `idempotencyKey` used before) that the ledger already recorded is not counted against the daily cap again. The client reads where the request stands now and returns that status, `duplicateOf` and `demand`; the ledger keeps what it recorded when the request was filed. A replay the ledger never recorded (the first answer was lost) is recorded and counted.
+- `checkInbox()` records requests this ledger did not know, such as ones filed in another session or on another machine of the same principal, page by page as the server clears their update notices, and passes a shipped one to `onShipped` (unless it was already confirmed). When a later page fails, what the earlier pages changed is still recorded and reported before the error is thrown. Details the inbox gives only once a request ships (target, acceptance tests) fill in what the ledger lacks.
+- Request ids from the server are looked up as the ledger's own entries only, so an id such as `__proto__` or `constructor` can no longer write onto `Object.prototype` in the host.
+- A submission the server answers as `replayed` (an `idempotencyKey` used before) that the ledger already recorded is not counted against the daily cap again. If it has shipped since, `onShipped` is called, the ticket the server returned replaces the stored one, and the submission tool tells the model it was already filed. The client reads where the request stands now and returns that status, `duplicateOf` and `demand`; the ledger keeps what it recorded when the request was filed. A replay the ledger never recorded (the first answer was lost) is recorded and counted.
 - `checkTickets()` still rejects when no request could be read at all (a dropped connection, say), so a host that retries on failure keeps doing so. A request adopted from the inbox that was already confirmed elsewhere is recorded with its verdict and not passed to `onShipped`.
 - Fixes to 0.7.7:
   - `onLedgerError` is typed `(error) => void` again, so a reporter such as `(e) => errors.push(e)` type-checks; a promise it returns is still caught.
@@ -17,7 +18,9 @@
 
 ### Upgrading
 
-Nothing to change. A host that reads `InboxCheck` may want to log `failed`. A host that kept polling duplicates itself can stop.
+- `onShipped` can now receive a status whose `status` is `"duplicate"`: the fix is the original's, under `status.original` (its `resolution` and `version`), and the top-level `resolution` is absent. Read it through `workaroundObsolete(status)` or check `status.original`.
+- A fresh ledger (a new process with the default `MemoryLedger`, or a new machine) now gets `onShipped` for shipped, unconfirmed requests the inbox reports as updated. Use a `FileLedger` to avoid hearing about them again in each process.
+- A host that reads `InboxCheck` may want to log `failed`. A host that kept polling duplicates itself can stop.
 
 ## Private, never-replaced ledger files (December 9, 2026)
 

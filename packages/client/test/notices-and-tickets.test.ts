@@ -4,7 +4,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { ChangeRequestsClient, LedgerError, MemoryLedger, changeRequestsCapabilities, type ChangeRequestsClientOptions } from "../src/index.js";
+import { ChangeRequestsClient, LedgerError, MemoryLedger, changeRequestsCapabilities, workaroundObsolete, type ChangeRequestsClientOptions, type StatusObject } from "../src/index.js";
 
 const EXT = "com.example/change-requests";
 type Result = { content: { type: string; text: string }[]; structuredContent?: unknown; _meta?: Record<string, unknown> };
@@ -346,5 +346,54 @@ describe("inbox and replays across sessions", () => {
     const data = ledger.load();
     expect(Object.values(data.submissions)).toEqual([1]);
     expect(data.requests[filed.result.requestId]).toMatchObject({ status: "triaged", workaround: gap.context.workaround, title: gap.title });
+  });
+
+  it("tells the host when a replay finds the request has shipped", async () => {
+    const { cr, service, shipped } = await setup();
+    const filed = await cr.submit({ ...gap, idempotencyKey: "key-3" });
+    if (!filed.submitted) throw new Error("not filed");
+    await service.transition(filed.result.requestId, { status: "shipped", resolution: { availability: "all", workaroundObsolete: true } });
+    const again = await cr.submit({ ...gap, idempotencyKey: "key-3" });
+    if (!again.submitted) throw new Error("not sent");
+    expect(again.result.status).toBe("shipped");
+    expect(shipped).toEqual([filed.result.requestId]);
+    const tool = await cr.callSubmissionTool({ ...gap, idempotencyKey: "key-3" });
+    expect(tool.content[0]!.text).toBe(`Already filed as ${filed.result.requestId}, which is shipped.`);
+  });
+
+  it("records what earlier pages changed when a later inbox page fails", async () => {
+    const { cr, shipped } = await setup();
+    const page1: StatusObject = { requestId: "crq_page1", status: "shipped", updatedAt: "2026-12-09T00:00:00Z", demand: 1, title: "t", resolution: { availability: "all", workaroundObsolete: true } };
+    let calls = 0;
+    cr.list = async () => {
+      if (++calls === 1) return { requests: [page1], nextCursor: "c2" };
+      throw new Error("page 2 failed");
+    };
+    await expect(cr.checkInbox()).rejects.toThrow("page 2 failed");
+    expect(shipped).toEqual(["crq_page1"]);
+    expect(cr.entries().map((e) => e.requestId)).toEqual(["crq_page1"]);
+  });
+
+  it("never lets a request id from the server reach Object.prototype", async () => {
+    const { cr } = await setup();
+    const evil = { requestId: "__proto__", status: "shipped", updatedAt: "pwned", demand: 1, resolution: { availability: "all", workaroundObsolete: true } } as StatusObject;
+    const ctor = { ...evil, requestId: "constructor" } as StatusObject;
+    cr.list = async () => ({ requests: [evil, ctor] });
+    await cr.checkInbox();
+    expect(({} as Record<string, unknown>)["updatedAt"]).toBeUndefined();
+    expect((Object as unknown as Record<string, unknown>)["updatedAt"]).toBeUndefined();
+    expect(cr.entries().map((e) => e.requestId).sort()).toEqual(["__proto__", "constructor"]);
+  });
+
+  it("does not retire a workaround for a fix only the original's requester gets", () => {
+    const dup = (availability: "all" | "requester"): StatusObject => ({
+      requestId: "crq_dup",
+      status: "duplicate",
+      updatedAt: "t",
+      demand: 1,
+      original: { status: "shipped", updatedAt: "t", resolution: { availability, workaroundObsolete: true } },
+    });
+    expect(workaroundObsolete(dup("all"))).toBe(true);
+    expect(workaroundObsolete(dup("requester"))).toBe(false);
   });
 });

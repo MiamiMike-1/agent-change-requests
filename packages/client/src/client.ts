@@ -154,6 +154,7 @@ function record(entry: LedgerEntry, status: StatusObject): void {
   entry.updatedAt = status.updatedAt;
   if (status.status === "duplicate") entry.originalStatus = originalOf(status);
   if (obsoletes(status)) entry.workaroundObsolete = true;
+  if (status.confirmation) entry.confirmed = status.confirmation.outcome;
   // Details the inbox gives only once a request ships fill in what this ledger lacks.
   if (!entry.target && status.target) entry.target = status.target;
   if (!entry.acceptanceTests?.length && status.acceptanceTests?.length) entry.acceptanceTests = status.acceptanceTests;
@@ -166,7 +167,7 @@ function entryFrom(status: StatusObject): LedgerEntry {
     title: status.title ?? status.requestId,
     status: status.status,
     // When it was filed, if the server says; else the last change is the best known.
-    submittedAt: status.stages?.["received"] ?? status.updatedAt,
+    submittedAt: status.stages?.["requested"] ?? status.updatedAt,
     updatedAt: status.updatedAt,
   };
   if (status.confirmation) entry.confirmed = status.confirmation.outcome;
@@ -220,7 +221,7 @@ function stillOpen(entry: LedgerEntry): boolean {
 
 /** The originalStatus a ledger records for a status (see record). */
 const originalOf = (status: StatusObject): Status | undefined =>
-  status.status === "duplicate" ? (status.original?.status ?? "duplicate") : undefined;
+  status.status === "duplicate" ? status.original?.status : undefined;
 
 const changedFrom = (entry: LedgerEntry | undefined, status: StatusObject) =>
   !entry ||
@@ -588,8 +589,10 @@ export class ChangeRequestsClient {
     let current: StatusObject | undefined;
     if (result.replayed === true) {
       try {
-        // Read without recording, so the ledger below still knows what it had before.
-        const params: Record<string, unknown> = result.ticket ? { requestId: result.requestId, ticket: result.ticket } : { requestId: result.requestId };
+        // Read without recording, so the ledger below still knows what it had before. The
+        // server may leave the ticket off a replay: then the ledger's is tried.
+        const ticket = result.ticket ?? own(data.requests, result.requestId)?.ticket;
+        const params: Record<string, unknown> = ticket ? { requestId: result.requestId, ticket } : { requestId: result.requestId };
         current = (await this.call("changeRequests/get", params)) as unknown as StatusObject;
         result = { ...result, status: current.status, duplicateOf: current.duplicateOf ?? null, demand: current.demand };
       } catch {
@@ -597,7 +600,14 @@ export class ChangeRequestsClient {
       }
     }
 
-    let shippedNow: { status: StatusObject; entry: LedgerEntry } | undefined;
+    // A replay's read may have cleared the server's update notice, so a shipment it found
+    // is reported here, judged against the ledger as this submit first loaded it (the
+    // duplicate check's reads may have recorded it since), and even if the save fails.
+    const known = own(data.requests, result.requestId);
+    const shippedNow =
+      current && obsoletes(current) && known?.workaroundObsolete !== true
+        ? { status: current, entry: { ...(known ?? entryFrom(current)), status: current.status, workaroundObsolete: true } }
+        : undefined;
     // The server has filed the request: a ledger that cannot be read now must not turn
     // that into a failure, or the caller loses the request id and ticket and files again.
     try {
@@ -606,9 +616,6 @@ export class ChangeRequestsClient {
       const existing = own(fresh.requests, result.requestId);
       if (result.replayed === true && existing) {
         // Keep what this ledger recorded when it was filed (tests, workaround).
-        // As this submit first loaded it: the duplicate check's reads may have recorded the
-        // shipment since, and cleared the server's notice.
-        const wasObsolete = own(data.requests, result.requestId)?.workaroundObsolete === true;
         if (current) record(existing, current);
         // The ticket the server just returned is the one that works.
         if (typeof result.ticket === "string") existing.ticket = result.ticket;
@@ -619,28 +626,45 @@ export class ChangeRequestsClient {
         }
         this.ledger.save(fresh);
         // This read may have cleared the server's update notice: report a shipment here.
-        if (current && !wasObsolete && obsoletes(current)) shippedNow = { status: current, entry: existing };
+
       } else {
         // A replay this ledger never recorded (the first answer was lost) is counted now.
         fresh.submissions[day] = (fresh.submissions[day] ?? 0) + 1;
-        const entry: LedgerEntry = { requestId: result.requestId, title: params.title, status: result.status, submittedAt: at, updatedAt: at, fingerprint };
-        if (params.target) entry.target = params.target;
-        if (filedTargetKey) entry.targetKey = filedTargetKey;
-        // Keep the tests as sent, so the client re-runs exactly what the server stored.
-        if (params.acceptanceTests) entry.acceptanceTests = params.acceptanceTests;
+        // A replay recorded from what the server stored (this call's fields may differ);
+        // a new request from what was sent, so the client re-runs exactly those tests.
+        const entry: LedgerEntry = current
+          ? { ...entryFrom(current), fingerprint }
+          : { requestId: result.requestId, title: params.title, status: result.status, submittedAt: at, updatedAt: at, fingerprint };
+        if (!current) {
+          if (params.target) entry.target = params.target;
+          if (filedTargetKey) entry.targetKey = filedTargetKey;
+          if (params.acceptanceTests) entry.acceptanceTests = params.acceptanceTests;
+        }
         // Anonymous submissions: the ticket is the only way back to the request (SEP section 3).
         if (typeof result.ticket === "string") entry.ticket = result.ticket;
         if (input.context?.workaround) entry.workaround = input.context.workaround;
         if (current) record(entry, current);
         put(fresh, result.requestId, entry);
         this.ledger.save(fresh);
-        if (current && obsoletes(current)) shippedNow = { status: current, entry };
+
       }
     } catch (error) {
-      return { submitted: true, result, findings, notRecorded: this.ledgerFailed(error) };
+      const notRecorded = this.ledgerFailed(error);
+      await this.reportShipped(shippedNow);
+      return { submitted: true, result, findings, notRecorded };
     }
-    if (shippedNow) await this.options.onShipped?.(shippedNow.status, shippedNow.entry);
+    await this.reportShipped(shippedNow);
     return { submitted: true, result, findings };
+  }
+
+  /** onShipped for a shipment a submit found; its failure never fails the submit. */
+  private async reportShipped(shipped: { status: StatusObject; entry: LedgerEntry } | undefined): Promise<void> {
+    if (!shipped) return;
+    try {
+      await this.options.onShipped?.(shipped.status, shipped.entry);
+    } catch {
+      // The server has answered; the host's callback failing is the host's to log.
+    }
   }
 
   /** Reads one request. Passes the ledger's ticket for a request filed anonymously. */
@@ -968,7 +992,17 @@ export class ChangeRequestsClient {
   async retestAndConfirm(
     requestId: string,
     note?: string,
-    options: { initiatedBy?: InitiatedBy; tests?: AcceptanceTest[] } = {},
+    options: { initiatedBy?: InitiatedBy } = {},
+  ): Promise<{ outcome: "pass" | "fail" | "not_evaluated"; tests: { index: number; outcome: TestOutcome }[]; status: StatusObject | null }> {
+    return this.retest(requestId, note, options);
+  }
+
+  /** retestAndConfirm, with the tests the inbox gave for this request (confirmShipped only). */
+  private async retest(
+    requestId: string,
+    note: string | undefined,
+    options: { initiatedBy?: InitiatedBy },
+    inboxTests?: AcceptanceTest[],
   ): Promise<{ outcome: "pass" | "fail" | "not_evaluated"; tests: { index: number; outcome: TestOutcome }[]; status: StatusObject | null }> {
     // Inside confirmShipped this follows earlier confirmations, so a failing ledger only
     // means the tests come from the server.
@@ -976,8 +1010,9 @@ export class ChangeRequestsClient {
     // A later session, or another machine of the same principal, has no ledger entry: the
     // server returns the tests while the request waits for a check (SEP section 6). They
     // run under the same replay policy as the client's own.
-    let tests = entry?.acceptanceTests ?? options.tests ?? [];
-    if (tests.length === 0) tests = (await this.getWith(requestId, entry?.ticket)).acceptanceTests ?? [];
+    let tests = entry?.acceptanceTests ?? inboxTests ?? [];
+    // Without an entry (none, or the ledger failed) get() reads the ledger again for a ticket.
+    if (tests.length === 0) tests = (await (entry ? this.getWith(requestId, entry.ticket) : this.get(requestId))).acceptanceTests ?? [];
     if (tests.length === 0) throw new Error("No acceptance tests recorded for this request. Call confirm() with your own outcome.");
     const readOnly = await this.readOnlyTools();
     const runs: { index: number; outcome: TestOutcome; reasons: string[] }[] = [];
@@ -1011,7 +1046,7 @@ export class ChangeRequestsClient {
     if (text) params.note = text.slice(0, 1000);
     // The ticket read at the start: tests may have run for a while, and the ledger is not
     // read again before confirming.
-    return { outcome, tests: results, status: await this.confirmWith(params, entry?.ticket) };
+    return { outcome, tests: results, status: await (entry ? this.confirmWith(params, entry.ticket) : this.confirm(params)) };
   }
 
   /**
@@ -1033,7 +1068,7 @@ export class ChangeRequestsClient {
         results.push({ requestId: status.requestId, outcome: "no_tests" });
         continue;
       }
-      const run = await this.retestAndConfirm(status.requestId, undefined, { initiatedBy: options.initiatedBy ?? "schedule", tests: known });
+      const run = await this.retest(status.requestId, undefined, { initiatedBy: options.initiatedBy ?? "schedule" }, known);
       results.push({ requestId: status.requestId, outcome: run.outcome });
     }
     return results;

@@ -30,7 +30,9 @@ const changeRequests = new ChangeRequestsClient(client, {
   ledger: new FileLedger(".agent/change-requests/invoices.json"),
   redaction: { sensitiveValues: [user.name, workspace.name], foreignNames: otherServersToolNames },
   review: (draft, findings) => askUser(draft, findings), // optional
-  onShipped: (status, entry) => notes.add(`${entry.title} shipped in ${status.version}; drop: ${entry.workaround}`),
+  // A duplicate's fix is its original's: status.original holds its version.
+  onShipped: (status, entry) =>
+    notes.add(`${entry.title} shipped in ${status.version ?? status.original?.version}; drop: ${entry.workaround ?? "your workaround"}`),
 });
 ```
 
@@ -111,7 +113,7 @@ Additions and fixes never reach `onChange`, so they don't interrupt. `feed.notic
 
 ## Anonymous requests
 
-Against a server with `anonymous: true` and no signed-in principal, `submit()` gets a ticket back and keeps it in the ledger. `get()` and `confirm()` pass it, so the duplicate check works, a shipped fix can be confirmed, and `checkTickets()` reads each open anonymous request by its ticket, since there is no inbox and no notice. A request merged into another as a duplicate is read until that original finishes, and counts as shipped when the original ships. A request that cannot be read (its ticket refused, say) is listed under `failed`, and the others are still read. Shipped requests go to `onShipped` as usual. The ticket is a credential: it stays in the ledger and is never shown to the model.
+Against a server with `anonymous: true` and no signed-in principal, `submit()` gets a ticket back and keeps it in the ledger. `get()` and `confirm()` pass it, so the duplicate check works, a shipped fix can be confirmed, and `checkTickets()` reads each open anonymous request by its ticket, since there is no inbox and no notice. A request merged into another as a duplicate is read until that original finishes, and counts as shipped when the original ships. A request that cannot be read (its ticket refused, say) is listed under `failed`, and the others are still read; when none can be read, `checkTickets()` rejects. `checkInbox()` also records requests filed in another session or on another machine of the same principal. A replayed submission (an `idempotencyKey` used before) is not counted against the daily cap twice. Shipped requests go to `onShipped` as usual. The ticket is a credential: it stays in the ledger and is never shown to the model.
 
 ## The ledger
 

@@ -240,7 +240,7 @@ describe("anonymous tickets", () => {
     expect(await cr.checkTickets()).toEqual({ updated: [], shipped: [] });
   });
 
-  it("reads a duplicate the ledger has no original status for, once, and stops when the server gives none", async () => {
+  it("reads a duplicate the ledger has no original status for", async () => {
     const ledger = new MemoryLedger();
     const { cr, service } = await setup({ anonymous: true, getPrincipal: () => null }, {}, ledger);
     const first = await cr.submit(gap);
@@ -371,6 +371,15 @@ describe("inbox and replays across sessions", () => {
     expect(shipped).toEqual([filed.result.requestId]);
     const tool = await cr.callSubmissionTool({ ...gap, idempotencyKey: "key-3" });
     expect(tool.content[0]!.text).toBe(`Already filed as ${filed.result.requestId}, which is shipped.`);
+  });
+
+  it("returns a replay that found a shipment even when onShipped rejects", async () => {
+    const { cr, service } = await setup({}, { onShipped: () => Promise.reject(new Error("host bug")) });
+    const filed = await cr.submit({ ...gap, idempotencyKey: "key-5" });
+    if (!filed.submitted) throw new Error("not filed");
+    await service.transition(filed.result.requestId, { status: "shipped", resolution: { availability: "all", workaroundObsolete: true } });
+    const again = await cr.submit({ ...gap, idempotencyKey: "key-5" });
+    expect(again).toMatchObject({ submitted: true, result: { requestId: filed.result.requestId, status: "shipped" } });
   });
 
   it("records what earlier pages changed when a later inbox page fails", async () => {

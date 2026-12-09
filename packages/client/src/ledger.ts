@@ -1,8 +1,10 @@
 /**
- * What the client remembers about its own requests, so a later session can find
- * them (SEP sections 7 and 11): the acceptance tests it sent (the server never returns
- * them), the workaround it is relying on, the last status it saw, and the daily count
- * behind the submission cap. Nothing in it is sent to the server.
+ * What the client remembers about its requests, so a later session can find them (SEP
+ * sections 7 and 11): the acceptance tests it sent (the server returns them only while a
+ * request waits for a check), the workaround it is relying on, the last status it saw,
+ * and the daily count behind the submission cap. Requests of the same principal filed
+ * elsewhere are added from the inbox, with what the server gives. Nothing in it is sent
+ * to the server, except a ticket, back to the server that issued it.
  */
 import { readJsonFile, readLocked, withFileLock, writePrivateJson } from "./json-file.js";
 import type { AcceptanceTest, Status, Target } from "./types.js";

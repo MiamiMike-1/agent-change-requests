@@ -466,7 +466,7 @@ describe("inbox and replays across sessions", () => {
     expect(seen).toEqual([expect.objectContaining({ requestId: filed.result.requestId, workaround: gap.context.workaround, workaroundObsolete: true, status: "shipped" })]);
   });
 
-  it("skips onShipped for its own request once it was confirmed elsewhere", async () => {
+  it("still tells the host to retire its workaround when another session confirmed the fix", async () => {
     const first = await setup();
     const filed = await first.cr.submit(gap);
     if (!filed.submitted) throw new Error("not filed");
@@ -474,8 +474,10 @@ describe("inbox and replays across sessions", () => {
     const second = await setup({ service: first.service });
     await second.cr.confirm({ requestId: filed.result.requestId, outcome: "pass", evidence: "replay" });
     await first.cr.checkInbox();
-    expect(first.shipped).toEqual([]);
-    expect(first.cr.entries()).toEqual([expect.objectContaining({ status: "shipped", confirmed: "pass" })]);
+    expect(first.shipped).toEqual([filed.result.requestId]);
+    expect(first.cr.entries()).toEqual([expect.objectContaining({ status: "shipped", confirmed: "pass", workaroundObsolete: true })]);
+    await first.cr.checkInbox();
+    expect(first.shipped).toHaveLength(1);
   });
 
   it("keeps a replay of another draft under the same key off this draft's fingerprint and workaround", async () => {
@@ -529,6 +531,89 @@ describe("inbox and replays across sessions", () => {
     }) as typeof call;
     await expect(cr.get(filed.result.requestId)).rejects.toThrow("not a status of that request");
     expect(cr.entries()[0]!.status).toBe("received");
+  });
+
+  it("polls a ticket again once a replay recovers it", async () => {
+    const ledger = new MemoryLedger();
+    const { cr } = await setup({ anonymous: true, getPrincipal: () => null }, {}, ledger);
+    const filed = await cr.submit({ ...gap, idempotencyKey: "key-8" });
+    if (!filed.submitted) throw new Error("not filed");
+    const data = ledger.load();
+    const good = data.requests[filed.result.requestId]!.ticket;
+    data.requests[filed.result.requestId]!.ticket = "crt_not_a_real_ticket";
+    ledger.save(data);
+    await expect(cr.checkTickets()).rejects.toThrow();
+    const fixed = ledger.load();
+    fixed.requests[filed.result.requestId]!.ticket = good;
+    ledger.save(fixed);
+    await cr.submit({ ...gap, idempotencyKey: "key-8" });
+    expect(ledger.load().requests[filed.result.requestId]!.unreadable).toBe(false);
+  });
+
+  it("calls onShipped from a replay of a request another session already confirmed", async () => {
+    const one = await setup();
+    const filed = await one.cr.submit({ ...gap, idempotencyKey: "key-9" });
+    if (!filed.submitted) throw new Error("not filed");
+    await one.service.transition(filed.result.requestId, { status: "shipped", resolution: { availability: "all", workaroundObsolete: true } });
+    await one.cr.confirm({ requestId: filed.result.requestId, outcome: "pass", evidence: "replay" });
+    const two = await setup({ service: one.service });
+    await two.cr.submit({ ...gap, idempotencyKey: "key-9" });
+    expect(two.shipped).toEqual([filed.result.requestId]);
+  });
+
+  it("reports a request listed on two pages once, with its later status", async () => {
+    const { cr, shipped, ledger } = await setup();
+    const data = ledger.load();
+    data.requests["crq_moved"] = { requestId: "crq_moved", title: "t", status: "triaged", submittedAt: "t", updatedAt: "t" };
+    ledger.save(data);
+    const planned: StatusObject = { requestId: "crq_moved", status: "planned", updatedAt: "2026-12-09T00:00:00Z", demand: 1 };
+    const done: StatusObject = { ...planned, status: "shipped", updatedAt: "2026-12-09T01:00:00Z", resolution: { availability: "all", workaroundObsolete: true } };
+    let calls = 0;
+    cr.list = async () => (++calls === 1 ? { requests: [planned], nextCursor: "c2" } : { requests: [done] });
+    const check = await cr.checkInbox();
+    expect(check.updated).toEqual([done]);
+    expect(shipped).toEqual(["crq_moved"]);
+  });
+
+  it("records a submission whose status it does not know as received", async () => {
+    const { cr, client, ledger } = await setup();
+    const call = client.request.bind(client);
+    client.request = (async (...args: Parameters<typeof call>) => {
+      const answer = (await call(...args)) as Record<string, unknown>;
+      return (args[0] as { method: string }).method === "changeRequests/submit" ? { ...answer, status: "queued" } : answer;
+    }) as typeof call;
+    const filed = await cr.submit(gap);
+    expect(filed).toMatchObject({ submitted: true, result: { status: "received" } });
+    expect(Object.values(ledger.load().requests)).toHaveLength(1);
+  });
+
+  it("counts replays of other drafts under one key once", async () => {
+    const one = await setup();
+    const filed = await one.cr.submit({ ...gap, idempotencyKey: "key-10" });
+    if (!filed.submitted) throw new Error("not filed");
+    const two = await setup({ service: one.service });
+    for (const n of [1, 2, 3]) await two.cr.submit({ ...gap, title: `Draft ${n}`, idempotencyKey: "key-10" }, { newProblem: true });
+    expect(Object.values(two.ledger.load().submissions)).toEqual([1]);
+  });
+
+  it("does not run a test with an unsupported method or a malformed expect", async () => {
+    const { cr, service, client } = await setup({}, { replayPolicy: () => true });
+    const filed = await cr.submit(gap);
+    if (!filed.submitted) throw new Error("not filed");
+    await service.transition(filed.result.requestId, { status: "shipped", resolution: { availability: "all" } });
+    const call = client.request.bind(client);
+    const ran: string[] = [];
+    client.request = (async (...args: Parameters<typeof call>) => {
+      const method = (args[0] as { method: string }).method;
+      ran.push(method);
+      const answer = (await call(...args)) as Record<string, unknown>;
+      if (method === "changeRequests/get")
+        return { ...answer, acceptanceTests: [{ call: { method: "prompts/gets", params: {} } }, { call: { method: "tools/call", params: { name: "list_invoices" } }, expect: { textContains: "x" } }] };
+      return answer;
+    }) as typeof call;
+    await expect(cr.retestAndConfirm(filed.result.requestId)).rejects.toThrow("No acceptance tests");
+    expect(ran).not.toContain("prompts/gets");
+    expect(ran).not.toContain("tools/call");
   });
 
   it("stops paging when the server repeats a cursor", async () => {

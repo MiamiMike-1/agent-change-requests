@@ -225,24 +225,13 @@ export function readLocked(
     // It may hold tickets, and a rename keeps the mode: make it private first, and leave it
     // where it is if that fails (another account's file, say). target() followed any link,
     // so this is the file itself.
-    let mode: number | undefined;
+    // A file that cannot be renamed stays private: its old mode is never put back, since
+    // by then the path may name another file (swapped in through a link).
     try {
-      const before = statSync(file).mode & 0o777;
       chmodSync(file, 0o600);
-      // Restored only after a chmod that worked, so a failed one never changes a file
-      // swapped in since (through a link) to a wider mode.
-      mode = before;
       renameSync(file, aside);
     } catch (error) {
       if (errno(error) === "ENOENT") return;
-      // Left where it was, with its mode as it was.
-      if (mode !== undefined) {
-        try {
-          chmodSync(file, mode);
-        } catch {
-          // Leave it private.
-        }
-      }
       throw error;
     }
   });

@@ -2,8 +2,7 @@
  * What the client remembers about its requests, so a later session can find them (SEP
  * sections 7 and 11): the acceptance tests it sent (the server returns them only while a
  * request waits for a check), the workaround it is relying on, the last status it saw,
- * and the daily count behind the submission cap. Requests of the same principal filed
- * elsewhere are added from the inbox, with what the server gives. Nothing in it is sent
+ * and the daily count behind the submission cap. Nothing in it is sent
  * to the server, except a ticket, back to the server that issued it.
  */
 import { readJsonFile, readLocked, withFileLock, writePrivateJson } from "./json-file.js";
@@ -33,6 +32,8 @@ export interface LedgerEntry {
   confirmed?: "pass" | "fail";
   /** The server answered not_found for this request's ticket: checkTickets stops reading it. */
   unreadable?: boolean;
+  /** Counted against the daily cap, so a replay never counts it again. */
+  counted?: boolean;
 }
 
 export interface LedgerData {

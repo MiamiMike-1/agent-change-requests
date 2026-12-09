@@ -36,6 +36,14 @@ export class LedgerError extends Error {
   }
 }
 
+/** Why a LedgerError happened when another session held the lock too long (its cause). */
+export class LedgerLockTimeout extends Error {
+  constructor() {
+    super("another session is holding the ledger's lock");
+    this.name = "LedgerLockTimeout";
+  }
+}
+
 function errno(error: unknown): string | undefined {
   return (error as NodeJS.ErrnoException)?.code;
 }
@@ -151,7 +159,7 @@ export function withFileLock<T>(path: string, fn: (lock: Lock) => T): T {
       } catch {
         // Gone already: try again.
       }
-      if (Date.now() > deadline) throw new Error("another session is holding the ledger's lock");
+      if (Date.now() > deadline) throw new LedgerLockTimeout();
       sleep(25);
     }
   });

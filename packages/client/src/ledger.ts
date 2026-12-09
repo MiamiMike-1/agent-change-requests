@@ -34,17 +34,38 @@ export interface LedgerEntry {
   unreadable?: boolean;
   /** Counted against the daily cap, so a replay never counts it again. */
   counted?: boolean;
+  /** When the verdict in confirmed was given, so a delayed read never replaces a newer one. */
+  confirmedAt?: string;
+  /** Recorded from the inbox (adoptFromInbox), not filed through this ledger. */
+  adopted?: boolean;
+  /** onShipped has had this shipment (false: claimed or failed, to be offered again). */
+  shipReported?: boolean;
+  /** When a session claimed the shipment for onShipped ("" once released). */
+  shipClaimedAt?: string;
+  /** Which claim that was, so a session never reports one another session took over. */
+  shipClaimId?: string;
 }
 
 export interface LedgerData {
   requests: Record<string, LedgerEntry>;
   /** Submissions per UTC day, for the client-side cap. */
   submissions: Record<string, number>;
+  /**
+   * A random key for this ledger's target digests (targetKey), so a private name cannot be
+   * found by hashing guesses. Made on the first submission with a target; never changed.
+   */
+  salt?: string;
 }
 
 export interface Ledger {
   load(): LedgerData;
   save(data: LedgerData): void;
+  /**
+   * Optional: reads the ledger, lets fn change it, and saves it, with no other session's
+   * save in between (FileLedger holds its lock throughout). Without it the client loads
+   * and saves, and concurrent sessions may both report one shipment.
+   */
+  update?<T>(fn: (data: LedgerData) => T): T;
 }
 
 function empty(): LedgerData {
@@ -78,6 +99,8 @@ function parse(raw: Record<string, unknown> | undefined): LedgerData {
   return {
     requests: (isRecord(raw?.["requests"]) ? raw["requests"] : {}) as LedgerData["requests"],
     submissions: (isRecord(raw?.["submissions"]) ? raw["submissions"] : {}) as LedgerData["submissions"],
+    // Anything but a non-empty string is no salt (the plain digest), never a reason to set the file aside.
+    ...(typeof raw?.["salt"] === "string" && raw["salt"] !== "" ? { salt: raw["salt"] } : {}),
   };
 }
 
@@ -118,7 +141,9 @@ export function mergeLedgers(disk: LedgerData, saving: LedgerData, base?: Ledger
     const onDisk = disk.submissions[day] ?? 0;
     submissions[day] = base ? onDisk + Math.max(0, count - (base.submissions[day] ?? 0)) : Math.max(count, onDisk);
   }
-  return { requests, submissions };
+  // The first salt written stays: digests made with it must keep matching.
+  const salt = disk.salt || saving.salt || undefined;
+  return salt === undefined ? { requests, submissions } : { requests, submissions, salt };
 }
 
 /**
@@ -150,5 +175,16 @@ export class FileLedger implements Ledger {
     });
     // A later save of the same snapshot applies only what changed after this one.
     this.bases.set(data, structuredClone(data));
+  }
+
+  update<T>(fn: (data: LedgerData) => T): T {
+    return withFileLock(this.path, (lock) => {
+      const data = parse(readLocked(this.path, isLedger));
+      const before = JSON.stringify(data);
+      const out = fn(data);
+      // Unchanged: nothing is written, so a read-only ledger still serves reads.
+      if (JSON.stringify(data) !== before) writePrivateJson(this.path, data, lock);
+      return out;
+    });
   }
 }

@@ -14,6 +14,54 @@ Mostly clarifications. The one new rule, that a server must not add requests fil
 
 - `SPEC_VERSION` is `2026.12.09`. No other change.
 
+## More local paths redacted, a salted target digest (December 9, 2026)
+
+**Client package 0.8.0**
+
+- Redaction removes local paths in more forms:
+  - network shares (`smb://`, `nfs://`, `afp://`, `cifs://`, credentials included), an app's link to a file on this machine (`<scheme>://file/…`), any URI with an empty host (`<scheme>:///…`), and any scheme an app names in the new `localSchemes` redaction option;
+  - the path of a URI on this machine's own host (`localhost`, `127.x.x.x`, `0.0.0.0`, `[::1]`, with or without a scheme); the host and port stay, so `ws://localhost:8080` is unchanged;
+  - drive-letter paths written with forward slashes (`C:/Users/…`; at least one folder, so a phrase like `a:/b` stays);
+  - a quoted `file:` URI that holds spaces (or an apostrophe).
+  Every new rule leaves text it already cleaned as it is, so a review hook that returns what it was shown is not redacted twice. Server resource URIs such as `resource://invoices/123` stay as they are.
+- The name of a tool, prompt or extension target that is a path (a drive, a home folder, three or more levels, a backslash, or a URI) now goes through the path rules as well as the other-servers check; a name like `/fs/read` stays. A `file:/` URI used as any target's name is replaced whole, spaces and all; a tool named `file:read` keeps its name.
+- The ledger's target digest (`targetKey`) is an HMAC keyed with a random salt stored in the ledger (`salt`), so precomputed tables of common paths do not work across ledgers. The salt sits in the same 0600 file, so it does not stop someone holding the file from testing guesses. The first salt saved wins when sessions race. When the ledger does not keep the salt (a custom ledger that saves only the fields it knows, or a failed write), the plain digest is used instead. Plain digests from earlier ledgers still match, for the duplicate check and for replays.
+
+**Demo**
+
+- The release script reads every page of open requests before shipping, so more than 50 open requests are all shipped.
+
+### Upgrading
+
+- `LedgerData` gains an optional `salt`. A custom `Ledger` should keep it like the other fields; one that does not keeps working with the plain digest.
+- A 0.7.x client writing the same ledger file drops the salt. Digests made with it then stop matching, and the next 0.8.0 submission makes a new one. Upgrade every client sharing a ledger together.
+
+## onShipped once per shipment, and inbox adoption with limits (December 9, 2026)
+
+**Client package 0.7.9**
+
+- Every read records what the server returned through one locked ledger update (`get()`, `list()`, `withdraw()`, `confirm()`, `checkInbox()`, `checkTickets()`, the duplicate check and a replayed submit). That update claims each shipment that makes a workaround obsolete before `onShipped` is called, so:
+  - concurrent checks, in one process or in several sharing a `FileLedger`, call `onShipped` once;
+  - a read other than `checkInbox()` (a `get()` from SEP section 7, a verification job, the duplicate check) no longer records a shipment silently: it reports it;
+  - when `onShipped` throws or rejects, the other shipments are still reported and that one is offered again on a later read (`checkTickets()` reads it again), even if a verdict arrives in between; `checkInbox()` and `checkTickets()` reject with the first such error after the pass;
+  - before each call the claim is checked and renewed, so a slow callback earlier in a batch does not let another session take over and report the rest twice; a claim dated more than 10 minutes ahead (a fast clock) is not honoured. A claim lapses after 10 minutes, so a callback that runs longer than that can be called a second time by another read: reporting is at least once past that point;
+  - a session without `onShipped` sharing the ledger leaves a report another session still owes;
+  - when the ledger can be read but not written, shipments are still reported, at most once per client (another client, or the process started again, may report one again), and `onLedgerError` is told. Once the ledger can be written again, the outcome is recorded there. When another session only holds the lock too long, nothing is reported from that read: the lock holder or a later read reports it. `LedgerLockTimeout` (the `cause` of that `LedgerError`) is exported.
+- A delayed read never moves a request from a final status back to an open one (at the same `updatedAt` too), and a verdict older than the one recorded, from a read or a delayed `confirm()` answer, does not replace it (only the server's times are compared) (`confirmedAt` is kept).
+- A read that changes nothing does not save, with a custom ledger too.
+- New `adoptFromInbox` option: `checkInbox()` records requests of the same principal that this ledger does not hold (filed in another session or on another machine), so their shipments reach `onShipped` here. Off by default, since several projects can share one principal. Pass `belongsToProject` to keep your project's own; at most `maxPerCheck` (50) per check, across all its pages, and `maxAdopted` (500) at a time are adopted. Only requests still open, or shipped with the workaround obsolete and not yet verified, are adopted; one leaves the `maxAdopted` count once it is verified or finished. Long fields are left out, on later reads too. `belongsToProject` runs once per request, only for requests this ledger does not hold while the check can still adopt; if it throws, the request is not adopted and the check rejects with that error after the pass. A replay of an adopted request counts it once as this client's submission.
+- `Ledger` gains an optional `update(fn)`: a read-modify-write with no other save in between. `FileLedger` implements it under its lock; a ledger without it is loaded and saved as before. A read that changes nothing takes no lock.
+- `checkInbox()` returns `incomplete: true` when paging stopped early (100 pages, or a repeated cursor).
+- `checkTickets()` no longer rejects when the only requests it could not read are ones the server says do not exist (`not_found`); they are listed under `failed` and not read again.
+- A replay is the same draft as the stored request only when the server returns its title and kind and they match.
+- Ledger entries gain `confirmedAt`, `adopted`, `shipReported`, `shipClaimedAt` and `shipClaimId`.
+
+### Upgrading
+
+- A shipment a 0.7.8 ledger already marked `workaroundObsolete` is taken as reported and is not announced again. Shipments that 0.7.8 recorded through `get()` or `list()` without calling `onShipped` stay unannounced.
+- A shipment this ledger already knew was verified (`confirmed` set before the shipment was ever seen) is marked reported without a call. A `confirm()` that is the first read of a shipment still reports it.
+- A custom `Ledger` can add `update(fn)` to make the once-only guarantee hold across processes.
+
 ## Tickets, duplicates and replays that keep their outcome (December 9, 2026)
 
 **Client package 0.7.8**

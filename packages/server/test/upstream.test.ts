@@ -4,7 +4,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { ResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { describe, expect, it } from "vitest";
 import { installChangeRequests } from "../src/middleware.js";
-import { ChangeRequestsEndpointSink, GitHubIssueSink, issueBody, UpstreamRelay, upstreamRequest, wrapSink, type UpstreamRequest, type UpstreamSink, type UpstreamState } from "../src/upstream.js";
+import { ChangeRequestsEndpointSink, GitHubIssueSink, issueBody, relayKey, relayLabel, UpstreamRelay, upstreamRequest, wrapSink, type UpstreamRequest, type UpstreamSink, type UpstreamState } from "../src/upstream.js";
 import { SPEC_VERSION } from "../src/types.js";
 import { makeService, request } from "./helpers.js";
 
@@ -68,7 +68,16 @@ describe("UpstreamRelay", () => {
     expect(link?.ref).toBe("o/r#1");
     expect(sink.forwarded).toHaveLength(1);
     const sent = sink.forwarded[0]!;
-    expect(sent.server).toBe("Example");
+    // A sink that is not a maintainers' endpoint may publish what it gets: no name for it.
+    expect(sent).not.toHaveProperty("server");
+    class EndpointLike extends FakeSink {
+      readonly scored = true;
+    }
+    const endpoint = new EndpointLike();
+    const named = new UpstreamRelay({ service, sinks: { [EXT]: endpoint }, serverName: "Example" });
+    const again = await service.submit("user_a", specRequest({ idempotencyKey: "named-1", title: "Another one" }));
+    await named.forward(again.requestId);
+    expect(endpoint.forwarded[0]!.server).toBe("Example");
     expect(JSON.stringify(sent)).not.toContain("user_a");
     expect(JSON.stringify(sent)).not.toContain("Secret workaround");
     expect(sent).not.toHaveProperty("context");
@@ -184,6 +193,15 @@ describe("UpstreamRelay", () => {
     const relay = new UpstreamRelay({ service, sinks: { [EXT]: sink }, extensionId: EXT });
     const { requestId } = await service.submit("user_a", specRequest({ target: { type: "extension", name: "com.other/change-requests" } }));
     expect((await relay.forward(requestId))?.extension).toBe(EXT);
+  });
+
+  it("keeps a request that names another extension away from extensionId's sink, whatever it says it is about", async () => {
+    const { service } = makeService();
+    const sink = new FakeSink();
+    const relay = new UpstreamRelay({ service, sinks: { [EXT]: sink }, extensionId: EXT });
+    const { requestId } = await service.submit("user_a", specRequest({ about: "spec", target: { type: "extension", name: "com.other/another-extension" } }));
+    expect(await relay.forward(requestId)).toBeNull();
+    expect(sink.forwarded).toHaveLength(0);
   });
 
   it("does not forward requests about the app", async () => {
@@ -519,7 +537,61 @@ describe("ChangeRequestsEndpointSink", () => {
     expect(JSON.stringify(await upstream.get(null, labelled.requestId, labelled.ticket))).not.toContain("Example MCP");
     expect(JSON.stringify(await upstream.serverScorecard())).not.toContain("Example MCP");
     // The relaying server's scorecard says how many requests it passed on.
-    expect((await service.serverScorecard()).relayed).toBe(2);
+    const card = await service.serverScorecard();
+    expect(card.relayed).toBe(2);
+    expect(card.byTarget.extension).toEqual({ requests: 2, shipped: 0, relayed: 2, relayedShipped: 0 });
+
+    // The key is a digest: the same request repeats it, and two relays whose local ids
+    // and times match still get different keys for different requests.
+    const base = { requestId: "crq_1", kind: "bug" as const, title: "A", description: "First.", submittedAt: "2026-01-01T00:00:00.000Z" };
+    expect(relayKey(base)).toBe(relayKey({ ...base, server: "Example MCP" }));
+    // Two relays whose ids and words match but whose targets differ do not share a key.
+    const targeted = { ...base, target: { type: "extension" as const, name: "com.example/change-requests", component: "Section 3" } };
+    expect(relayKey(targeted)).not.toBe(relayKey(base));
+    expect(relayKey(targeted)).not.toBe(relayKey({ ...targeted, target: { ...targeted.target, component: "Section 13" } }));
+    expect(relayKey(targeted)).toBe(relayKey({ ...targeted, target: { component: "Section 3", name: "com.example/change-requests", type: "extension" as const } }));
+    // A name the receiver would refuse is cleaned up, not sent as it is.
+    expect(relayLabel("Example\nMCP\t ")).toBe("Example MCP");
+    expect(relayLabel("Half\ud83d")).toBe("Half");
+    expect(relayLabel(" \n ")).toBeUndefined();
+    expect(relayKey(base)).not.toBe(relayKey({ ...base, title: "B" }));
+    expect(relayKey(base)).toMatch(/^relay:[0-9a-f]{64}$/);
+    // The relay's own key is random and kept with the request: the requester, who knows
+    // every field of their own request, cannot work it out and claim the relay's ticket.
+    const kept = (await service.recordOf(a.requestId)).relayKey;
+    expect(kept).toMatch(/^relay:[0-9a-f]{64}$/);
+    expect(String(sent[0]!.idempotencyKey)).toBe(kept);
+    expect(kept).not.toBe(relayKey({ requestId: a.requestId, kind: "friction", title: "Labelled", description: "Ping @someone: the line sits after a long table.", target: { type: "extension", name: "com.example/change-requests", component: "spec" }, submittedAt: (await service.recordOf(a.requestId)).createdAt }));
+    expect(await service.relayKeyFor(a.requestId)).toBe(kept);
+    expect(JSON.stringify(await service.get("user_a", a.requestId))).not.toContain(kept!);
+    expect(JSON.stringify(await service.list("user_a"))).not.toContain("relay:");
+    // A long name is cut on a whole character, never through an emoji.
+    expect(relayLabel(`${"x".repeat(99)}😀`)).toBe("x".repeat(99));
+    expect(relayLabel(`${"x".repeat(98)}😀`)).toBe(`${"x".repeat(98)}😀`);
+    // A label the endpoint cannot keep is dropped, and the request is still taken: a relay
+    // on an older version may send one cut through an emoji or ending in a line break.
+    const labelOf = async (title: string) => (await upstream.listAll()).items.find((r) => r.title === title)!.relayedBy;
+    const odd = { kind: "feature_request", description: "Odd label." };
+    await upstream.submit(null, { ...odd, title: "Half", idempotencyKey: "h1", relayedBy: "x\ud83d" });
+    await upstream.submit(null, { ...odd, title: "Two lines", idempotencyKey: "h2", relayedBy: "Example\nMCP" });
+    await upstream.submit(null, { ...odd, title: "Long", idempotencyKey: "h3", relayedBy: "x".repeat(101) });
+    await upstream.submit(null, { ...odd, title: "Edges", idempotencyKey: "h4", relayedBy: "\nExample\t" });
+    expect([await labelOf("Half"), await labelOf("Two lines"), await labelOf("Long"), await labelOf("Edges")]).toEqual([undefined, undefined, undefined, "Example"]);
+
+    // A blank name is no name, and the label is one trimmed line.
+    const blank = new UpstreamRelay({ service, sinks: { [EXT]: new ChangeRequestsEndpointSink({ call: spy }) }, serverName: "  " });
+    const c = await service.submit("user_a", specRequest({ title: "Blank" }));
+    await blank.forward(c.requestId);
+    expect(sent[2]).not.toHaveProperty("relayedBy");
+    const direct = { kind: "feature_request", title: "Direct", description: "Filed here.", idempotencyKey: "d1" };
+    await upstream.submit(null, { ...direct, relayedBy: "  Example MCP  " });
+    expect((await upstream.listAll()).items.find((r) => r.title === "Direct")!.relayedBy).toBe("Example MCP");
+    // The caller's own object is left as it was, even a frozen one.
+    const frozen = Object.freeze({ ...direct, idempotencyKey: "d5", title: "Frozen", relayedBy: " Example " });
+    await upstream.submit(null, frozen);
+    expect(frozen.relayedBy).toBe(" Example ");
+    await upstream.submit(null, { ...direct, idempotencyKey: "d3", title: "Blank label", relayedBy: "   " });
+    expect((await upstream.listAll()).items.find((r) => r.title === "Blank label")!.relayedBy).toBeUndefined();
   });
 
   it("confirms a relayed fix upstream with the ticket, and the maintainers' scorecard counts it as unknown", async () => {

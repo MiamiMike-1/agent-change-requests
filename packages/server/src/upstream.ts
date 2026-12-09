@@ -4,9 +4,10 @@
  * inbox. A server receives these requests like any other; the relay is what gets them
  * one level up, to the people who can change the standard or its SDKs.
  */
+import { createHash } from "node:crypto";
 import { ChangeRequestError } from "./errors.js";
 import { isTerminal } from "./lifecycle.js";
-import { LIMITS, pickImpact, pickTarget } from "./validate.js";
+import { LIMITS, pickImpact, pickTarget, stableJson } from "./validate.js";
 import { compareVersions } from "./versions.js";
 import type { ChangeRequestService } from "./service.js";
 import { SPEC_VERSION } from "./types.js";
@@ -30,6 +31,11 @@ export interface UpstreamRequest {
    * it as a label so maintainers can see where requests come from.
    */
   server?: string;
+  /**
+   * The idempotency key for this copy, set by UpstreamRelay: random, and the same on every
+   * retry. A sink that files with an idempotency key should use it.
+   */
+  key?: string;
   submittedAt: string;
 }
 
@@ -95,6 +101,7 @@ export interface RevisionState {
  */
 export function wrapSink(sink: UpstreamSink, overrides: Partial<Pick<UpstreamSink, "forward" | "poll">>): UpstreamSink {
   const wrapped: UpstreamSink = {
+    ...(sink.scored === undefined ? {} : { scored: sink.scored }),
     forward: overrides.forward ?? ((request) => sink.forward(request)),
     poll: overrides.poll ?? ((ref) => sink.poll(ref)),
   };
@@ -106,6 +113,12 @@ export function wrapSink(sink: UpstreamSink, overrides: Partial<Pick<UpstreamSin
 
 /** Somewhere a relayed request lands, such as an issue tracker. */
 export interface UpstreamSink {
+  /**
+   * True when the place keeps its own scorecard, as a maintainers' endpoint does, so a
+   * forwarded request is counted there as well as here. Leave it unset for a mirror, such
+   * as an issue tracker: the scorecard's relayed counts then leave the request alone.
+   */
+  readonly scored?: boolean;
   forward(request: UpstreamRequest): Promise<{ ref: string; url?: string }>;
   poll(ref: string): Promise<UpstreamState>;
   /**
@@ -144,7 +157,9 @@ export interface UpstreamRelayOptions {
   /**
    * A name for this server, sent to the maintainers with each relayed request as
    * relayedBy (SEP section 3). Leave it out, the default, to relay without saying who
-   * you are: nothing that names this server is then sent.
+   * you are: nothing that names this server is then sent. Only a maintainers' endpoint (a
+   * sink with scored true, such as ChangeRequestsEndpointSink) is given the name. Any other
+   * sink, such as GitHubIssueSink or one of your own, may publish what it gets and is not.
    */
   serverName?: string;
   /**
@@ -234,7 +249,8 @@ export class UpstreamRelay {
     // finds a built-in of Object as if it were a sink.
     this.sinks = new Map(Object.entries(options.sinks));
     this.extensionId = options.extensionId;
-    this.serverName = options.serverName;
+    // A blank name is no name, and every sink gets the cleaned-up one.
+    this.serverName = relayLabel(options.serverName);
     this.onError = options.onError ?? (() => {});
     this.now = options.now ?? (() => new Date());
     this.maxPerDay = options.maxPerDay ?? 20;
@@ -456,8 +472,15 @@ export class UpstreamRelay {
     }
     this.sentAt.push(nowMs);
 
-    const sent = await sink.forward(upstreamRequest(record, this.serverName));
+    // The name goes only to a maintainers' endpoint, which must keep it to the maintainers
+    // (SEP section 3). Any other sink may publish what it is given.
+    const copy = upstreamRequest(record, sink.scored === true ? this.serverName : undefined);
+    copy.key = await this.service.relayKeyFor(requestId);
+    const sent = await sink.forward(copy);
+    // A sink that does not say whether its place keeps a scorecard leaves the link without
+    // an answer, and the scorecard then goes by the shape of the ref (see countedUpstream).
     const link: UpstreamLink = { extension, ref: sent.ref, forwardedAt: this.now().toISOString() };
+    if (typeof sink.scored === "boolean") link.scored = sink.scored;
     if (sent.url) link.url = sent.url;
     await this.service.setUpstream(requestId, link);
 
@@ -484,7 +507,14 @@ export class UpstreamRelay {
     if (named !== undefined && this.sinks.has(named)) return named;
     // The change requests extension has a different vendor prefix on every server until
     // its identifier is approved, so a request about it may name a prefix with no sink.
-    if (record.about === "spec") return this.extensionId;
+    // Only that case falls back: a request that names some other extension stays with it,
+    // whatever the caller put in "about".
+    const name = named?.trim().toLowerCase();
+    const alias =
+      name === undefined ||
+      name.endsWith("/change-requests") ||
+      ["change-requests", "change_requests", "agent-change-requests", "agent change requests"].includes(name);
+    if (record.about === "spec" && alias) return this.extensionId;
     return named;
   }
 }
@@ -503,11 +533,47 @@ export interface ChangeRequestsEndpointSinkOptions {
 }
 
 /**
+ * A key for a relayed copy made from the request itself, for a sink used without
+ * UpstreamRelay. The same request always gets the same key, and it names no server.
+ *
+ * Anyone who knows the request can work this key out, the original requester included, and
+ * on an endpoint that takes anonymous callers the key and the request together return the
+ * ticket. UpstreamRelay therefore sends a random key it keeps with the request
+ * (UpstreamRequest.key), and ChangeRequestsEndpointSink uses that one when it is there.
+ */
+export function relayKey(request: UpstreamRequest): string {
+  const parts = [
+    request.requestId, request.submittedAt, request.kind, request.title, request.description,
+    request.target ?? null, request.failureMode ?? null, request.impact ?? null,
+  ];
+  return `relay:${createHash("sha256").update(stableJson(parts)).digest("hex")}`;
+}
+
+/**
+ * The operator's name for this server as it is sent: one line of well-formed text, trimmed,
+ * and cut on a whole character. A line break or control character becomes a space and half
+ * of a surrogate pair is dropped, so a name the receiver would refuse never blocks a forward.
+ */
+export function relayLabel(name: string | undefined): string | undefined {
+  const clean = (name ?? "")
+    .replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, "")
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\s]+/g, " ")
+    .trim();
+  let label = "";
+  for (const ch of clean) {
+    if (label.length + ch.length > LIMITS.relayedBy) break;
+    label += ch;
+  }
+  return label.trim() || undefined;
+}
+
+/**
  * Relays to an endpoint that itself speaks this extension and accepts anonymous
  * callers (SEP section 3). The relaying server needs no account or credential there:
  * it submits anonymously, keeps the ticket, and reads the answer with it.
  */
 export class ChangeRequestsEndpointSink implements UpstreamSink {
+  readonly scored = true;
   private readonly send: UpstreamCall;
   private seenRevision: string | undefined;
 
@@ -540,11 +606,10 @@ export class ChangeRequestsEndpointSink implements UpstreamSink {
       kind: request.kind,
       title: request.title,
       description: request.description,
-      // The same request always carries the same key, so a retried forward files once.
-      // The key names no server: a label goes in relayedBy, and only when the operator set one.
-      idempotencyKey: `relay:${request.requestId}:${request.submittedAt}`.slice(0, 200),
+      idempotencyKey: request.key ?? relayKey(request),
     };
-    if (request.server) params.relayedBy = request.server.slice(0, LIMITS.relayedBy);
+    const label = relayLabel(request.server);
+    if (label) params.relayedBy = label;
     if (request.target) params.target = request.target;
     if (request.failureMode !== undefined) params.failureMode = request.failureMode;
     if (request.impact) params.impact = request.impact;
@@ -675,7 +740,8 @@ export function issueBody(request: UpstreamRequest): string {
     ].filter(Boolean);
     if (bits.length) facts.push(`- Impact: ${bits.join(", ")}`);
   }
-  if (request.server) facts.push(`- Relayed by: ${neutralize(request.server)}`);
+  // The relaying server's name is left out: an issue may be public, and the name is for
+  // the maintainers' own view only (SEP section 3).
   facts.push(`- Request: \`${request.requestId}\`, submitted ${request.submittedAt}`);
   return [
     "An agent filed this change request about the extension itself. The relaying server sent only the fields below: no requester identity, task context, or acceptance tests.",

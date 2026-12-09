@@ -110,7 +110,11 @@ describe("computeServerScorecard", () => {
     });
 
   // a, b and e name no target; d is about a tool; c and f are about an extension, and only c was relayed.
-  const BY_TARGET = { unspecified: { requests: 3, shipped: 3 }, extension: { requests: 2, shipped: 1 }, tool: { requests: 1, shipped: 1 } };
+  const BY_TARGET = {
+    unspecified: { requests: 3, shipped: 3, relayed: 0, relayedShipped: 0 },
+    extension: { requests: 2, shipped: 1, relayed: 1, relayedShipped: 1 },
+    tool: { requests: 1, shipped: 1, relayed: 0, relayedShipped: 0 },
+  };
 
   it("counts every requester's confirmation and says who controlled the requester", () => {
     const card = computeServerScorecard(
@@ -120,7 +124,7 @@ describe("computeServerScorecard", () => {
           stages: { requested: "2026-11-30T00:00:00.000Z", live: "2026-11-30T02:00:00.000Z", adopted: at },
         }),
         shipped("b", "user_b", { confirmations: [{ outcome: "pass", confirmedAt: at }, { outcome: "fail", confirmedAt: at }] }),
-        shipped("c", "user_b", { target: { type: "extension", name: "com.example/change-requests", component: "spec" }, upstream: { extension: "com.example/change-requests", ref: "crq_up", forwardedAt: at } }),
+        shipped("c", "user_b", { target: { type: "extension", name: "com.example/change-requests", component: "spec" }, upstream: { extension: "com.example/change-requests", ref: "crq_up", forwardedAt: at, scored: true } }),
         shipped("d", "acr:anonymous", { anonymous: true, target: { type: "tool", name: "search" } }),
         shipped("e", "ops_bot", { confirmations: [{ outcome: "pass", confirmedAt: at }] }),
         sampleRecord({ requestId: "f", idempotencyKey: "f", principal: "user_c", status: "received", target: { type: "extension", name: "com.example/other" } }),
@@ -155,7 +159,24 @@ describe("computeServerScorecard", () => {
       adopted: 1,
       byTarget: BY_TARGET,
       relayed: 1,
+      relayedShipped: 1,
     });
+  });
+
+  it("counts a request as relayed only when the other place keeps a scorecard", () => {
+    const ext = "com.example/change-requests";
+    const card = computeServerScorecard([
+      // Forwarded to a maintainers' endpoint by 0.16 or later.
+      shipped("a", "user_a", { upstream: { extension: ext, ref: "crq_1 crt_x", forwardedAt: at, scored: true } }),
+      // Forwarded to an endpoint before 0.16: recognized by the ticket in its ref.
+      shipped("b", "user_a", { upstream: { extension: ext, ref: "crq_2 tkt-0123456789abcdef", forwardedAt: at } }),
+      // Mirrored to an issue tracker, before and after 0.16: counted nowhere else.
+      shipped("c", "user_a", { upstream: { extension: ext, ref: "example-org/repo#3", forwardedAt: at } }),
+      shipped("d", "user_a", { upstream: { extension: ext, ref: "example-org/repo#4", forwardedAt: at, scored: false } }),
+    ]);
+    expect(card.requests).toBe(4);
+    expect(card.relayed).toBe(2);
+    expect(card.relayedShipped).toBe(2);
   });
 
   it("uses unknown when the server cannot establish the relationship", () => {

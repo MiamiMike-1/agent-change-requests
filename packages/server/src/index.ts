@@ -34,6 +34,7 @@ export {
   type ScorecardNumbers,
   type ScorecardOptions,
   type ServerScorecard,
+  type TargetCount,
   type ServerScorecardOptions,
 } from "./scorecard.js";
 export {
@@ -64,6 +65,8 @@ export {
   issueBody,
   upstreamRequest,
   wrapSink,
+  relayKey,
+  relayLabel,
   type UpstreamSink,
   type UpstreamRequest,
   type UpstreamState,

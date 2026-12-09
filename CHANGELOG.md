@@ -1,5 +1,42 @@
 # Changelog
 
+## Relayed requests can be subtracted exactly (December 8, 2026)
+
+Reviews of the change below found that `relayed` alone could not do its job. A reader had no count of relayed requests that shipped, and relayed requests are not all in `byTarget.extension`, so the overlap with the maintainers' endpoint could not be removed. A relay using the GitHub issue sink also still wrote its server name into the issue.
+
+**SEP** (revision `2026.12.08.1`)
+
+- Section 13: the scorecard should carry `relayedShipped`, and `relayed` and `relayedShipped` inside each `byTarget` entry. A reader subtracts them to count a relayed request once, and says so when it cannot. A request only copied to an issue tracker is not relayed: nothing else counts it.
+- Section 3: `relayedBy` is one line. A receiving server trims it, and drops one that is too long or holds a control character while still taking the request. A relaying server must not send it where the copy may become public. A relayed copy's `idempotencyKey` should be unique per request across servers and should not be something the requester can work out.
+- Section 3: where callers cannot be told apart, a repeated `idempotencyKey` gets the original result only when the request matches the first one too.
+- The draft date and the package versions in Reference Implementation are current again.
+
+**Server package 0.16.0**
+
+- `serverScorecard()` returns `relayedShipped`, and `relayed` and `relayedShipped` on each `byTarget` entry.
+- `submit` trims `relayedBy` and drops it when it is blank, longer than 100 characters, or holds a control character, a line break or half of a character pair. The request is still accepted, so a relay on an older version that sends an odd label is not refused. Only a `relayedBy` that is not a string is an error.
+- `UpstreamRelay` trims `serverName`, treats a blank one as unset, and cuts a long one on a whole character. `GitHubIssueSink` no longer writes "Relayed by" into the issue.
+- A sink says whether its destination keeps a scorecard (`scored`, true for `ChangeRequestsEndpointSink`). Only those forwards count as relayed, so a maintainers' endpoint that mirrors its requests to an issue tracker no longer reports them as relayed. Links stored before this release are recognized by the shape of their ref, a request id and a ticket, whatever the ticket looks like.
+- The relay's idempotency key is a random value kept with the request (`relayKey` on the stored record, read with `service.relayKeyFor()`, never returned to callers). Two relays whose local ids match no longer share a key, and a requester cannot work the key out and collect the relay's ticket from the endpoint. A sink receives it as `request.key`. The exported `relayKey()` digest remains as the fallback for a sink used without the relay.
+- `serverName` is given only to a sink that is a maintainers' endpoint (`scored`). A sink of your own that may publish what it gets no longer receives it. A name with a line break or control character is cleaned up before it is sent, also when the sink is built directly.
+- `submit` no longer changes the object it is given.
+- An anonymous retry gets the first result, with its ticket, only when every field of the request but `relayedBy` matches the first one, `about` included, also when two submits with one key race. A different request under a used key is refused with `invalid_params`. Before this, any anonymous caller who sent a key someone else had used received that caller's ticket.
+- A request that names some other extension is no longer relayed to the change requests maintainers because it says `about: "spec"`. Only a request with no extension target, or one that names the change requests extension under any vendor prefix or by a plain name such as `change-requests`, falls back to `extensionId`.
+- A forward's `scored` flag is stored only when the sink sets it, so a sink of your own that says nothing is still recognized by the shape of its ref. `TargetCount` is exported.
+- `SPEC_VERSION` is `2026.12.08.1`.
+
+**Client package 0.7.5**
+
+- Types for the new counts.
+- `retestAndConfirm` checks consent again after the replay policy answers, so a call is not made when consent was withdrawn while the policy was deciding.
+- Redaction finds `file:` URIs written with one slash, stops at a quote, and leaves a longer scheme that ends in `file` alone. A resource target whose name is a `file:` URI is replaced whole, so a path with spaces no longer leaves its last words behind.
+- When a reviewer changes the target of a submission, the duplicate check remembers the target that was filed.
+- Redaction covers everything inside `target`: a resource's name (a URI that may hold a local path), `component`, and any other key. Tool, prompt and extension names are still checked only against other servers' names. A new default rule replaces `file://` URIs. The ledger keeps a digest of the target as named (`targetKey`), so a second request about a target whose name was redacted is still pointed out.
+
+**Upgrading from 0.14**
+
+- The relay's idempotency key changed in 0.15.0 and again here, where it became a random value stored with the request. A forward that reached the maintainers on an older version but failed before the relay recorded it, and is retried after the upgrade, files a second copy upstream. That needs a lost answer to straddle the upgrade. Run `forwardPending()` before upgrading, or mark the second copy duplicate.
+
 ## Requests by target, and a relay label the operator chooses (December 8, 2026)
 
 A request to the maintainers asked for a way to tell requests about an extension from requests about each server, and to add scorecards up across servers. Each server's count mixed the two, a relayed request sat on two scorecards with nothing saying so, and the relay sent its server's name inside the idempotency key although the SEP says an endpoint cannot tell relays apart.

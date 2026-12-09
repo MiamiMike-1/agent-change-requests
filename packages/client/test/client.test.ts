@@ -133,7 +133,6 @@ describe("the loop, end to end", () => {
       reason: "possible_duplicate",
       matches: [{ requestId, title: gap.title, status: "received" }],
     });
-
     // The change ships.
     state.fixed = true;
     await service.transition(requestId, { status: "shipped", version: "1.1.0", resolution: { availability: "all", workaroundObsolete: true } });
@@ -284,6 +283,19 @@ describe("safe replay (SEP section 11)", () => {
     consent = false;
     expect((await cr.retestAndConfirm(requestId)).outcome).toBe("not_evaluated");
   });
+
+  it("does not make the call when consent is withdrawn while the policy is deciding", async () => {
+    let consent = true;
+    const { cr, service, requestId } = await shippedRequest({
+      consent: () => consent,
+      replayPolicy: async () => {
+        consent = false;
+        return true;
+      },
+    });
+    expect(await cr.retestAndConfirm(requestId)).toEqual({ outcome: "not_evaluated", tests: [{ index: 0, outcome: "not_evaluated" }], status: null });
+    expect((await service.listAll()).items[0]!.confirmations).toEqual([]);
+  });
 });
 
 describe("client-side controls", () => {
@@ -306,10 +318,39 @@ describe("client-side controls", () => {
     expect(seen.inbox).toBeUndefined();
   });
 
+  it("still points out a second request about a target whose name redaction changed", async () => {
+    // A different target that redacts to the same text is not mistaken for it.
+    const { cr, service } = await setup();
+    const about = (name: string, title: string) => ({ kind: "bug" as const, title, description: "Reading it fails.", target: { type: "resource" as const, name } });
+    const file = await cr.submit(about("file:///home/example/report.txt", "The report cannot be read"));
+    if (!file.submitted) throw new Error("expected a submission");
+    expect((await service.recordOf(file.result.requestId)).target).toEqual({ type: "resource", name: "file://<path>" });
+    expect(await cr.submit(about("file:///home/example/report.txt", "The report is cut short"))).toMatchObject({ reason: "possible_duplicate" });
+    expect(await cr.submit(about("file:///home/example/other.txt", "Another file fails"))).toMatchObject({ submitted: true });
+  });
+
   it("caps submissions per day", async () => {
     const { cr } = await setup({ dailyCap: 1 });
     expect((await cr.submit({ ...gap, target: { type: "tool", name: "a" } })).submitted).toBe(true);
     expect(await cr.submit({ ...gap, target: { type: "tool", name: "b" } })).toEqual({ submitted: false, reason: "daily_cap" });
+  });
+
+  it("matches later requests against the target a review hook changed it to", async () => {
+    const { cr } = await setup({ reviewAll: true, review: (params) => ({ ...params, target: { type: "tool", name: "pay_invoice" } }) });
+    const about = (name: string, title: string) => ({ kind: "bug" as const, title, description: "It fails.", target: { type: "tool" as const, name } });
+    expect(await cr.submit(about("list_invoices", "Filed about the wrong tool"))).toMatchObject({ submitted: true });
+    expect(await cr.submit(about("pay_invoice", "Paying fails twice"))).toMatchObject({ reason: "possible_duplicate" });
+    expect(await cr.submit(about("list_invoices", "Listing is slow"))).toMatchObject({ submitted: true });
+    // A reviewer who names another file is matched by that file, though both redact alike.
+    const moved = await setup({ reviewAll: true, review: (params) => ({ ...params, target: { type: "resource", name: "file:///home/example/right.txt" } }) });
+    const res = (name: string, title: string) => ({ kind: "bug" as const, title, description: "It fails.", target: { type: "resource" as const, name } });
+    expect(await moved.cr.submit(res("file:///home/example/wrong.txt", "Filed about the wrong file"))).toMatchObject({ submitted: true });
+    expect(await moved.cr.submit(res("file:///home/example/right.txt", "The right file again"))).toMatchObject({ reason: "possible_duplicate" });
+    // A reviewer who changes only the words leaves the target, and its digest, alone.
+    const words = await setup({ reviewAll: true, review: (params) => ({ ...params, title: `${params.title}, edited` }) });
+    const file = (title: string) => ({ kind: "bug" as const, title, description: "It fails.", target: { type: "resource" as const, name: "file:///home/example/report.txt" } });
+    expect(await words.cr.submit(file("The report cannot be read"))).toMatchObject({ submitted: true });
+    expect(await words.cr.submit(file("The report is cut short"))).toMatchObject({ reason: "possible_duplicate" });
   });
 
   it("lets a review hook cancel a request", async () => {

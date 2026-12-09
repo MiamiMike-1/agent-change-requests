@@ -3,7 +3,7 @@ import { ChangeRequestError } from "./errors.js";
 import { canTransition, isTerminal } from "./lifecycle.js";
 import { computeScorecard, computeServerScorecard, type Scorecard, type ScorecardOptions, type ServerScorecard, type ServerScorecardOptions } from "./scorecard.js";
 import { decodeCursor, encodeCursor, isChangeFeedStore, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, type ChangeFeedStore, type ChangeRequestStore } from "./store.js";
-import { LIMITS, pickImpact, pickTarget, validateChange, validateConfirmTests, validateSubmit } from "./validate.js";
+import { LIMITS, pickImpact, pickTarget, stableJson, validateChange, validateConfirmTests, validateSubmit } from "./validate.js";
 import { compareVersions as defaultCompareVersions, type CompareVersions } from "./versions.js";
 import {
   EVIDENCE,
@@ -17,6 +17,7 @@ import {
   type ChangesQuery,
   type ChangeType,
   type ChangeRequestRecord,
+  type SubmitInput,
   type Evidence,
   type InitiatedBy,
   type RequesterRelationship,
@@ -280,7 +281,7 @@ export class ChangeRequestService {
     const params = validateSubmit(input, { kinds: this.kinds, acceptanceTests: this.acceptanceTests });
 
     const existing = await this.store.findByIdempotencyKey(who, params.idempotencyKey);
-    if (existing) return { ...existing.firstResult, replayed: true };
+    if (existing) return this.replay(existing, params, anonymous);
 
     const now = this.now();
     const cap = anonymous ? this.anonymousDailyCap : this.dailyCap;
@@ -340,11 +341,37 @@ export class ChangeRequestService {
     } catch (error) {
       // A concurrent submit with the same key won the race: return its answer.
       const raced = await this.store.findByIdempotencyKey(who, params.idempotencyKey);
-      if (raced) return { ...raced.firstResult, replayed: true };
+      if (raced) return this.replay(raced, params, anonymous);
       throw error;
     }
     await this.emit({ type: "submitted", requestId, principal: who, status: "received", at });
     return { ...record.firstResult };
+  }
+
+  /**
+   * The answer to a repeated idempotency key. Anonymous callers share one principal, so a
+   * key alone does not show that a retry comes from the caller who filed. The first result
+   * carries that caller's ticket, so it goes only to someone who sends the whole request
+   * again: every field, not only its words. relayedBy is left out: it is a label, not part
+   * of the request, and a relay whose operator changed it must still be able to retry.
+   */
+  private replay(existing: ChangeRequestRecord, params: SubmitInput, anonymous: boolean): SubmitResult {
+    if (anonymous) {
+      const sent = stableJson([
+        params.kind, params.title, params.description, params.origin ?? "agent", params.about ?? this.inferAbout(params.target),
+        params.target ? pickTarget(params.target) : null, params.context ?? null, params.failureMode ?? null,
+        params.impact ? pickImpact(params.impact) : null, params.acceptanceTests ?? null,
+      ]);
+      const stored = stableJson([
+        existing.kind, existing.title, existing.description, existing.origin ?? "agent", existing.about,
+        existing.target ? pickTarget(existing.target) : null, existing.context ?? null, existing.failureMode ?? null,
+        existing.impact ? pickImpact(existing.impact) : null, existing.acceptanceTests ?? null,
+      ]);
+      if (sent !== stored) {
+        throw new ChangeRequestError("invalid_params", "This idempotency key was used for a different request. Send a new key.");
+      }
+    }
+    return { ...existing.firstResult, replayed: true };
   }
 
   /**
@@ -821,7 +848,8 @@ export class ChangeRequestService {
 
   /**
    * Records where a request was relayed upstream. Does not change status or raise an
-   * update. UpstreamRelay calls it; a builder with its own relay can too.
+   * update. UpstreamRelay calls it; a builder with its own relay can too, and should set
+   * the link's scored to say whether the place keeps a scorecard (see UpstreamLink).
    */
   async setUpstream(requestId: string, link: UpstreamLink): Promise<ChangeRequestRecord> {
     if (typeof link?.ref !== "string" || link.ref.length === 0) {
@@ -830,6 +858,19 @@ export class ChangeRequestService {
     return this.mutate(requestId, (r) => {
       r.upstream = { ...link };
     });
+  }
+
+  /**
+   * The idempotency key for relaying this request, made on first use and then kept. It is
+   * random, so the requester cannot work it out from what they know of their own request.
+   */
+  async relayKeyFor(requestId: string): Promise<string> {
+    const kept = typeof requestId === "string" ? (await this.store.get(requestId))?.relayKey : undefined;
+    if (kept) return kept;
+    const record = await this.mutate(requestId, (r) => {
+      r.relayKey ??= `relay:${randomBytes(32).toString("hex")}`;
+    });
+    return record.relayKey!;
   }
 
   /** The stored record, for the builder side. Checks no owner and does not clear the update. */

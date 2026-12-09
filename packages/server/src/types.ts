@@ -62,6 +62,22 @@ export interface UpstreamLink {
   /** A public link to the forwarded copy, when there is one. */
   url?: string;
   forwardedAt: string;
+  /**
+   * True when the place keeps its own scorecard, so the copy is counted there too: a
+   * maintainers' endpoint. False for a mirror, such as an issue tracker, which counts
+   * nothing. Links written before 0.16.0 lack it; see countedUpstream.
+   */
+  scored?: boolean;
+}
+
+/**
+ * Whether a relayed request is also counted on another scorecard (SEP section 13). A link
+ * from before 0.16.0 is recognized by its ref: an endpoint's is the request id and the
+ * ticket with a space between, whatever the ticket looks like, and it has no public link.
+ */
+export function countedUpstream(link: UpstreamLink | undefined): boolean {
+  if (!link) return false;
+  return link.scored ?? (link.url === undefined && /^\S+ \S+$/.test(link.ref));
 }
 
 export interface Attempt {
@@ -140,7 +156,7 @@ export type Evidence = (typeof EVIDENCE)[number];
  * The revision of the Agent Change Requests draft this package implements (SEP section 1,
  * `specVersion`). Revisions are listed in spec-revisions.json at the repository root.
  */
-export const SPEC_VERSION = "2026.12.08";
+export const SPEC_VERSION = "2026.12.08.1";
 
 /**
  * Who controls a requester, relative to the server being scored (SEP section 13). The
@@ -222,6 +238,13 @@ export interface ChangeRequestRecord {
   firstResult: SubmitResult;
   /** Set once the request was relayed to an extension's maintainers. */
   upstream?: UpstreamLink;
+  /**
+   * The idempotency key this server's relay uses for the request: random, made before the
+   * first forward, and kept so a retry sends the same one. Never returned to a caller: on
+   * an endpoint that takes anonymous callers, the key and the request together return the
+   * relay's ticket.
+   */
+  relayKey?: string;
   /**
    * The label a relaying server sent with this request, when it sent one (SEP section 3).
    * Unverified. For the maintainers' own view: never returned to callers, never in the scorecard.

@@ -33,6 +33,7 @@ export const DEFAULT_RULES: readonly RedactionRule[] = [
   { name: "email", pattern: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, replacement: "<email>" },
   { name: "phone", pattern: /(?<![\w-])(?:\+\d{1,3}[\s.-]?)?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}(?![\w-])/g, replacement: "<phone>" },
   { name: "ip_address", pattern: /\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/g, replacement: "<ip>" },
+  { name: "file_uri", pattern: /(?<![\w+.-])file:\/+[^\s"<>]+/gi, replacement: "file://<path>" },
   { name: "windows_path", pattern: /\b[A-Za-z]:\\(?:[^\\\s:*?"<>|]+\\)*[^\\\s:*?"<>|]*/g, replacement: "<path>" },
   { name: "file_path", pattern: /(?<![\w.:/-])(?:~|\.{1,2})?\/(?:[\w.@-]+\/)+[\w.@-]*/g, replacement: "<path>" },
   { name: "long_token", pattern: /\b(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{40,}\b/g, replacement: "<token>" },
@@ -109,8 +110,10 @@ export class Redactor {
 const FIXED_FIELDS = new Set(["kind", "idempotencyKey", "failureMode", "impact", "origin", "about"]);
 
 /**
- * Redacts a changeRequests/submit params object. Fixed fields pass through, target.name
- * is checked only against foreign names, and every other string is redacted.
+ * Redacts a changeRequests/submit params object. Fixed fields pass through. The name of a
+ * tool, prompt or extension is an identifier, so it is checked only against foreign names.
+ * A resource's name is a URI, which may hold a local path, so it is redacted like any
+ * other string, and so is everything else.
  */
 export function redactSubmission<T extends Record<string, unknown>>(
   params: T,
@@ -123,12 +126,18 @@ export function redactSubmission<T extends Record<string, unknown>>(
     if (FIXED_FIELDS.has(key)) {
       out[key] = value;
     } else if (key === "target" && value && typeof value === "object") {
-      const target = { ...(value as Record<string, unknown>) };
-      if (typeof target.name === "string") {
-        target.name = new Redactor({ ...options, rules: [], extraRules: [] }).text(target.name, "target.name", findings);
-      }
-      if (typeof target.component === "string") {
-        target.component = new Redactor({ ...options, rules: [], extraRules: [] }).text(target.component, "target.component", findings);
+      const names = new Redactor({ ...options, rules: [], extraRules: [] });
+      const target: Record<string, unknown> = {};
+      for (const [field, inner] of Object.entries(value as Record<string, unknown>)) {
+        if (field === "type") target[field] = inner;
+        else if (field === "name" && typeof inner === "string" && /^\s*file:/i.test(inner)) {
+          // A local file's URI, whole: a path with spaces would otherwise keep its tail.
+          target[field] = "file://<path>";
+          findings.push({ path: "target.name", rule: "file_uri" });
+        }
+        else if (field === "name" && typeof inner === "string" && (value as { type?: unknown }).type !== "resource") {
+          target[field] = names.text(inner, "target.name", findings);
+        } else target[field] = redactor.value(inner, `target.${field}`, findings);
       }
       out[key] = target;
     } else if (key === "acceptanceTests" && Array.isArray(value)) {

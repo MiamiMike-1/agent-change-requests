@@ -238,6 +238,12 @@ function fingerprintOf(input: SubmitParams): string {
   return createHash("sha256").update([input.kind, norm(input.title), norm(input.description), target].join("\n")).digest("hex").slice(0, 32);
 }
 
+/** A digest of the target as the caller named it. The ledger keeps this, not a private name. */
+function targetKeyOf(target: SubmitParams["target"]): string | undefined {
+  if (!target) return undefined;
+  return createHash("sha256").update([target.type, target.name ?? "", target.component ?? ""].join("\n")).digest("hex").slice(0, 32);
+}
+
 function sameTarget(a: SubmitParams["target"], b: LedgerEntry["target"]): boolean {
   if (!a || !b) return false;
   return a.type === b.type && (a.name ?? "") === (b.name ?? "") && (a.component ?? "") === (b.component ?? "");
@@ -413,7 +419,12 @@ export class ChangeRequestsClient {
     // An exact retry is suppressed. A different request about the same target is only
     // pointed out: two problems can share a tool, so the caller decides.
     const fingerprint = fingerprintOf(input);
-    const open = await this.openRequests(data, (e) => e.fingerprint === fingerprint || sameTarget(input.target, e.target));
+    // Redaction may have changed the target the ledger holds, so match on its digest.
+    const targetKey = targetKeyOf(input.target);
+    const open = await this.openRequests(
+      data,
+      (e) => e.fingerprint === fingerprint || (targetKey !== undefined && e.targetKey === targetKey) || sameTarget(input.target, e.target),
+    );
     const retry = open.find((o) => o.entry.fingerprint === fingerprint);
     if (retry) return { submitted: false, reason: "already_filed", requestId: retry.status.requestId, status: retry.status.status };
     if (open.length > 0 && !options.newProblem) {
@@ -429,10 +440,18 @@ export class ChangeRequestsClient {
     if (acceptanceTests && settings.acceptanceTests) draft.acceptanceTests = acceptanceTests;
 
     let { params, findings } = redactSubmission(draft, this.options.redaction);
+    // The digest the ledger keeps is of the target as named before redaction. A reviewer
+    // who names another target has named it unredacted too, so the digest follows theirs.
+    let filedTargetKey = targetKey;
     if (this.options.review && (this.options.reviewAll || findings.length > 0)) {
+      const shown = params.target;
       const verdict = await this.options.review(params, findings);
       if (verdict === false) return { submitted: false, reason: "cancelled" };
-      if (verdict !== true) ({ params, findings } = redactSubmission(verdict, this.options.redaction));
+      if (verdict !== true) {
+        const same = (!shown && !verdict.target) || sameTarget(verdict.target, shown);
+        if (!same) filedTargetKey = targetKeyOf(verdict.target);
+        ({ params, findings } = redactSubmission(verdict, this.options.redaction));
+      }
     }
     params.idempotencyKey = idempotencyKey ?? randomUUID();
 
@@ -443,6 +462,7 @@ export class ChangeRequestsClient {
     fresh.submissions[day] = (fresh.submissions[day] ?? 0) + 1;
     const entry: LedgerEntry = { requestId: result.requestId, title: params.title, status: result.status, submittedAt: at, updatedAt: at, fingerprint };
     if (params.target) entry.target = params.target;
+    if (filedTargetKey) entry.targetKey = filedTargetKey;
     // Keep the tests as sent, so the client re-runs exactly what the server stored.
     if (params.acceptanceTests) entry.acceptanceTests = params.acceptanceTests;
     // Anonymous submissions: the ticket is the only way back to the request (SEP section 3).
@@ -743,6 +763,11 @@ export class ChangeRequestsClient {
     for (const [index, test] of tests.entries()) {
       // Consent can be withdrawn between calls, so check it before each one.
       if (!this.enabled() || !(await this.mayReplay(test, readOnly))) {
+        runs.push({ index, outcome: "not_evaluated", reasons: [] });
+        continue;
+      }
+      // The replay policy may have asked the user and taken a while. Look once more.
+      if (!this.enabled()) {
         runs.push({ index, outcome: "not_evaluated", reasons: [] });
         continue;
       }

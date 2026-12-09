@@ -78,12 +78,23 @@ export interface ValidateOptions {
   acceptanceTests: boolean;
 }
 
+/** JSON text with every object's keys in order, so two equal values give equal text. */
+export function stableJson(value: unknown): string {
+  return JSON.stringify(value, (_key, inner) =>
+    inner && typeof inner === "object" && !Array.isArray(inner)
+      ? Object.fromEntries(Object.entries(inner as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+      : inner,
+  );
+}
+
 /**
  * Checks a submission against SEP section 3. Throws ChangeRequestError on the first problem.
  * An unrecognized failureMode is accepted and stored unchanged, as the spec requires.
  */
-export function validateSubmit(input: unknown, options: ValidateOptions): SubmitInput {
-  if (!isObject(input)) fail("The request must be an object.");
+export function validateSubmit(raw: unknown, options: ValidateOptions): SubmitInput {
+  if (!isObject(raw)) fail("The request must be an object.");
+  // A copy, so that normalizing a field never changes, or fails on, the caller's object.
+  const input: Record<string, unknown> = { ...raw };
 
   if (typeof input.kind !== "string" || !(options.kinds as readonly string[]).includes(input.kind)) {
     throw new ChangeRequestError(
@@ -120,7 +131,21 @@ export function validateSubmit(input: unknown, options: ValidateOptions): Submit
   }
 
   optionalString(input.failureMode, "failureMode", 200);
-  optionalString(input.relayedBy, "relayedBy", LIMITS.relayedBy);
+  // A label for the maintainers' own view: one short line, trimmed, or nothing at all. It
+  // is optional and unverified, so a label that is too long, holds a control character or
+  // line break, or is not well-formed text is dropped. It is never a reason to refuse the
+  // request: a relay on an older version may send one cut through an emoji, or with a
+  // line break at the end.
+  if (input.relayedBy !== undefined) {
+    if (typeof input.relayedBy !== "string") fail("relayedBy must be a string.");
+    const label = input.relayedBy.trim();
+    const bad =
+      label.length > LIMITS.relayedBy ||
+      /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(label) ||
+      /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(label);
+    if (label && !bad) input.relayedBy = label;
+    else delete input.relayedBy;
+  }
 
   if (input.impact !== undefined) {
     if (!isObject(input.impact)) fail("impact must be an object.");

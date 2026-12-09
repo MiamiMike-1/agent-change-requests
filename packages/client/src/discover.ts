@@ -3,7 +3,7 @@
 // result. The MCP SDK client keeps the first; the second is read here.
 
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { ResultSchema } from "@modelcontextprotocol/sdk/types.js";
+import { McpError, ResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { ServerSettings } from "./types.js";
 
 /** The MCP method a client calls to learn a server's versions and capabilities. */
@@ -38,15 +38,18 @@ function keptFor(client: Client): Map<string, Answer> {
 
 /**
  * True for an error that means the server does not offer server/discover to this client:
- * any JSON-RPC error the server sent back (older servers answer method not found, invalid
- * params and others), or an HTTP 404 or 405 for the call. A timeout is not one of them.
- * Read from the error's code, so it holds for errors built by another copy of the SDK.
+ * any JSON-RPC error the server sent back, whatever its code (older servers answer method
+ * not found, invalid params, or a code of their own), or an HTTP 404 or 405 for the call.
+ * A timeout is not one of them. A JSON-RPC error is known by the SDK's error name as well
+ * as its class, so it holds for errors built by another copy of the SDK.
  */
 const REQUEST_TIMEOUT = -32001;
 function notOffered(error: unknown): boolean {
-  const code = (error as { code?: unknown } | null)?.code;
-  if (code === 404 || code === 405) return true;
-  return typeof code === "number" && Number.isInteger(code) && code < 0 && code !== REQUEST_TIMEOUT;
+  const e = error as { name?: unknown; code?: unknown } | null;
+  if (error instanceof McpError || e?.name === "McpError") {
+    return typeof e?.code === "number" && Number.isInteger(e.code) && e.code !== REQUEST_TIMEOUT;
+  }
+  return e?.code === 404 || e?.code === 405;
 }
 
 /** How long discoverSettings waits for an answer, by default. */

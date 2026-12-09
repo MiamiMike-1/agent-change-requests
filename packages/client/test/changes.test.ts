@@ -157,6 +157,11 @@ describe("server/discover", () => {
     // Kept for the connection: it is not asked again.
     expect(await discoverSettings(refusing.client, EXT)).toBeNull();
     expect(refusing.asked()).toBe(1);
+    // JSON-RPC lets a server use codes of its own, positive ones included.
+    const own = await connect(() => {
+      throw new McpError(1, "Not here.");
+    });
+    expect(await discoverSettings(own.client, EXT)).toBeNull();
   });
 
   it("ignores an answer that is not complete, or names no kinds", async () => {

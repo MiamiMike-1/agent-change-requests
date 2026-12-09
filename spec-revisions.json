@@ -2,6 +2,18 @@
   "about": "Revisions of the Agent Change Requests draft, newest first. Each entry has the shape of a changes feed entry (SEP section 12), so the maintainers' endpoint can publish it as is. `version` is the value servers advertise as `specVersion` (SEP section 1). Drafts before 2026.12.03 were not versioned; CHANGELOG.md has their history.",
   "revisions": [
     {
+      "version": "2026.12.09",
+      "type": "changed",
+      "summary": "Clarifications only, nothing to implement. relayedBy names the relaying server, never the requester, and the extension defines no way for a requester to name itself to the maintainers (Section 3). A server's scorecard counts only the requests it holds: a request filed directly with a maintainers' endpoint, even by the server's own operator, is counted on that endpoint's scorecard alone; filing through the server counts it there as relayed (Section 13).",
+      "changed": [
+        {
+          "type": "extension",
+          "name": "io.modelcontextprotocol/change-requests",
+          "component": "spec"
+        }
+      ]
+    },
+    {
       "version": "2026.12.08.1",
       "type": "added",
       "summary": "The scorecard should also carry relayedShipped, and relayed and relayedShipped inside each byTarget entry, so a reader can subtract exactly the requests counted again on the maintainers' endpoint. A copy sent only to a place with no scorecard, such as an issue tracker, is not relayed (Section 13). relayedBy is one trimmed line; a bad one is dropped, not refused. A relayed copy's idempotencyKey should be unique per request and not guessable by the requester (Section 3). Additions only.",

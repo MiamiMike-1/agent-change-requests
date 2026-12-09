@@ -136,12 +136,63 @@ export interface VerificationDigest {
   text: string;
 }
 
+/** Records a status the server returned on a ledger entry. */
+function record(entry: LedgerEntry, status: StatusObject): void {
+  entry.status = status.status;
+  entry.updatedAt = status.updatedAt;
+  if (status.status === "duplicate") entry.originalStatus = status.original?.status ?? "duplicate";
+  if (obsoletes(status)) entry.workaroundObsolete = true;
+}
+
+/** A ledger entry for a request read from the server that this ledger did not have. */
+function entryFrom(status: StatusObject): LedgerEntry {
+  const entry: LedgerEntry = {
+    requestId: status.requestId,
+    title: status.title ?? status.requestId,
+    status: status.status,
+    submittedAt: status.updatedAt,
+    updatedAt: status.updatedAt,
+  };
+  if (status.target) entry.target = status.target;
+  if (status.acceptanceTests) entry.acceptanceTests = status.acceptanceTests;
+  record(entry, status);
+  return entry;
+}
+
 export interface InboxCheck {
   /** Requests whose status changed since the last check. */
   updated: StatusObject[];
-  /** Of those, the ones that shipped with workaroundObsolete true. */
+  /**
+   * Of those, the ones that shipped with workaroundObsolete true, counting a duplicate whose
+   * original shipped so (its resolution is then under original).
+   */
   shipped: StatusObject[];
+  /** checkTickets only: requests that could not be read this time. The others were still read. */
+  failed?: { requestId: string; error: Error }[];
 }
+
+/**
+ * Whether a request shipped with its workaround obsolete: by its own resolution, or for a
+ * duplicate by the resolution of the original it was merged into.
+ */
+export function workaroundObsolete(status: StatusObject): boolean {
+  if (status.status === "shipped") return status.resolution?.workaroundObsolete === true;
+  return status.status === "duplicate" && status.original?.status === "shipped" && status.original.resolution?.workaroundObsolete === true;
+}
+
+const obsoletes = workaroundObsolete;
+
+/**
+ * Whether a ticketed request still needs polling: an open one, or a duplicate whose
+ * original is still open (the requester has no inbox to learn the outcome from).
+ */
+function stillOpen(entry: LedgerEntry): boolean {
+  if (!TERMINAL_STATUSES.includes(entry.status)) return true;
+  return entry.status === "duplicate" && entry.originalStatus !== undefined && !TERMINAL_STATUSES.includes(entry.originalStatus);
+}
+
+const changedFrom = (entry: LedgerEntry | undefined, status: StatusObject) =>
+  !entry || entry.status !== status.status || entry.updatedAt !== status.updatedAt || entry.originalStatus !== status.original?.status;
 
 export interface Inspection<R> {
   /** The update count the server announced, 0 when none. */
@@ -492,14 +543,35 @@ export class ChangeRequestsClient {
     }
     params.idempotencyKey = idempotencyKey ?? randomUUID();
 
-    const result = (await this.call("changeRequests/submit", params)) as unknown as SubmitResult;
+    let result = (await this.call("changeRequests/submit", params)) as unknown as SubmitResult;
+
+    // A replay of an earlier submission files nothing new: the server answers with the first
+    // status, so read where the request stands now, and do not count it again.
+    let current: StatusObject | undefined;
+    if (result.replayed === true) {
+      try {
+        const known = this.afterCall(() => this.ledger.load().requests[result.requestId]?.ticket, undefined);
+        current = await this.getWith(result.requestId, known ?? result.ticket);
+        result = { ...result, status: current.status };
+      } catch {
+        // The first status will do.
+      }
+    }
 
     // The server has filed the request: a ledger that cannot be read now must not turn
     // that into a failure, or the caller loses the request id and ticket and files again.
     try {
       const at = this.now().toISOString();
       const fresh = this.ledger.load();
-      fresh.submissions[day] = (fresh.submissions[day] ?? 0) + 1;
+      const existing = fresh.requests[result.requestId];
+      if (result.replayed === true && existing) {
+        // Keep what this ledger recorded when it was filed (tests, workaround, ticket).
+        if (current) record(existing, current);
+        if (typeof result.ticket === "string" && !existing.ticket) existing.ticket = result.ticket;
+        this.ledger.save(fresh);
+        return { submitted: true, result, findings };
+      }
+      if (result.replayed !== true) fresh.submissions[day] = (fresh.submissions[day] ?? 0) + 1;
       const entry: LedgerEntry = { requestId: result.requestId, title: params.title, status: result.status, submittedAt: at, updatedAt: at, fingerprint };
       if (params.target) entry.target = params.target;
       if (filedTargetKey) entry.targetKey = filedTargetKey;
@@ -508,6 +580,7 @@ export class ChangeRequestsClient {
       // Anonymous submissions: the ticket is the only way back to the request (SEP section 3).
       if (typeof result.ticket === "string") entry.ticket = result.ticket;
       if (input.context?.workaround) entry.workaround = input.context.workaround;
+      if (current) record(entry, current);
       fresh.requests[result.requestId] = entry;
       this.ledger.save(fresh);
     } catch (error) {
@@ -536,20 +609,30 @@ export class ChangeRequestsClient {
   async checkTickets(): Promise<InboxCheck> {
     const before = this.ledger.load();
     const updated: StatusObject[] = [];
+    const failed: { requestId: string; error: Error }[] = [];
     for (const entry of Object.values(before.requests)) {
-      if (!entry.ticket || TERMINAL_STATUSES.includes(entry.status)) continue;
-      // The ticket from the starting snapshot, so a ledger that fails mid-loop stops nothing.
-      const status = await this.getWith(entry.requestId, entry.ticket);
-      if (status.status !== entry.status || status.updatedAt !== entry.updatedAt) updated.push(status);
+      // A duplicate stays polled until its original finishes.
+      if (!entry.ticket || !stillOpen(entry)) continue;
+      try {
+        // The ticket from the starting snapshot, so a ledger that fails mid-loop stops nothing.
+        const status = await this.getWith(entry.requestId, entry.ticket);
+        if (changedFrom(entry, status)) updated.push(status);
+      } catch (error) {
+        // One request that cannot be read (gone, or a ticket the server no longer takes)
+        // does not stop the others.
+        failed.push({ requestId: entry.requestId, error: error instanceof Error ? error : new Error(String(error)) });
+      }
     }
-    const shipped = updated.filter((s) => s.status === "shipped" && s.resolution?.workaroundObsolete === true);
+    // Decided from what this pass read, so a shipment is reported in the pass that saw it.
+    const shipped = updated.filter(obsoletes);
     const after = this.afterCall(() => this.ledger.load(), before);
     for (const status of shipped) {
       const entry = after.requests[status.requestId];
       if (entry) await this.options.onShipped?.(status, entry);
     }
-    return { updated, shipped };
+    return failed.length > 0 ? { updated, shipped, failed } : { updated, shipped };
   }
+
 
   async list(query: { status?: Status[]; updatedSince?: string; cursor?: string } = {}): Promise<{ requests: StatusObject[]; nextCursor?: string }> {
     const page = (await this.call("changeRequests/list", query)) as unknown as { requests: StatusObject[]; nextCursor?: string };
@@ -778,17 +861,20 @@ export class ChangeRequestsClient {
     do {
       const page = await this.list(cursor ? { cursor } : {});
       for (const status of page.requests) {
-        const known = before.requests[status.requestId];
-        if (!known || known.status !== status.status || known.updatedAt !== status.updatedAt) updated.push(status);
+        if (changedFrom(before.requests[status.requestId], status)) updated.push(status);
       }
       cursor = page.nextCursor;
     } while (cursor);
 
-    const shipped = updated.filter((s) => s.status === "shipped" && s.resolution?.workaroundObsolete === true);
+    const shipped = updated.filter(obsoletes);
+    // Requests this ledger did not know (filed in another session or on another machine of
+    // the same principal) are recorded now, so they are not lost once the server clears its
+    // update notice.
+    this.afterCall(() => this.adoptNow(updated), undefined);
     const after = this.afterCall(() => this.ledger.load(), before);
     for (const status of shipped) {
-      const entry = after.requests[status.requestId];
-      if (!entry || before.requests[status.requestId]?.workaroundObsolete) continue;
+      const entry = after.requests[status.requestId] ?? entryFrom(status);
+      if (before.requests[status.requestId]?.workaroundObsolete) continue;
       await this.options.onShipped?.(status, entry);
     }
     return { updated, shipped };
@@ -1011,9 +1097,19 @@ export class ChangeRequestsClient {
     for (const status of statuses) {
       const entry = data.requests[status.requestId];
       if (!entry) continue;
-      entry.status = status.status;
-      entry.updatedAt = status.updatedAt;
-      if (status.status === "shipped" && status.resolution?.workaroundObsolete) entry.workaroundObsolete = true;
+      record(entry, status);
+      changed = true;
+    }
+    if (changed) this.ledger.save(data);
+  }
+
+  /** Adds ledger entries for inbox requests the ledger does not have. */
+  private adoptNow(statuses: StatusObject[]): void {
+    const data = this.ledger.load();
+    let changed = false;
+    for (const status of statuses) {
+      if (data.requests[status.requestId]) continue;
+      data.requests[status.requestId] = entryFrom(status);
       changed = true;
     }
     if (changed) this.ledger.save(data);

@@ -111,7 +111,7 @@ Additions and fixes never reach `onChange`, so they don't interrupt. `feed.notic
 
 ## Anonymous requests
 
-Against a server with `anonymous: true` and no signed-in principal, `submit()` gets a ticket back and keeps it in the ledger. `get()` and `confirm()` pass it, so the duplicate check works, a shipped fix can be confirmed, and `checkTickets()` reads each open anonymous request by its ticket, since there is no inbox and no notice. Shipped requests go to `onShipped` as usual. The ticket is a credential: it stays in the ledger and is never shown to the model.
+Against a server with `anonymous: true` and no signed-in principal, `submit()` gets a ticket back and keeps it in the ledger. `get()` and `confirm()` pass it, so the duplicate check works, a shipped fix can be confirmed, and `checkTickets()` reads each open anonymous request by its ticket, since there is no inbox and no notice. A request merged into another as a duplicate is read until that original finishes, and counts as shipped when the original ships. A request that cannot be read (its ticket refused, say) is listed under `failed`, and the others are still read. Shipped requests go to `onShipped` as usual. The ticket is a credential: it stays in the ledger and is never shown to the model.
 
 ## The ledger
 

@@ -25,6 +25,8 @@ export interface LedgerEntry {
   targetKey?: string;
   /** Identifies an exact retry of this request (kind, title, description, target). */
   fingerprint?: string;
+  /** A duplicate only: the status of the request it was merged into, when last read. */
+  originalStatus?: Status;
   /** The client's own verdict, once it has re-run its tests. */
   confirmed?: "pass" | "fail";
 }

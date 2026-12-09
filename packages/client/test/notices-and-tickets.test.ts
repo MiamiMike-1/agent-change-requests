@@ -219,9 +219,79 @@ describe("anonymous tickets", () => {
     expect(card.confirmations).toMatchObject({ pass: 1, ineligible: 0 });
   });
 
+  it("keeps polling a ticketed duplicate until its original ships, and reports that as shipped", async () => {
+    const anon = { anonymous: true, getPrincipal: () => null };
+    const { cr, service, shipped } = await setup(anon);
+    const first = await cr.submit(gap);
+    const second = await cr.submit({ ...gap, title: "Filter invoices by customer", description: "Same gap, other words." }, { newProblem: true });
+    if (!first.submitted || !second.submitted) throw new Error("not filed");
+    await service.transition(second.result.requestId, { status: "duplicate", duplicateOf: first.result.requestId });
+
+    const merged = await cr.checkTickets();
+    expect(merged.updated.map((s) => s.requestId)).toEqual([second.result.requestId]);
+    expect(cr.entries().find((e) => e.requestId === second.result.requestId)).toMatchObject({ status: "duplicate", originalStatus: "received" });
+
+    await service.transition(first.result.requestId, { status: "shipped", resolution: { availability: "all", workaroundObsolete: true } });
+    const done = await cr.checkTickets();
+    expect(done.shipped.map((s) => s.requestId).sort()).toEqual([first.result.requestId, second.result.requestId].sort());
+    expect(shipped.sort()).toEqual([first.result.requestId, second.result.requestId].sort());
+    expect(cr.entries().every((e) => e.workaroundObsolete)).toBe(true);
+    // Both finished: nothing is polled again.
+    expect(await cr.checkTickets()).toEqual({ updated: [], shipped: [] });
+  });
+
+  it("reads every other ticket when one cannot be read", async () => {
+    const ledger = new MemoryLedger();
+    const { cr, service, shipped } = await setup({ anonymous: true, getPrincipal: () => null }, {}, ledger);
+    const lost = await cr.submit({ kind: "bug", title: "Totals are wrong", description: "The invoice total ignores tax." });
+    const kept = await cr.submit(gap);
+    if (!lost.submitted || !kept.submitted) throw new Error("not filed");
+    const data = ledger.load();
+    data.requests[lost.result.requestId]!.ticket = "crt_not_a_real_ticket";
+    ledger.save(data);
+    await service.transition(kept.result.requestId, { status: "shipped", resolution: { availability: "all", workaroundObsolete: true } });
+
+    const check = await cr.checkTickets();
+    expect(check.failed?.map((f) => f.requestId)).toEqual([lost.result.requestId]);
+    expect(check.shipped.map((s) => s.requestId)).toEqual([kept.result.requestId]);
+    expect(shipped).toEqual([kept.result.requestId]);
+  });
+
   it("does not file the same gap twice while the anonymous request is open", async () => {
     const { cr } = await setup({ anonymous: true, getPrincipal: () => null });
     expect((await cr.submit(gap)).submitted).toBe(true);
     expect(await cr.submit(gap)).toMatchObject({ submitted: false, reason: "already_filed" });
+  });
+});
+
+describe("inbox and replays across sessions", () => {
+  it("records a shipped request filed in another session, and tells the host", async () => {
+    const first = await setup();
+    const filed = await first.cr.submit(gap);
+    if (!filed.submitted) throw new Error("not filed");
+    await first.service.transition(filed.result.requestId, { status: "shipped", resolution: { availability: "all", workaroundObsolete: true } });
+
+    const second = await setup({ service: first.service });
+    const check = await second.cr.checkInbox();
+    expect(check.shipped.map((s) => s.requestId)).toEqual([filed.result.requestId]);
+    expect(second.shipped).toEqual([filed.result.requestId]);
+    expect(second.cr.entries()).toEqual([
+      expect.objectContaining({ requestId: filed.result.requestId, status: "shipped", workaroundObsolete: true, title: gap.title }),
+    ]);
+    expect((await second.cr.checkInbox()).shipped).toEqual([]);
+  });
+
+  it("does not count a replayed submission again, and records where it stands now", async () => {
+    const { cr, service, ledger } = await setup();
+    const filed = await cr.submit({ ...gap, idempotencyKey: "key-1" });
+    if (!filed.submitted) throw new Error("not filed");
+    await service.transition(filed.result.requestId, { status: "triaged" });
+
+    const again = await cr.submit({ ...gap, title: "list_invoices cannot filter by customer (retry)", idempotencyKey: "key-1" }, { newProblem: true });
+    if (!again.submitted) throw new Error(`not sent: ${JSON.stringify(again)}`);
+    expect(again.result).toMatchObject({ requestId: filed.result.requestId, replayed: true, status: "triaged" });
+    const data = ledger.load();
+    expect(Object.values(data.submissions)).toEqual([1]);
+    expect(data.requests[filed.result.requestId]).toMatchObject({ status: "triaged", workaround: gap.context.workaround, title: gap.title });
   });
 });

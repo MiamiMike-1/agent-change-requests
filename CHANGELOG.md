@@ -1,5 +1,18 @@
 # Changelog
 
+## Tickets, duplicates and replays that keep their outcome (December 9, 2026)
+
+**Client package 0.7.8**
+
+- `checkTickets()` keeps reading an anonymous request merged into another as a duplicate until that original finishes. A duplicate whose original shipped with `workaroundObsolete` counts as shipped: it is in `shipped`, goes to `onShipped`, and its ledger entry gets `workaroundObsolete`. The ledger records the original's status as `originalStatus`. `workaroundObsolete(status)` is exported for hosts that check this themselves. `checkInbox()` counts such a duplicate as shipped too.
+- One request `checkTickets()` cannot read (gone, or its ticket refused) no longer stops the others. It is listed under the new `failed`, and the shipments read in the same pass are reported.
+- `checkInbox()` records requests this ledger did not know, such as ones filed in another session or on another machine of the same principal, before the server clears its update notice, and passes a shipped one to `onShipped`.
+- A submission the server answers as `replayed` (an `idempotencyKey` used before) is not counted against the daily cap again. The client reads where the request stands now and returns that status; the ledger keeps what it recorded when the request was filed.
+
+### Upgrading
+
+Nothing to change. A host that reads `InboxCheck` may want to log `failed`. A host that kept polling duplicates itself can stop.
+
 ## Private, never-replaced ledger files (December 9, 2026)
 
 **Client package 0.7.7**

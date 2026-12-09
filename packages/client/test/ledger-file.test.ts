@@ -89,6 +89,11 @@ describe("file ledgers", () => {
     changes.save({ notices: [], lastVersion: "2026.12.08.10" });
     changes.save({ notices: [], lastVersion: "2026.12.08.9" });
     expect(changes.load().lastVersion).toBe("2026.12.08.10");
+    const semver = new FileChangesLedger(join(dir, "semver.json"));
+    semver.save({ notices: [], lastVersion: "1.0.0-beta.1" });
+    semver.save({ notices: [], lastVersion: "1.0.0" });
+    semver.save({ notices: [], lastVersion: "1.0.0-beta.2" });
+    expect(semver.load().lastVersion).toBe("1.0.0");
 
     const path = join(dir, "ledger.json");
     const one = new FileLedger(path);

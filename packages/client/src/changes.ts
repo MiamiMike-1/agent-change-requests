@@ -11,6 +11,7 @@
  * The extension is advertised on the call only when consent allows it.
  */
 import { readJsonFile, withFileLock, writePrivateJson } from "./json-file.js";
+import { compareVersions } from "./versions.js";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { ResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { discoverSettings, knownSettings } from "./discover.js";
@@ -41,21 +42,6 @@ export class MemoryChangesLedger implements ChangesLedger {
   save(data: ChangesLedgerData): void {
     this.data = structuredClone(data);
   }
-}
-
-/** Orders two version strings by their dot-separated parts, numerically where both are numbers. */
-function compareVersions(a: string, b: string): number {
-  const pa = a.split("."), pb = b.split(".");
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const x = pa[i], y = pb[i];
-    if (x === y) continue;
-    if (x === undefined) return -1;
-    if (y === undefined) return 1;
-    const nx = /^\d+$/.test(x) ? Number(x) : NaN, ny = /^\d+$/.test(y) ? Number(y) : NaN;
-    if (!Number.isNaN(nx) && !Number.isNaN(ny)) return nx - ny;
-    return x < y ? -1 : 1;
-  }
-  return 0;
 }
 
 /**

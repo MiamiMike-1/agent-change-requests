@@ -530,6 +530,8 @@ export class ChangeRequestsClient {
   private readonly now: () => Date;
   /** Shipments this process reported, so a ledger that cannot be written does not mean reporting them on every read. */
   private readonly reportedHere = new Set<string>();
+  /** Shipments claimed in this process only and being reported now, so a concurrent read does not report them too. */
+  private readonly claimingHere = new Set<string>();
   private serverToolNames: Promise<Set<string>> | null = null;
 
   constructor(client: Client, options: ChangeRequestsClientOptions) {
@@ -1591,6 +1593,11 @@ export class ChangeRequestsClient {
       entry.shipReported = true;
       return undefined;
     }
+    // Reported here while the ledger could not be written: record that, without a second call.
+    if (this.reportedHere.has(status.requestId)) {
+      entry.shipReported = true;
+      return undefined;
+    }
     if (claimHeld(prior, now.getTime())) return undefined;
     if (!this.options.onShipped) {
       // No one here to tell. A report another session still owes stays owed.
@@ -1609,11 +1616,13 @@ export class ChangeRequestsClient {
     const now = this.now();
     const claims: Claim[] = [];
     for (const status of statuses) {
-      if (!validStatus(status) || this.reportedHere.has(status.requestId)) continue;
+      if (!validStatus(status) || this.reportedHere.has(status.requestId) || this.claimingHere.has(status.requestId)) continue;
       const entry = own(data.requests, status.requestId);
       if (!entry || stale(entry, status)) continue;
       const claim = this.claimFor(entry, status, now);
-      if (claim) claims.push({ ...claim, local: true });
+      if (!claim) continue;
+      this.claimingHere.add(status.requestId);
+      claims.push({ ...claim, local: true });
     }
     return claims;
   }
@@ -1637,7 +1646,11 @@ export class ChangeRequestsClient {
         errors.push(error instanceof Error ? error : new Error(String(error)));
       }
       if (ok) this.reportedHere.add(id);
-      if (claim.local) continue;
+      if (claim.local) {
+        // Released either way: a failed one is tried again on a later read.
+        this.claimingHere.delete(id);
+        continue;
+      }
       this.afterCall(
         () =>
           this.mutate((data) => {

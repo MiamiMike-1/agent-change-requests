@@ -3,7 +3,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { describe, expect, it } from "vitest";
-import { ChangeRequestsClient, ChangesFeed, MemoryChangesLedger, MemoryLedger, changesCount, type ChangeEntry } from "../src/index.js";
+import { ChangeRequestsClient, ChangesFeed, MemoryChangesLedger, MemoryLedger, changesCount, discoverSettings, knownSettings, type ChangeEntry } from "../src/index.js";
 import { z } from "zod";
 
 const EXT = "com.example/change-requests";
@@ -110,6 +110,25 @@ describe("server/discover", () => {
     expect(cr.settings()).toMatchObject({ kinds: ["bug"] });
     expect(feed.available()).toBe(true);
     expect(await feed.discover()).toBe(true);
+  });
+
+  it("forgets what server/discover said when the client connects again", async () => {
+    const client = await connect(true);
+    const cr = new ChangeRequestsClient(client, { extensionId: EXT, ledger: new MemoryLedger(), consent: true, ephemeral: false });
+    expect(await cr.discover()).not.toBeNull();
+    await client.close();
+    const other = new McpServer({ name: "older", version: "1.0.0" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await Promise.all([other.connect(a), client.connect(b)]);
+    expect(cr.settings()).toBeNull();
+    expect(await cr.discover()).toBeNull();
+  });
+
+  it("keeps both answers when two extensions are discovered at once", async () => {
+    const client = await connect(true);
+    const [mine, theirs] = await Promise.all([discoverSettings(client, EXT), discoverSettings(client, "com.example/other")]);
+    expect([mine?.kinds, theirs]).toEqual([["bug"], null]);
+    expect(knownSettings(client, EXT)).toMatchObject({ kinds: ["bug"] });
   });
 
   it("treats a server without server/discover as not advertising the extension there", async () => {

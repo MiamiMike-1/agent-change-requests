@@ -10,8 +10,26 @@ import type { ServerSettings } from "./types.js";
 export const DISCOVER_METHOD = "server/discover";
 
 // What server/discover said, per client and extension. null: the server answered and does
-// not advertise the extension, or it has no server/discover.
-const discovered = new WeakMap<Client, Map<string, ServerSettings | null>>();
+// not advertise the extension, or it has no server/discover. Each answer is tied to the
+// connection it came from (the capabilities object initialize gave it), so a client that
+// connects again, perhaps to another server, asks again.
+interface Kept {
+  connection: object | undefined;
+  byExtension: Map<string, ServerSettings | null>;
+}
+const discovered = new WeakMap<Client, Kept>();
+
+function keptFor(client: Client): Map<string, ServerSettings | null> {
+  const connection = client.getServerCapabilities();
+  const kept = discovered.get(client);
+  if (kept && kept.connection === connection) return kept.byExtension;
+  const fresh: Kept = { connection, byExtension: new Map() };
+  discovered.set(client, fresh);
+  return fresh.byExtension;
+}
+
+// Errors that mean the server does not offer server/discover, rather than that the call failed.
+const NOT_OFFERED = new Set<number>([ErrorCode.MethodNotFound, ErrorCode.InvalidRequest]);
 
 function usable(value: unknown): ServerSettings | null {
   const settings = value as ServerSettings | undefined;
@@ -24,20 +42,21 @@ function usable(value: unknown): ServerSettings | null {
  */
 export function knownSettings(client: Client, extensionId: string): ServerSettings | null {
   const extensions = (client.getServerCapabilities() as { extensions?: Record<string, unknown> } | undefined)?.extensions;
-  return usable(extensions?.[extensionId]) ?? discovered.get(client)?.get(extensionId) ?? null;
+  return usable(extensions?.[extensionId]) ?? keptFor(client).get(extensionId) ?? null;
 }
 
 /**
  * The server's settings for the extension, asking server/discover when initialize did not
- * name them. The answer is kept for this client, so later reads cost nothing. A server
- * without server/discover counts as not advertising the extension there. Any other failure
- * is passed on and not kept, so a later call asks again.
+ * name them. The answer is kept for this client's connection, so later reads cost nothing.
+ * A server without server/discover (it answers method not found or invalid request) counts
+ * as not advertising the extension there. Any other failure is passed on and not kept, so
+ * a later call asks again.
  */
 export async function discoverSettings(client: Client, extensionId: string): Promise<ServerSettings | null> {
   const known = knownSettings(client, extensionId);
   if (known) return known;
-  const kept = discovered.get(client);
-  if (kept?.has(extensionId)) return kept.get(extensionId) ?? null;
+  if (keptFor(client).has(extensionId)) return keptFor(client).get(extensionId) ?? null;
+  const asked = client.getServerCapabilities();
   let settings: ServerSettings | null;
   try {
     const result = (await client.request({ method: DISCOVER_METHOD, params: {} } as never, ResultSchema)) as {
@@ -45,11 +64,11 @@ export async function discoverSettings(client: Client, extensionId: string): Pro
     };
     settings = usable(result.capabilities?.extensions?.[extensionId]);
   } catch (error) {
-    if (!(error instanceof McpError && error.code === ErrorCode.MethodNotFound)) throw error;
+    if (!(error instanceof McpError && NOT_OFFERED.has(error.code))) throw error;
     settings = null;
   }
-  const map = kept ?? new Map<string, ServerSettings | null>();
-  map.set(extensionId, settings);
-  discovered.set(client, map);
+  // Read the map again after the wait: another discovery may have stored its answer in it
+  // meanwhile. If the client connected again, the answer belongs to the old connection.
+  if (client.getServerCapabilities() === asked) keptFor(client).set(extensionId, settings);
   return settings;
 }

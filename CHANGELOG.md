@@ -8,13 +8,13 @@ MCP's `server/discover` lets a client learn a server's protocol versions and cap
 
 - `installChangeRequests` answers `server/discover` with the SDK's supported protocol versions, every capability the server registered (this extension's settings among them), the server's name and version, and its instructions. The answer is built when the call arrives, so it holds capabilities the host registered after the middleware.
 - It also answers in the stateless fetch handler, with no `initialize` first.
-- A server that already answers `server/discover` keeps its own handler. `discover: false` turns the middleware's off.
+- A server that already answers `server/discover` when `installChangeRequests` runs keeps its own handler. A handler the host registers later replaces the middleware's, as any SDK handler does, so it should carry the extension's settings itself. `discover: false` turns the middleware's off.
 - The `initialize` advertisement is unchanged, so clients on older protocol versions see no difference.
 - `DISCOVER_METHOD` and `SERVER_INFO_META_KEY` are exported from `@agent-change-requests/server/middleware`.
 
 **Client package 0.7.6**
 
-- `ChangeRequestsClient.discover()` and `ChangesFeed.discover()` read the server's settings from `server/discover` when `initialize` did not name the extension, and keep them for that client, so `settings()`, `enabled()` and `available()` see them from then on. A server without `server/discover` counts as not advertising the extension there; any other failure is passed on and asked again next time.
+- `ChangeRequestsClient.discover()` and `ChangesFeed.discover()` read the server's settings from `server/discover` when `initialize` did not name the extension, and keep them for that client's connection, so `settings()`, `enabled()` and `available()` see them until the client connects again. A server that answers method not found or invalid request counts as not advertising the extension there; any other failure is passed on and asked again next time.
 - `discoverSettings()` and `knownSettings()` do the same for any MCP client.
 
 **SEP**

@@ -55,7 +55,7 @@ server.registerTool("list_things", { description: "List things." }, async () => 
 
 Call `installChangeRequests` before `server.connect()`. It:
 
-- advertises the SEP section 1 settings object under `capabilities.extensions[extensionId]` in the `initialize` result and in its `server/discover` answer (SDK 1.x has no `server/discover` yet, so the middleware answers it unless the server already does; turn that off with `discover: false`),
+- advertises the SEP section 1 settings object under `capabilities.extensions[extensionId]` in the `initialize` result and in its `server/discover` answer (SDK 1.x has no `server/discover` yet, so the middleware answers it unless the server already does when `installChangeRequests` runs; a handler the host registers later replaces it, so include the extension's settings in that one; turn the middleware's off with `discover: false`),
 - answers the `changeRequests/*` methods (`/changes` too, when the store keeps the feed), with errors as JSON-RPC `-32602` and `data.reason` from SEP section 10, and the update count in each result's `_meta`,
 - registers the `change_requests_*` tools for clients that do not implement the extension, and hides `change_requests_submit` from clients that do, so the model sees one way to submit (`legacyTools: false` turns the tools off),
 - wraps every tool registered after it with the update notice (`noticeOnAllTools: false` turns that off; `withUpdateNotice` is returned for tools registered earlier),

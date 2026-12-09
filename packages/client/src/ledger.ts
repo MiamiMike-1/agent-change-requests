@@ -42,6 +42,8 @@ export interface LedgerEntry {
   shipReported?: boolean;
   /** When a session claimed the shipment for onShipped ("" once released). */
   shipClaimedAt?: string;
+  /** Which claim that was, so a session never reports one another session took over. */
+  shipClaimId?: string;
 }
 
 export interface LedgerData {

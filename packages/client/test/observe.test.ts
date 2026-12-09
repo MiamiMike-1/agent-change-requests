@@ -120,6 +120,80 @@ describe("onShipped, once per shipment (client 0.7.9)", () => {
     expect(shipped).toEqual([]);
   });
 
+  it("still offers a failed shipment again after a verdict arrives", async () => {
+    let fail = true;
+    const seen: string[] = [];
+    const { cr, service } = await setup({
+      onShipped: (s) => {
+        if (fail) throw new Error("host bug");
+        seen.push(s.requestId);
+      },
+    });
+    const id = await file(cr);
+    await service.transition(id, shippedFix);
+    await expect(cr.checkInbox()).rejects.toThrow("host bug");
+    fail = false;
+    await cr.confirm({ requestId: id, outcome: "pass", evidence: "observed" });
+    await cr.checkInbox();
+    expect(seen).toEqual([id]);
+  });
+
+  it("reports once per process when the ledger can be read but not written", async () => {
+    class ReadOnly extends MemoryLedger {
+      locked = false;
+      override save(data: Parameters<MemoryLedger["save"]>[0]): void {
+        if (this.locked) throw new Error("read-only");
+        super.save(data);
+      }
+    }
+    const ledger = new ReadOnly();
+    const errors: Error[] = [];
+    const { cr, service, shipped } = await setup({ onLedgerError: (e) => void errors.push(e) }, {}, ledger);
+    const id = await file(cr);
+    await service.transition(id, shippedFix);
+    ledger.locked = true;
+    await cr.checkInbox();
+    await cr.get(id);
+    expect(shipped).toEqual([id]);
+    expect(errors.length).toBeGreaterThan(0);
+  });
+
+  it("leaves a report another session owes for a session without onShipped", async () => {
+    const path = join(mkdtempSync(join(tmpdir(), "acr-observe-")), "ledger.json");
+    let fail = true;
+    const seen: string[] = [];
+    const one = await setup(
+      {
+        onShipped: (s) => {
+          if (fail) throw new Error("host bug");
+          seen.push(s.requestId);
+        },
+      },
+      {},
+      new FileLedger(path),
+    );
+    const id = await file(one.cr);
+    await one.service.transition(id, shippedFix);
+    await expect(one.cr.checkInbox()).rejects.toThrow("host bug");
+    const two = await setup({ onShipped: undefined }, { service: one.service } as never, new FileLedger(path));
+    await two.cr.get(id);
+    fail = false;
+    await one.cr.get(id);
+    expect(seen).toEqual([id]);
+  });
+
+  it("does not call onShipped for a claim another session took over", async () => {
+    const { cr, service, ledger, shipped } = await setup();
+    const id = await file(cr);
+    await service.transition(id, shippedFix);
+    // Another session claimed it a moment ago.
+    const data = ledger.load();
+    Object.assign(data.requests[id]!, { status: "shipped", workaroundObsolete: true, shipReported: false, shipClaimedAt: new Date().toISOString(), shipClaimId: "other" });
+    ledger.save(data);
+    await cr.checkInbox();
+    expect(shipped).toEqual([]);
+  });
+
   it("does not announce shipments a 0.7.8 ledger already marked", async () => {
     const { cr, service, ledger, shipped } = await setup();
     const id = await file(cr);
@@ -171,6 +245,88 @@ describe("inbox adoption (adoptFromInbox)", () => {
     await two.cr.checkInbox();
     expect(two.cr.entries()).toHaveLength(2);
     expect(two.cr.entries().map((e) => e.requestId)).not.toContain(ids[3]);
+  });
+
+  it("counts maxPerCheck across every page of one check", async () => {
+    const one = await setup({ dailyCap: 0 });
+    for (const n of [1, 2, 3]) await file(one.cr, n);
+    const two = await setup({ adoptFromInbox: { maxPerCheck: 1 } }, { service: one.service } as never);
+    // One request per page, so a per-page count would adopt all three.
+    const call = two.client.request.bind(two.client);
+    two.client.request = (async (...args: Parameters<typeof call>) => {
+      const req = args[0] as { method: string; params?: { cursor?: string } };
+      if (req.method !== "changeRequests/list") return call(...args);
+      const all = (await call(...args)) as { requests: StatusObject[] };
+      const at = Number(req.params?.cursor ?? 0);
+      return { requests: all.requests.slice(at, at + 1), ...(at + 1 < all.requests.length ? { nextCursor: String(at + 1) } : {}) };
+    }) as typeof call;
+    await two.cr.checkInbox();
+    expect(two.cr.entries()).toHaveLength(1);
+  });
+
+  it("never adopts a declined or withdrawn request", async () => {
+    const one = await setup({ dailyCap: 0 });
+    const gone = await file(one.cr, 1);
+    const open = await file(one.cr, 2);
+    await one.cr.withdraw(gone);
+    const two = await setup({ adoptFromInbox: true }, { service: one.service } as never);
+    await two.cr.checkInbox();
+    expect(two.cr.entries().map((e) => e.requestId)).toEqual([open]);
+  });
+
+  it("reports a shipment that a confirmation is the first read of", async () => {
+    const { cr, service, shipped } = await setup();
+    const id = await file(cr);
+    await service.transition(id, shippedFix);
+    await cr.confirm({ requestId: id, outcome: "pass", evidence: "observed" });
+    await cr.checkInbox();
+    expect(shipped).toEqual([id]);
+  });
+
+  it("frees an adoption slot once the request is verified, and skips a host filter that throws", async () => {
+    const one = await setup({ dailyCap: 0 });
+    const a = await file(one.cr, 1);
+    const b = await file(one.cr, 2);
+    const c = await file(one.cr, 3);
+    const errors: string[] = [];
+    const two = await setup(
+      {
+        adoptFromInbox: {
+          maxAdopted: 1,
+          belongsToProject: (id) => {
+            if (id === c) throw new Error("filter bug");
+            return true;
+          },
+        },
+      },
+      { service: one.service } as never,
+    );
+    await two.cr.checkInbox().catch((e: Error) => errors.push(e.message));
+    expect(errors).toEqual(["filter bug"]);
+    const first = two.cr.entries().map((e) => e.requestId);
+    expect(first).toHaveLength(1);
+    await one.service.transition(first[0]!, shippedFix);
+    await two.cr.checkInbox().catch(() => undefined);
+    expect(two.shipped).toEqual(first);
+    await two.cr.confirm({ requestId: first[0]!, outcome: "pass", evidence: "observed" });
+    await two.cr.checkInbox().catch(() => undefined);
+    const ids = two.cr.entries().map((e) => e.requestId).sort();
+    expect(ids).toEqual([a, b].sort());
+  });
+
+  it("keeps an adopted request's long fields out after later reads", async () => {
+    const one = await setup();
+    const id = await file(one.cr);
+    const two = await setup({ adoptFromInbox: true }, { service: one.service } as never);
+    await two.cr.checkInbox();
+    const big = { type: "tool" as const, name: "x".repeat(5_000) };
+    const call = two.client.request.bind(two.client);
+    two.client.request = (async (...args: Parameters<typeof call>) => {
+      const answer = (await call(...args)) as StatusObject;
+      return (args[0] as { method: string }).method === "changeRequests/get" ? { ...answer, target: big } : answer;
+    }) as typeof call;
+    await two.cr.get(id);
+    expect(two.ledger.load().requests[id]!.target).toBeUndefined();
   });
 
   it("counts a replay of an adopted request as this client's submission once", async () => {

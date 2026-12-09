@@ -7,19 +7,23 @@
 - Every read records what the server returned through one locked ledger update (`get()`, `list()`, `withdraw()`, `confirm()`, `checkInbox()`, `checkTickets()`, the duplicate check and a replayed submit). That update claims each shipment that makes a workaround obsolete before `onShipped` is called, so:
   - concurrent checks, in one process or in several sharing a `FileLedger`, call `onShipped` once;
   - a read other than `checkInbox()` (a `get()` from SEP section 7, a verification job, the duplicate check) no longer records a shipment silently: it reports it;
-  - when `onShipped` throws or rejects, the other shipments are still reported and that one is offered again on a later read (`checkTickets()` reads it again); `checkInbox()` and `checkTickets()` reject with the first such error after the pass.
-- A delayed read never moves a request from a final status back to an open one, and a verdict older than the one recorded does not replace it (`confirmedAt` is kept).
-- New `adoptFromInbox` option: `checkInbox()` records requests of the same principal that this ledger does not hold (filed in another session or on another machine), so their shipments reach `onShipped` here. Off by default, since several projects can share one principal. Pass `belongsToProject` to keep your project's own; at most `maxPerCheck` (50) per check and `maxAdopted` (500) in all are adopted, only open or unconfirmed ones, with long fields left out. A replay of an adopted request counts it once as this client's submission.
+  - when `onShipped` throws or rejects, the other shipments are still reported and that one is offered again on a later read (`checkTickets()` reads it again), even if a verdict arrives in between; `checkInbox()` and `checkTickets()` reject with the first such error after the pass;
+  - before each call the claim is checked and renewed, so a slow callback earlier in a batch does not let another session take over and report the rest twice; a claim dated more than 10 minutes ahead (a fast clock) is not honoured;
+  - a session without `onShipped` sharing the ledger leaves a report another session still owes;
+  - when the ledger can be read but not written, shipments are still reported, once per process, and `onLedgerError` is told.
+- A delayed read never moves a request from a final status back to an open one (at the same `updatedAt` too), and a verdict older than the one recorded, from a read or a delayed `confirm()` answer, does not replace it (`confirmedAt` is kept).
+- A read that changes nothing does not save, with a custom ledger too.
+- New `adoptFromInbox` option: `checkInbox()` records requests of the same principal that this ledger does not hold (filed in another session or on another machine), so their shipments reach `onShipped` here. Off by default, since several projects can share one principal. Pass `belongsToProject` to keep your project's own; at most `maxPerCheck` (50) per check, across all its pages, and `maxAdopted` (500) at a time are adopted. Only requests still open, or shipped with the workaround obsolete and not yet verified, are adopted; one leaves the `maxAdopted` count once it is verified or finished. Long fields are left out, on later reads too. `belongsToProject` runs once per request; if it throws, the request is not adopted and the check rejects with that error after the pass. A replay of an adopted request counts it once as this client's submission.
 - `Ledger` gains an optional `update(fn)`: a read-modify-write with no other save in between. `FileLedger` implements it under its lock; a ledger without it is loaded and saved as before. A read that changes nothing takes no lock.
 - `checkInbox()` returns `incomplete: true` when paging stopped early (100 pages, or a repeated cursor).
 - `checkTickets()` no longer rejects when the only requests it could not read are ones the server says do not exist (`not_found`); they are listed under `failed` and not read again.
 - A replay is the same draft as the stored request only when the server returns its title and kind and they match.
-- Ledger entries gain `confirmedAt`, `adopted`, `shipReported` and `shipClaimedAt`.
+- Ledger entries gain `confirmedAt`, `adopted`, `shipReported`, `shipClaimedAt` and `shipClaimId`.
 
 ### Upgrading
 
 - A shipment a 0.7.8 ledger already marked `workaroundObsolete` is taken as reported and is not announced again. Shipments that 0.7.8 recorded through `get()` or `list()` without calling `onShipped` stay unannounced.
-- A shipment this ledger already knew was verified (`confirmed` set before the shipment was seen) is marked reported without a call.
+- A shipment this ledger already knew was verified (`confirmed` set before the shipment was ever seen) is marked reported without a call. A `confirm()` that is the first read of a shipment still reports it.
 - A custom `Ledger` can add `update(fn)` to make the once-only guarantee hold across processes.
 
 ## Tickets, duplicates and replays that keep their outcome (December 9, 2026)

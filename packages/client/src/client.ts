@@ -211,22 +211,40 @@ const ADOPT_FIELD_MAX = 4_000;
 function adoptedEntry(status: StatusObject): LedgerEntry {
   const entry = entryFrom(status);
   entry.adopted = true;
-  if (entry.title.length > 200) entry.title = `${entry.title.slice(0, 199)}…`;
-  if (entry.target && JSON.stringify(entry.target).length > ADOPT_FIELD_MAX) delete entry.target;
-  if (entry.acceptanceTests && JSON.stringify(entry.acceptanceTests).length > ADOPT_FIELD_MAX * 4) delete entry.acceptanceTests;
+  limitAdopted(entry);
   return entry;
 }
 
-/** A status older than the entry's final one (a delayed read) is not recorded. */
+/** Keeps an adopted entry's copied fields short, when it is made and after every read. */
+function limitAdopted(entry: LedgerEntry): void {
+  if (entry.title.length > 200) entry.title = `${entry.title.slice(0, 199)}…`;
+  if (entry.target && JSON.stringify(entry.target).length > ADOPT_FIELD_MAX) delete entry.target;
+  if (entry.acceptanceTests && JSON.stringify(entry.acceptanceTests).length > ADOPT_FIELD_MAX * 4) delete entry.acceptanceTests;
+}
+
+/** An adopted entry still in use: open, or shipped and not yet verified. Only these count toward maxAdopted. */
+const liveAdoption = (entry: LedgerEntry) =>
+  entry.adopted === true && entry.confirmed === undefined && (OPEN_STATUSES.has(entry.status) || entry.workaroundObsolete === true);
+
+/**
+ * A delayed read is not recorded: an open status no newer than the final one recorded
+ * (equal too, for a server with whole-second times). Only a final status is compared: an
+ * open entry's time may be this client's own clock, from when it filed.
+ */
 function stale(entry: LedgerEntry, status: StatusObject): boolean {
   if (!TERMINAL_STATUSES.includes(entry.status) || TERMINAL_STATUSES.includes(status.status)) return false;
   const was = Date.parse(entry.updatedAt);
   const now = Date.parse(status.updatedAt);
-  return !Number.isNaN(was) && !Number.isNaN(now) && now < was;
+  return !Number.isNaN(was) && !Number.isNaN(now) && now <= was;
 }
 
 /** Whether onShipped has had this entry's shipment (a 0.7.8 ledger marked it obsolete when it did). */
 const reported = (entry: LedgerEntry) => entry.shipReported === true || (entry.workaroundObsolete === true && entry.shipReported === undefined);
+
+/** Adoptions made so far in one checkInbox, across its pages. */
+interface AdoptBudget {
+  adopted: number;
+}
 
 /** How long a session's claim on reporting a shipment holds before another may take it over. */
 const CLAIM_MS = 10 * 60_000;
@@ -235,6 +253,15 @@ const CLAIM_MS = 10 * 60_000;
 interface Claim {
   status: StatusObject;
   entry: LedgerEntry;
+  /** Claimed in this process only, because the ledger could not be written. */
+  local?: true;
+}
+
+/** Whether another session's claim on a shipment still holds (a claim dated far ahead, by a fast clock, does not). */
+function claimHeld(entry: LedgerEntry, now: number): boolean {
+  if (entry.shipReported !== false || !entry.shipClaimedAt) return false;
+  const at = Date.parse(entry.shipClaimedAt);
+  return !Number.isNaN(at) && now - at < CLAIM_MS && at - now < CLAIM_MS;
 }
 
 export interface InboxCheck {
@@ -269,6 +296,9 @@ export function workaroundObsolete(status: StatusObject): boolean {
 }
 
 const obsoletes = workaroundObsolete;
+
+/** Statuses a request can still move on from; a declined or withdrawn one is never adopted. */
+const OPEN_STATUSES: ReadonlySet<string> = new Set(["received", "needs_info", "triaged", "planned", "building"] satisfies Status[]);
 
 const STATUSES: readonly string[] = ["received", "needs_info", "triaged", "planned", "building", "shipped", "declined", "duplicate", "withdrawn"] satisfies Status[];
 
@@ -498,6 +528,8 @@ export class ChangeRequestsClient {
   private readonly options: ChangeRequestsClientOptions;
   private readonly ledger: Ledger;
   private readonly now: () => Date;
+  /** Shipments this process reported, so a ledger that cannot be written does not mean reporting them on every read. */
+  private readonly reportedHere = new Set<string>();
   private serverToolNames: Promise<Set<string>> | null = null;
 
   constructor(client: Client, options: ChangeRequestsClientOptions) {
@@ -909,13 +941,13 @@ export class ChangeRequestsClient {
   }
 
   async list(query: { status?: Status[]; updatedSince?: string; cursor?: string } = {}): Promise<{ requests: StatusObject[]; nextCursor?: string }> {
-    return this.listWith(query, false);
+    return this.listWith(query, undefined);
   }
 
   /** One inbox page, recorded (and, for checkInbox, adopted) as observe() does. */
   private async listWith(
     query: { status?: Status[]; updatedSince?: string; cursor?: string },
-    adopt: boolean,
+    adopt: AdoptBudget | undefined,
     errors?: Error[],
   ): Promise<{ requests: StatusObject[]; nextCursor?: string }> {
     const page = (await this.call("changeRequests/list", query)) as unknown as { requests: StatusObject[]; nextCursor?: string };
@@ -960,17 +992,22 @@ export class ChangeRequestsClient {
 
   private async confirmWith(params: ConfirmParams, ticket: string | undefined): Promise<StatusObject> {
     const status = (await this.call("changeRequests/confirm", ticket ? { ...params, ticket } : params)) as unknown as StatusObject;
+    // Record the status first, so a shipment nothing reported yet still reaches onShipped:
+    // once the verdict is stored there is nothing left to announce.
+    if (validStatus(status) && status.requestId === params.requestId) await this.remember([status]);
     this.afterCall(
       () =>
         this.mutate((data) => {
           const entry = own(data.requests, params.requestId);
           if (!entry) return;
+          const at = typeof status?.confirmation?.confirmedAt === "string" ? status.confirmation.confirmedAt : this.now().toISOString();
+          // A delayed answer does not replace a newer verdict already recorded.
+          if (entry.confirmedAt && Date.parse(at) < Date.parse(entry.confirmedAt)) return;
           entry.confirmed = params.outcome;
-          entry.confirmedAt = typeof status?.confirmation?.confirmedAt === "string" ? status.confirmation.confirmedAt : this.now().toISOString();
+          entry.confirmedAt = at;
         }),
       undefined,
     );
-    if (validStatus(status) && status.requestId === params.requestId) await this.remember([status]);
     return status;
   }
 
@@ -1161,11 +1198,12 @@ export class ChangeRequestsClient {
     let pages = 0;
     let incomplete = false;
     let pageError: unknown;
+    const budget: AdoptBudget = { adopted: 0 };
     try {
       do {
         // Each page is recorded (and its shipments reported, once) as it is read, since
         // reading it clears its update notices on the server.
-        const page = await this.listWith(cursor ? { cursor } : {}, true, callbackErrors);
+        const page = await this.listWith(cursor ? { cursor } : {}, budget, callbackErrors);
         for (const status of page.requests) {
           latest.delete(status.requestId);
           latest.set(status.requestId, status);
@@ -1465,65 +1503,132 @@ export class ChangeRequestsClient {
    * once. Every read goes through here. Returns the callback errors (a failed callback is
    * tried again on a later read); a ledger failure is reported to onLedgerError.
    */
-  private async remember(statuses: StatusObject[], adopt = false): Promise<Error[]> {
-    const claims = this.afterCall(() => this.observe(statuses, adopt), [] as Claim[]);
-    return this.report(claims);
+  private async remember(statuses: StatusObject[], adopt?: AdoptBudget): Promise<Error[]> {
+    const errors: Error[] = [];
+    // The host's project filter runs once per request, outside the ledger lock.
+    const accept = this.adoptDecisions(statuses, adopt, errors);
+    let claims: Claim[];
+    try {
+      claims = this.observe(statuses, adopt, accept);
+    } catch (error) {
+      this.ledgerFailed(error);
+      // The ledger cannot be written: the server has already cleared its notice, so
+      // report from what can still be read, once per process.
+      try {
+        claims = this.claimLocally(statuses);
+      } catch {
+        // Not even readable: the failure was reported once already.
+        claims = [];
+      }
+    }
+    errors.push(...(await this.report(claims)));
+    return errors;
+  }
+
+  /** Which unknown requests the host's belongsToProject takes; a throw counts as no, and its error is returned. */
+  private adoptDecisions(statuses: StatusObject[], adopt: AdoptBudget | undefined, errors: Error[]): Map<string, boolean> {
+    const decisions = new Map<string, boolean>();
+    const policy = adopt ? this.adoptPolicy() : undefined;
+    if (!policy) return decisions;
+    for (const status of statuses) {
+      if (!validStatus(status) || decisions.has(status.requestId)) continue;
+      try {
+        decisions.set(status.requestId, policy.accept(status));
+      } catch (error) {
+        decisions.set(status.requestId, false);
+        errors.push(error instanceof Error ? error : new Error(String(error)));
+      }
+    }
+    return decisions;
   }
 
   /**
    * One locked ledger update for a batch of statuses: validates each, refuses to go back
-   * (a final status, a newer verdict), adopts requests the ledger lacks when asked and
+   * (an older read, a newer verdict), adopts requests the ledger lacks when asked and
    * allowed, records the rest, and claims each shipment not yet reported. The claim is in
    * the same update, so two readers (two processes on one FileLedger too) never both
    * report it.
    */
-  private observe(statuses: StatusObject[], adopt: boolean): Claim[] {
+  private observe(statuses: StatusObject[], adopt: AdoptBudget | undefined, accept: Map<string, boolean>): Claim[] {
     const now = this.now();
     const policy = adopt ? this.adoptPolicy() : undefined;
-    return this.mutate((data) => {
+    const { claims, adopted } = this.mutate((data) => {
       const claims: Claim[] = [];
-      let adopted = 0;
-      let held = policy ? Object.values(data.requests).filter((e) => e.adopted).length : 0;
+      // Counted across the check's pages; a dry run (see mutate) must not count twice.
+      let adopted = adopt?.adopted ?? 0;
+      let held = policy ? Object.values(data.requests).filter(liveAdoption).length : 0;
       for (const status of statuses) {
         if (!validStatus(status)) continue;
         let entry = own(data.requests, status.requestId);
         if (!entry) {
-          if (!policy || adopted >= policy.perPass || held >= policy.total || !policy.accept(status)) continue;
+          if (!policy || adopted >= policy.perPass || held >= policy.total || !accept.get(status.requestId)) continue;
           entry = adoptedEntry(status);
           put(data, status.requestId, entry);
           adopted++;
           held++;
-          // Confirmed already: nothing is left for this session to do about it.
-          if (status.confirmation) entry.shipReported = true;
         } else if (stale(entry, status)) {
           continue;
         }
-        const prior = { ...entry };
-        record(entry, status);
-        if (!obsoletes(status) || reported(prior)) continue;
-        // A request this ledger already knew was verified (a 0.7.7 duplicate, say) needs
-        // no notice now.
-        if (prior.confirmed !== undefined) {
-          entry.shipReported = true;
-          continue;
-        }
-        if (prior.shipReported === false && prior.shipClaimedAt && now.getTime() - Date.parse(prior.shipClaimedAt) < CLAIM_MS) continue;
-        if (!this.options.onShipped) {
-          entry.shipReported = true;
-          continue;
-        }
-        entry.shipReported = false;
-        entry.shipClaimedAt = now.toISOString();
-        claims.push({ status, entry: structuredClone(entry) });
+        const claim = this.claimFor(entry, status, now);
+        if (claim) claims.push(claim);
       }
-      return claims;
+      return { claims, adopted };
     });
+    if (adopt) adopt.adopted = adopted;
+    return claims;
   }
 
-  /** Calls onShipped for each claim; marks it reported once the callback returns, or frees it to be tried again. */
+  /** Records one status on its entry and claims its shipment for onShipped when it is new. */
+  private claimFor(entry: LedgerEntry, status: StatusObject, now: Date): Claim | undefined {
+    const prior = { ...entry };
+    record(entry, status);
+    if (entry.adopted) limitAdopted(entry);
+    if (!obsoletes(status) || reported(prior)) return undefined;
+    // Verified before this ledger ever saw it ship (filed and confirmed elsewhere, or a
+    // request adopted confirmed): nothing is left to announce. A shipment already seen
+    // and still owed a report keeps its report, whatever verdict came since.
+    if (prior.workaroundObsolete !== true && prior.shipReported === undefined && prior.confirmed !== undefined) {
+      entry.shipReported = true;
+      return undefined;
+    }
+    if (claimHeld(prior, now.getTime())) return undefined;
+    if (!this.options.onShipped) {
+      // No one here to tell. A report another session still owes stays owed.
+      if (prior.shipReported !== false) entry.shipReported = true;
+      return undefined;
+    }
+    entry.shipReported = false;
+    entry.shipClaimedAt = now.toISOString();
+    entry.shipClaimId = randomUUID();
+    return { status, entry: structuredClone(entry) };
+  }
+
+  /** Claims from a ledger that can be read but not written, each reported once by this process. */
+  private claimLocally(statuses: StatusObject[]): Claim[] {
+    const data = this.ledger.load();
+    const now = this.now();
+    const claims: Claim[] = [];
+    for (const status of statuses) {
+      if (!validStatus(status) || this.reportedHere.has(status.requestId)) continue;
+      const entry = own(data.requests, status.requestId);
+      if (!entry || stale(entry, status)) continue;
+      const claim = this.claimFor(entry, status, now);
+      if (claim) claims.push({ ...claim, local: true });
+    }
+    return claims;
+  }
+
+  /**
+   * Calls onShipped for each claim; marks it reported once the callback returns, or frees
+   * it to be tried again. Before each call it checks the claim is still this session's and
+   * renews it, so a slow callback earlier in the batch does not let another session take
+   * over the rest and report them too.
+   */
   private async report(claims: Claim[]): Promise<Error[]> {
     const errors: Error[] = [];
     for (const claim of claims) {
+      const id = claim.status.requestId;
+      if (!claim.local && !this.renew(claim)) continue;
       let ok = true;
       try {
         await this.options.onShipped?.(claim.status, claim.entry);
@@ -1531,11 +1636,13 @@ export class ChangeRequestsClient {
         ok = false;
         errors.push(error instanceof Error ? error : new Error(String(error)));
       }
+      if (ok) this.reportedHere.add(id);
+      if (claim.local) continue;
       this.afterCall(
         () =>
           this.mutate((data) => {
-            const entry = own(data.requests, claim.status.requestId);
-            if (!entry || entry.shipClaimedAt !== claim.entry.shipClaimedAt) return;
+            const entry = own(data.requests, id);
+            if (!entry || entry.shipClaimId !== claim.entry.shipClaimId) return;
             if (ok) entry.shipReported = true;
             // "" rather than deleted, so a file ledger's merge keeps the release.
             entry.shipClaimedAt = "";
@@ -1546,7 +1653,23 @@ export class ChangeRequestsClient {
     return errors;
   }
 
-  /** A read-modify-write of the ledger, under its lock when it has one. */
+  /** Whether a claim is still this session's, renewing its time when it is. */
+  private renew(claim: Claim): boolean {
+    const at = this.now().toISOString();
+    return this.afterCall(
+      () =>
+        this.mutate((data) => {
+          const entry = own(data.requests, claim.status.requestId);
+          if (!entry || entry.shipReported !== false || entry.shipClaimId !== claim.entry.shipClaimId) return false;
+          entry.shipClaimedAt = at;
+          return true;
+        }),
+      // The ledger failed after the claim was made: report it anyway, at most once here.
+      !this.reportedHere.has(claim.status.requestId),
+    );
+  }
+
+  /** A read-modify-write of the ledger, under its lock when it has one. A change that changes nothing saves nothing. */
   private mutate<T>(fn: (data: LedgerData) => T): T {
     if (this.ledger.update) {
       // A dry run on an unlocked read first: a change that changes nothing takes no lock,
@@ -1558,8 +1681,9 @@ export class ChangeRequestsClient {
       return this.ledger.update(fn);
     }
     const data = this.ledger.load();
+    const before = JSON.stringify(data);
     const out = fn(data);
-    this.ledger.save(data);
+    if (JSON.stringify(data) !== before) this.ledger.save(data);
     return out;
   }
 
@@ -1573,7 +1697,10 @@ export class ChangeRequestsClient {
       total: settings.maxAdopted ?? 500,
       // Only requests the host says belong to this project, and only ones still open or
       // shipped and unconfirmed: a confirmed one has nothing left for this session.
-      accept: (status) => !status.confirmation && (settings.belongsToProject?.(status.requestId, status) ?? true),
+      accept: (status) =>
+        !status.confirmation &&
+        (OPEN_STATUSES.has(status.status) || obsoletes(status)) &&
+        (settings.belongsToProject?.(status.requestId, status) ?? true),
     };
   }
 

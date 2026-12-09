@@ -240,6 +240,33 @@ describe("anonymous tickets", () => {
     expect(await cr.checkTickets()).toEqual({ updated: [], shipped: [] });
   });
 
+  it("reads a duplicate the ledger has no original status for, once, and stops when the server gives none", async () => {
+    const ledger = new MemoryLedger();
+    const { cr, service } = await setup({ anonymous: true, getPrincipal: () => null }, {}, ledger);
+    const first = await cr.submit(gap);
+    const second = await cr.submit({ ...gap, title: "Filter invoices by customer", description: "Same gap, other words." }, { newProblem: true });
+    if (!first.submitted || !second.submitted) throw new Error("not filed");
+    await service.transition(second.result.requestId, { status: "duplicate", duplicateOf: first.result.requestId });
+    // As a 0.7.7 ledger, or a server that merged it on submission, would have it.
+    const data = ledger.load();
+    data.requests[second.result.requestId]!.status = "duplicate";
+    ledger.save(data);
+    const check = await cr.checkTickets();
+    expect(check.updated.map((s) => s.requestId)).toEqual([second.result.requestId]);
+    expect(cr.entries().find((e) => e.requestId === second.result.requestId)?.originalStatus).toBe("received");
+  });
+
+  it("fails as before when no ticket could be read", async () => {
+    const ledger = new MemoryLedger();
+    const { cr } = await setup({ anonymous: true, getPrincipal: () => null }, {}, ledger);
+    const filed = await cr.submit(gap);
+    if (!filed.submitted) throw new Error("not filed");
+    const data = ledger.load();
+    data.requests[filed.result.requestId]!.ticket = "crt_not_a_real_ticket";
+    ledger.save(data);
+    await expect(cr.checkTickets()).rejects.toThrow();
+  });
+
   it("reads every other ticket when one cannot be read", async () => {
     const ledger = new MemoryLedger();
     const { cr, service, shipped } = await setup({ anonymous: true, getPrincipal: () => null }, {}, ledger);
@@ -279,6 +306,32 @@ describe("inbox and replays across sessions", () => {
       expect.objectContaining({ requestId: filed.result.requestId, status: "shipped", workaroundObsolete: true, title: gap.title }),
     ]);
     expect((await second.cr.checkInbox()).shipped).toEqual([]);
+  });
+
+  it("adopts a request already confirmed elsewhere without calling onShipped", async () => {
+    const first = await setup();
+    const filed = await first.cr.submit(gap);
+    if (!filed.submitted) throw new Error("not filed");
+    await first.service.transition(filed.result.requestId, { status: "shipped", resolution: { availability: "all", workaroundObsolete: true } });
+    await first.cr.confirm({ requestId: filed.result.requestId, outcome: "pass", evidence: "replay" });
+
+    const second = await setup({ service: first.service });
+    await second.cr.checkInbox();
+    expect(second.shipped).toEqual([]);
+  });
+
+  it("counts a replay the ledger never recorded (the first answer was lost)", async () => {
+    const one = await setup();
+    const filed = await one.cr.submit({ ...gap, idempotencyKey: "key-2" });
+    if (!filed.submitted) throw new Error("not filed");
+    const errors: Error[] = [];
+    // A synchronous reporter that returns a value still type-checks.
+    const two = await setup({ service: one.service }, { onLedgerError: (e) => errors.push(e) });
+    const again = await two.cr.submit({ ...gap, idempotencyKey: "key-2" });
+    if (!again.submitted) throw new Error("not sent");
+    expect(again.result.replayed).toBe(true);
+    expect(Object.values(two.ledger.load().submissions)).toEqual([1]);
+    expect(errors).toEqual([]);
   });
 
   it("does not count a replayed submission again, and records where it stands now", async () => {

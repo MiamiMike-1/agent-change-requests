@@ -77,7 +77,8 @@ const isNotice = (e: unknown): e is ChangeEntry =>
   typeof e === "object" &&
   typeof (e as ChangeEntry).version === "string" &&
   typeof (e as ChangeEntry).summary === "string" &&
-  ["string", "undefined"].includes(typeof (e as ChangeEntry).publishedAt);
+  // 0.7.7 saved a null publishedAt a server sent; such a file still loads.
+  ((e as ChangeEntry).publishedAt == null || typeof (e as ChangeEntry).publishedAt === "string");
 
 /** Whether a parsed file is a changes ledger; one that is not is set aside, not replaced. */
 function isChanges(d: Record<string, unknown>): boolean {

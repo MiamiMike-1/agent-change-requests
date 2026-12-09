@@ -125,6 +125,21 @@ describe("file ledgers", () => {
     expect(Object.keys(new FileLedger(real).load().requests)).toEqual(["a"]);
   });
 
+  it.runIf(posix)("follows a missing link's ../ from the folder it really is in", () => {
+    mkdirSync(join(dir, "nested", "child"), { recursive: true });
+    symlinkSync(join(dir, "nested", "child"), join(dir, "alias"));
+    symlinkSync("../ledger.json", join(dir, "nested", "child", "link.json"));
+    new FileLedger(join(dir, "alias", "link.json")).save({ requests: { a: entry("a") }, submissions: {} });
+    expect(existsSync(join(dir, "nested", "ledger.json"))).toBe(true);
+    expect(existsSync(join(dir, "ledger.json"))).toBe(false);
+  });
+
+  it("loads a changes ledger holding a notice with a null publishedAt", () => {
+    const path = join(dir, "changes.json");
+    writeFileSync(path, JSON.stringify({ lastVersion: "2", notices: [{ version: "2", type: "removed", summary: "x", breaking: true, publishedAt: null }] }));
+    expect(new FileChangesLedger(path).load().lastVersion).toBe("2");
+  });
+
   it("counts each snapshot's own submissions once, and never adds a count it did not load", () => {
     const path = join(dir, "ledger.json");
     const one = new FileLedger(path);

@@ -7,7 +7,13 @@
 - `checkTickets()` keeps reading an anonymous request merged into another as a duplicate until that original finishes. A duplicate whose original shipped with `workaroundObsolete` counts as shipped: it is in `shipped`, goes to `onShipped`, and its ledger entry gets `workaroundObsolete`. The ledger records the original's status as `originalStatus`. `workaroundObsolete(status)` is exported for hosts that check this themselves. `checkInbox()` counts such a duplicate as shipped too.
 - One request `checkTickets()` cannot read (gone, or its ticket refused) no longer stops the others. It is listed under the new `failed`, and the shipments read in the same pass are reported.
 - `checkInbox()` records requests this ledger did not know, such as ones filed in another session or on another machine of the same principal, before the server clears its update notice, and passes a shipped one to `onShipped`.
-- A submission the server answers as `replayed` (an `idempotencyKey` used before) is not counted against the daily cap again. The client reads where the request stands now and returns that status; the ledger keeps what it recorded when the request was filed.
+- A submission the server answers as `replayed` (an `idempotencyKey` used before) that the ledger already recorded is not counted against the daily cap again. The client reads where the request stands now and returns that status, `duplicateOf` and `demand`; the ledger keeps what it recorded when the request was filed. A replay the ledger never recorded (the first answer was lost) is recorded and counted.
+- `checkTickets()` still rejects when no request could be read at all (a dropped connection, say), so a host that retries on failure keeps doing so. A request adopted from the inbox that was already confirmed elsewhere is recorded with its verdict and not passed to `onShipped`.
+- Fixes to 0.7.7:
+  - `onLedgerError` is typed `(error) => void` again, so a reporter such as `(e) => errors.push(e)` type-checks; a promise it returns is still caught.
+  - `retestAndConfirm()` and `confirmShipped()` use the ticket and tests they already have, so a ledger that fails while tests run no longer stops the confirmation; `inspect()` returns the tool result when any ledger (not only a file ledger) fails to load.
+  - A changes ledger holding a notice with a null `publishedAt` loads again instead of being set aside.
+  - A missing ledger reached through a symbolic link is resolved from the folder the link really is in, and a chain of more than 32 links throws `LedgerError` instead of replacing the last link. A file that cannot be set aside keeps its mode; a lock whose token could not be written is removed only while it is still empty.
 
 ### Upgrading
 

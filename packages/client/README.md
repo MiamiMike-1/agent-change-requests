@@ -117,6 +117,12 @@ Against a server with `anonymous: true` and no signed-in principal, `submit()` g
 
 The server's status object does not return the acceptance tests or the target, and a session does not outlive its task. The ledger keeps what the client needs between sessions: each request's target, tests, workaround, last status, and the daily count behind the cap. `FileLedger` keeps one JSON file per server; `MemoryLedger` is for tests. Nothing in the ledger is sent anywhere.
 
+A ledger can hold anonymous tickets, which are credentials, so `FileLedger` and `FileChangesLedger` keep their files private:
+
+- The file is written readable only by the account that runs the client (mode 0600), and a folder the ledger creates is 0700. An older file is narrowed on its next save. Windows ignores these modes, so keep the ledger in the user's own profile there.
+- Each save writes its own temporary file and renames it over the ledger, and merges in what another session saved since this one loaded: entries are never dropped, and for an entry in both, the saving session's fields win while fields only on disk (such as a ticket) are kept. Two saves at the same instant can still race; the next save of either session restores what it holds.
+- A missing file reads as empty. A file that is not valid JSON is renamed aside, to `<file>.unreadable-<time>`, and the ledger starts empty. Any other read failure (permissions, I/O) throws `LedgerReadError` and the file is left alone, so a client call that reads the ledger fails rather than losing tickets.
+
 ## Redaction
 
 `redactSubmission` replaces credentials (API keys, bearer tokens, JWTs, private keys, `password=` assignments, credentials in URLs), email addresses, phone numbers, IP addresses, file paths, and long opaque tokens with placeholders such as `<email>` and `<path>`. It also replaces the values only your app knows are sensitive (`sensitiveValues`) and the names of other servers' tools (`foreignNames`). The findings it returns name the field and the rule, never the removed value.

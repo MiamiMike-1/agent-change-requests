@@ -1,5 +1,17 @@
 # Changelog
 
+## Private, never-replaced ledger files (December 9, 2026)
+
+**Client package 0.7.7**
+
+- `FileLedger` and `FileChangesLedger` write their files readable only by the account that runs the client (mode 0600), and a folder they create is 0700. Before, the file took the default mode, usually 0644, so other accounts on the machine could read anonymous tickets and workarounds. An existing ledger is narrowed on its next save.
+- Each save uses its own temporary file, and merges in entries and notices another session saved since this one loaded, so two sessions sharing a ledger no longer drop each other's entries or tickets. `mergeLedgers` and `mergeChangesLedgers` are exported.
+- A ledger file that cannot be read is no longer treated as empty and then overwritten. A missing file still reads as empty. A file that is not valid JSON is renamed aside to `<file>.unreadable-<time>`, so its tickets can be recovered, and the ledger starts empty. Any other read failure throws the new `LedgerReadError` and leaves the file alone.
+
+### Upgrading
+
+Nothing to change. A client call that reads the ledger can now throw `LedgerReadError` when the file exists but cannot be read (for example, its permissions changed); before, the client went on with an empty ledger and replaced the file.
+
 ## Servers answer server/discover (December 9, 2026)
 
 MCP's `server/discover` lets a client learn a server's protocol versions and capabilities with one call, before or without `initialize`. Section 1 of the SEP says a server advertises this extension there, but the MCP SDK the packages build on has no `server/discover` yet, so the reference server advertised it only at `initialize`.

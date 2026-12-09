@@ -6,7 +6,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ChangeRequestsClient, FileLedger, MemoryLedger, changeRequestsCapabilities, type ChangeRequestsClientOptions, type Ledger, type StatusObject } from "../src/index.js";
+import { ChangeRequestsClient, FileLedger, LedgerError, LedgerLockTimeout, MemoryLedger, changeRequestsCapabilities, type ChangeRequestsClientOptions, type Ledger, type StatusObject } from "../src/index.js";
 
 const EXT = "com.example/change-requests";
 const shippedFix = { status: "shipped" as const, resolution: { availability: "all" as const, workaroundObsolete: true } };
@@ -197,6 +197,7 @@ describe("onShipped, once per shipment (client 0.7.9)", () => {
     let release: () => void = () => undefined;
     const gate = new Promise<void>((r) => (release = r));
     let calls = 0;
+    let clock = Date.now();
     const seen: string[] = [];
     const { cr, service } = await setup(
       {
@@ -208,6 +209,7 @@ describe("onShipped, once per shipment (client 0.7.9)", () => {
           seen.push(s.requestId);
         },
         onLedgerError: () => undefined,
+        now: () => new Date(clock),
       },
       {},
       ledger,
@@ -221,8 +223,35 @@ describe("onShipped, once per shipment (client 0.7.9)", () => {
     await cr.get(id);
     release();
     await first;
+    // The deferring read holds a claim for it, so it is offered again once that lapses.
+    await cr.get(id);
+    expect(seen).toEqual([]);
+    clock += 11 * 60_000;
     await cr.get(id);
     expect(seen).toEqual([id]);
+  });
+
+  it("leaves a shipment to the session holding the lock instead of reporting it from a stale read", async () => {
+    class Busy extends MemoryLedger {
+      busy = false;
+      update<T>(fn: (data: ReturnType<MemoryLedger["load"]>) => T): T {
+        if (this.busy) throw new LedgerError("ledger.json", new LedgerLockTimeout());
+        const data = this.load();
+        const out = fn(data);
+        this.save(data);
+        return out;
+      }
+    }
+    const ledger = new Busy();
+    const { cr, service, shipped } = await setup({ onLedgerError: () => undefined }, {}, ledger);
+    const id = await file(cr);
+    await service.transition(id, shippedFix);
+    ledger.busy = true;
+    await cr.get(id);
+    expect(shipped).toEqual([]);
+    ledger.busy = false;
+    await cr.get(id);
+    expect(shipped).toEqual([id]);
   });
 
   it("does not report again from a writable read while a read-only one is still reporting", async () => {
@@ -421,6 +450,26 @@ describe("inbox adoption (adoptFromInbox)", () => {
     }) as typeof call;
     await two.cr.get(id);
     expect(two.ledger.load().requests[id]!.target).toBeUndefined();
+  });
+
+  it("asks belongsToProject only about requests it could adopt", async () => {
+    const one = await setup();
+    const mine = await file(one.cr);
+    const asked: string[] = [];
+    const two = await setup(
+      {
+        adoptFromInbox: {
+          belongsToProject: (id) => {
+            asked.push(id);
+            return true;
+          },
+        },
+      },
+      { service: one.service } as never,
+    );
+    await two.cr.checkInbox();
+    await two.cr.checkInbox();
+    expect(asked).toEqual([mine]);
   });
 
   it("counts a replay of an adopted request as this client's submission once", async () => {

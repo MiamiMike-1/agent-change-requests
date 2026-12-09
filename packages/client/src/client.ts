@@ -17,7 +17,7 @@ import { ResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { AcceptanceTestError, runAcceptanceTest } from "./acceptance.js";
 import { CHANGES_NOTICE_LINE } from "./changes.js";
 import { discoverSettings, knownSettings } from "./discover.js";
-import { LedgerError } from "./json-file.js";
+import { LedgerError, LedgerLockTimeout } from "./json-file.js";
 import { MemoryLedger, type Ledger, type LedgerData, type LedgerEntry } from "./ledger.js";
 import { redactSubmission, type RedactOptions, type RedactionFinding } from "./redact.js";
 import {
@@ -255,6 +255,11 @@ interface Claim {
   entry: LedgerEntry;
   /** Claimed in this process only, because the ledger could not be written. */
   local?: true;
+}
+
+/** Whether a ledger failure was another session holding the lock, not a ledger that cannot be written. */
+function lockContention(error: unknown): boolean {
+  return error instanceof LedgerLockTimeout || (error instanceof LedgerError && error.cause instanceof LedgerLockTimeout);
 }
 
 /** Whether another session's claim on a shipment still holds (a claim dated far ahead, by a fast clock, does not). */
@@ -864,7 +869,13 @@ export class ChangeRequestsClient {
       // cleared the server's notice) is reported now, as best this call knows it.
       const known = own(data.requests, result.requestId);
       const id = result.requestId;
-      if (current && obsoletes(current) && !(known && reported(known)) && !this.reportedHere.has(id) && !this.claimingHere.has(id)) {
+      if (
+        current &&
+        obsoletes(current) &&
+        !(known && (reported(known) || claimHeld(known, this.now().getTime()))) &&
+        !this.reportedHere.has(id) &&
+        !this.claimingHere.has(id)
+      ) {
         const entry: LedgerEntry = known ? { ...known } : entryFrom(current);
         record(entry, current);
         const ticket = ticketOf(result) ?? known?.ticket;
@@ -1010,9 +1021,11 @@ export class ChangeRequestsClient {
         this.mutate((data) => {
           const entry = own(data.requests, params.requestId);
           if (!entry) return;
-          const at = typeof status?.confirmation?.confirmedAt === "string" ? status.confirmation.confirmedAt : this.now().toISOString();
-          // A delayed answer does not replace a newer verdict already recorded.
-          if (entry.confirmedAt && Date.parse(at) < Date.parse(entry.confirmedAt)) return;
+          const serverAt = typeof status?.confirmation?.confirmedAt === "string" ? status.confirmation.confirmedAt : undefined;
+          // A delayed answer does not replace a newer verdict already recorded. Only the
+          // server's own times are compared: this client's clock may differ.
+          if (serverAt && entry.confirmedAt && Date.parse(serverAt) < Date.parse(entry.confirmedAt)) return;
+          const at = serverAt ?? this.now().toISOString();
           entry.confirmed = params.outcome;
           entry.confirmedAt = at;
         }),
@@ -1522,6 +1535,9 @@ export class ChangeRequestsClient {
       claims = this.observe(statuses, adopt, accept);
     } catch (error) {
       this.ledgerFailed(error);
+      // Another session holds the lock: it may be reporting these very shipments, and a
+      // later read records them. Only a ledger that cannot be written reports from here.
+      if (lockContention(error)) return errors;
       // The ledger cannot be written: the server has already cleared its notice, so
       // report from what can still be read, once per process.
       try {
@@ -1540,10 +1556,22 @@ export class ChangeRequestsClient {
     const decisions = new Map<string, boolean>();
     const policy = adopt ? this.adoptPolicy() : undefined;
     if (!policy) return decisions;
+    let known: LedgerData["requests"];
+    try {
+      known = this.ledger.load().requests;
+    } catch {
+      // observe() reports the ledger failure.
+      return decisions;
+    }
+    // Asked at most once per request this check could still adopt.
+    let room = policy.perPass - adopt!.adopted;
     for (const status of statuses) {
-      if (!validStatus(status) || decisions.has(status.requestId)) continue;
+      if (room <= 0) break;
+      if (!validStatus(status) || decisions.has(status.requestId) || own(known, status.requestId)) continue;
       try {
-        decisions.set(status.requestId, policy.accept(status));
+        const yes = policy.accept(status);
+        decisions.set(status.requestId, yes);
+        if (yes) room--;
       } catch (error) {
         decisions.set(status.requestId, false);
         errors.push(error instanceof Error ? error : new Error(String(error)));
@@ -1606,10 +1634,13 @@ export class ChangeRequestsClient {
       entry.shipReported = true;
       return undefined;
     }
-    // Being reported here from such a read right now: leave it to that call, but mark it
-    // still owed, so a failure there is offered again (an unset mark reads as reported).
+    // Being reported here from such a read right now: leave it to that call, holding a
+    // claim for it, so other sessions wait and a failure here is offered again once the
+    // claim lapses (an unset mark would read as reported).
     if (this.claimingHere.has(status.requestId)) {
       entry.shipReported = false;
+      entry.shipClaimedAt = now.toISOString();
+      entry.shipClaimId = randomUUID();
       return undefined;
     }
     if (claimHeld(prior, now.getTime())) return undefined;

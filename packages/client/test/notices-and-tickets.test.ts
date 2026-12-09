@@ -4,7 +4,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { ChangeRequestsClient, MemoryLedger, changeRequestsCapabilities, type ChangeRequestsClientOptions } from "../src/index.js";
+import { ChangeRequestsClient, LedgerError, MemoryLedger, changeRequestsCapabilities, type ChangeRequestsClientOptions } from "../src/index.js";
 
 const EXT = "com.example/change-requests";
 type Result = { content: { type: string; text: string }[]; structuredContent?: unknown; _meta?: Record<string, unknown> };
@@ -126,6 +126,73 @@ describe("the changes line for hosts that show structured content (SEP section 1
 });
 
 describe("anonymous tickets", () => {
+  it("returns the filed request and its ticket when the ledger cannot be read after the server filed it", async () => {
+    class FlakyLedger extends MemoryLedger {
+      loads = 0;
+      failFrom = Infinity;
+      override load() {
+        if (++this.loads >= this.failFrom) throw new LedgerError("ledger.json", new Error("EACCES"));
+        return super.load();
+      }
+    }
+    const ledger = new FlakyLedger();
+    const { cr } = await setup({ anonymous: true, getPrincipal: () => null }, {}, ledger);
+    ledger.failFrom = ledger.loads + 2; // the duplicate check reads it once; the record after filing fails
+    const filed = await cr.submit({ kind: "bug", title: "Totals are wrong", description: "The invoice total ignores tax." });
+    if (!filed.submitted) throw new Error("not filed");
+    expect(filed.result.ticket).toMatch(/^crt_/);
+    expect(filed.notRecorded).toBeInstanceOf(LedgerError);
+  });
+
+  it("returns the filed request when the ledger cannot be written, even if onLedgerError throws, and says so to the model", async () => {
+    class FullDisk extends MemoryLedger {
+      full = false;
+      override save(data: Parameters<MemoryLedger["save"]>[0]) {
+        if (this.full) throw Object.assign(new Error("ENOSPC: no space left on device, /home/someone/x.tmp"), { code: "ENOSPC" });
+        super.save(data);
+      }
+    }
+    const ledger = new FullDisk();
+    const { cr } = await setup({ anonymous: true, getPrincipal: () => null }, { onLedgerError: () => Promise.reject(new Error("log sink down")) }, ledger);
+    ledger.full = true;
+    const filed = await cr.submit({ kind: "bug", title: "Totals are wrong", description: "The invoice total ignores tax." });
+    if (!filed.submitted) throw new Error("not filed");
+    expect(filed.result.ticket).toMatch(/^crt_/);
+    expect(filed.notRecorded?.message).toContain("ENOSPC");
+    const tool = await cr.callSubmissionTool({ kind: "bug", title: "Other gap", description: "Another gap entirely." });
+    expect(tool.isError).toBeUndefined();
+    expect(tool.content[0]!.text).toMatch(/^Filed as .* could not record it/);
+    expect(tool.content[0]!.text).not.toContain("/home/someone");
+  });
+
+  it("returns the server's answer after a call when the ledger cannot be read, and tells the host", async () => {
+    class BrokenLedger extends MemoryLedger {
+      broken = false;
+      override load() {
+        if (this.broken) throw new LedgerError("/home/someone/ledger.json", new Error("EACCES"));
+        return super.load();
+      }
+    }
+    const ledger = new BrokenLedger();
+    const errors: unknown[] = [];
+    const { cr } = await setup({}, { onLedgerError: (e) => void errors.push(e) }, ledger);
+    const filed = await cr.submit({ kind: "bug", title: "Totals are wrong", description: "The invoice total ignores tax." });
+    if (!filed.submitted) throw new Error("not filed");
+    ledger.broken = true;
+    const withdrawn = await cr.withdraw(filed.result.requestId);
+    expect(withdrawn.status).toBe("withdrawn");
+    expect(errors).toHaveLength(1);
+
+    // A tool result announcing updates still comes back whole.
+    const seen = await cr.inspect({ content: [{ type: "text", text: "ok" }], _meta: { [EXT]: { updates: 1 } } });
+    expect(seen.inbox).toBeUndefined();
+    expect(errors.length).toBeGreaterThan(1);
+
+    const tool = await cr.callSubmissionTool({ kind: "bug", title: "Other", description: "Another gap." });
+    expect(tool.isError).toBe(true);
+    expect(tool.content[0]!.text).not.toContain("/home/someone");
+  });
+
   it("keeps the ticket in the ledger, reads the request with it in a later session, and records the ship", async () => {
     const ledger = new MemoryLedger();
     const first = await setup({ anonymous: true, getPrincipal: () => null }, {}, ledger);

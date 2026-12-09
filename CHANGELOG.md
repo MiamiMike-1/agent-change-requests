@@ -1,5 +1,20 @@
 # Changelog
 
+## Private, never-replaced ledger files (December 9, 2026)
+
+**Client package 0.7.7**
+
+- `FileLedger` and `FileChangesLedger` write their files readable only by the account that runs the client (mode 0600), and a folder they create is 0700. Before, the file took the default mode, usually 0644, so other accounts on the machine could read anonymous tickets and workarounds. An existing ledger is narrowed on its next save.
+- Each save applies only what this session changed to the file as it is now, so sessions sharing a ledger no longer drop or undo each other's entries, tickets, statuses or daily counts. A save takes a lock file next to the ledger (`.<hash>.lock`; one older than 30 seconds is taken as left by a session that died, and a session whose lock was taken over writes nothing), reads the file again, merges, and renames a temporary sibling over it. Loading needs no lock, so a ledger in a folder the client can only read still loads. A symbolic link to a ledger stays a link.
+- The merge compares each snapshot with what was on disk when it was loaded: a request field the session changed takes its new value, every other field keeps the file's (so a status, verdict or ticket another session recorded is kept), a daily count adds the session's own submissions, and the changes ledger's `lastVersion` moves only when the session moved it. No timestamps or versions are compared, so a client clock that differs from the server's does not matter. Nothing is removed by a save: an entry, a field or a notice missing from the saved data is kept, and notices stay newest first by publication time. `mergeLedgers` and `mergeChangesLedgers` are exported.
+- A ledger file that cannot be used is no longer treated as empty and then overwritten. A missing file still reads as empty. A file that is not valid JSON, or not a ledger's shape (a malformed notice included), is renamed aside to `<file>.unreadable-<time>-<random>`, made private, and the ledger starts empty. A leading byte-order mark is accepted. Any other failure (permissions, I/O, a full disk, a path that is not a regular file, a lock held too long) throws the new `LedgerError` and leaves the file alone.
+- A ledger failure never turns an answer the server already gave into a failure. `submit()` returns the filed request with `notRecorded` set, so the caller keeps the request id and any ticket, and the submission tool tells the model it was filed but not recorded; `withdraw()`, `list()`, `confirm()`, `checkInbox()`, `checkTickets()` and `inspect()` return as usual, and `ChangesFeed.check()` still returns and reports what it fetched, with `notRecorded` set. The new `onLedgerError` option is told each time (an error it throws is ignored). The model is never shown the file's path.
+
+### Upgrading
+
+- A host that removed entries, tickets or notices by saving a ledger without them must now edit the file itself: `save()` merges and no longer replaces. `MemoryLedger` and `MemoryChangesLedger` still replace.
+- A client call that reads the ledger before acting can now throw `LedgerError` when the file exists but cannot be read; before, the client went on with an empty ledger and replaced the file. Set `onLedgerError` to hear about failures after a server call.
+
 ## Servers answer server/discover (December 9, 2026)
 
 MCP's `server/discover` lets a client learn a server's protocol versions and capabilities with one call, before or without `initialize`. Section 1 of the SEP says a server advertises this extension there, but the MCP SDK the packages build on has no `server/discover` yet, so the reference server advertised it only at `initialize`.

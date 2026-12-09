@@ -17,6 +17,7 @@ import { ResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { runAcceptanceTest } from "./acceptance.js";
 import { CHANGES_NOTICE_LINE } from "./changes.js";
 import { discoverSettings, knownSettings } from "./discover.js";
+import { LedgerError } from "./json-file.js";
 import { MemoryLedger, type Ledger, type LedgerData, type LedgerEntry } from "./ledger.js";
 import { redactSubmission, type RedactOptions, type RedactionFinding } from "./redact.js";
 import {
@@ -61,6 +62,13 @@ export interface ChangeRequestsClientOptions extends ConsentOptions {
   ledger?: Ledger;
   /** Called once per newly shipped request whose workaround is now obsolete. */
   onShipped?: (status: StatusObject, entry: LedgerEntry) => void | Promise<void>;
+  /**
+   * Called when the ledger fails (for a file ledger, a LedgerError) just after the server
+   * has acted, so the call returns the server's answer instead of throwing; the ledger was
+   * not updated. Tell the operator: the file may need its permissions fixed, or the disk
+   * may be full. An error it throws, or a promise it rejects, is ignored.
+   */
+  onLedgerError?: (error: Error) => void | Promise<void>;
   /** Name of the model-facing submission tool. Default file_change_request. */
   toolName?: string;
   /**
@@ -98,7 +106,17 @@ export interface PossibleDuplicate {
 }
 
 export type SubmitOutcome =
-  | { submitted: true; result: SubmitResult; findings: RedactionFinding[] }
+  | {
+      submitted: true;
+      result: SubmitResult;
+      findings: RedactionFinding[];
+      /**
+       * Set when the server filed the request but the ledger could not record it (for a file
+       * ledger, a LedgerError). result still holds the request id and, for an anonymous caller,
+       * the ticket: keep it somewhere, as the ledger does not have it.
+       */
+      notRecorded?: Error;
+    }
   /** The same request (kind, title, description, target) is already open: an exact retry. */
   | { submitted: false; reason: "already_filed"; requestId: string; status: Status }
   /** Open requests about the same target exist. Submit again with { newProblem: true } if this is a different problem. */
@@ -385,7 +403,12 @@ export class ChangeRequestsClient {
       const { newProblem, ...params } = args as SubmitParams & { newProblem?: unknown };
       const outcome = await this.submit(params as SubmitParams, { newProblem: newProblem === true });
       if (outcome.submitted) {
-        return text(`Filed as ${outcome.result.requestId} (${outcome.result.status}). You will hear back through the inbox when it changes.`);
+        const filed = `Filed as ${outcome.result.requestId} (${outcome.result.status}).`;
+        return text(
+          outcome.notRecorded
+            ? `${filed} This client could not record it, so it will not show in the inbox and it may not be able to read it again. Tell the user.`
+            : `${filed} You will hear back through the inbox when it changes.`,
+        );
       }
       switch (outcome.reason) {
         case "already_filed":
@@ -406,6 +429,10 @@ export class ChangeRequestsClient {
           return text("Change requests are not turned on for this server.", true);
       }
     } catch (error) {
+      // A local ledger failure names a file path, which must not reach the model.
+      if (error instanceof LedgerError) {
+        return text("This client could not use its own record of change requests, so nothing was filed. Tell the user.", true);
+      }
       return text(`The server refused the request: ${error instanceof Error ? error.message : "unknown error"}`, true);
     }
   }
@@ -467,25 +494,34 @@ export class ChangeRequestsClient {
 
     const result = (await this.call("changeRequests/submit", params)) as unknown as SubmitResult;
 
-    const at = this.now().toISOString();
-    const fresh = this.ledger.load();
-    fresh.submissions[day] = (fresh.submissions[day] ?? 0) + 1;
-    const entry: LedgerEntry = { requestId: result.requestId, title: params.title, status: result.status, submittedAt: at, updatedAt: at, fingerprint };
-    if (params.target) entry.target = params.target;
-    if (filedTargetKey) entry.targetKey = filedTargetKey;
-    // Keep the tests as sent, so the client re-runs exactly what the server stored.
-    if (params.acceptanceTests) entry.acceptanceTests = params.acceptanceTests;
-    // Anonymous submissions: the ticket is the only way back to the request (SEP section 3).
-    if (typeof result.ticket === "string") entry.ticket = result.ticket;
-    if (input.context?.workaround) entry.workaround = input.context.workaround;
-    fresh.requests[result.requestId] = entry;
-    this.ledger.save(fresh);
+    // The server has filed the request: a ledger that cannot be read now must not turn
+    // that into a failure, or the caller loses the request id and ticket and files again.
+    try {
+      const at = this.now().toISOString();
+      const fresh = this.ledger.load();
+      fresh.submissions[day] = (fresh.submissions[day] ?? 0) + 1;
+      const entry: LedgerEntry = { requestId: result.requestId, title: params.title, status: result.status, submittedAt: at, updatedAt: at, fingerprint };
+      if (params.target) entry.target = params.target;
+      if (filedTargetKey) entry.targetKey = filedTargetKey;
+      // Keep the tests as sent, so the client re-runs exactly what the server stored.
+      if (params.acceptanceTests) entry.acceptanceTests = params.acceptanceTests;
+      // Anonymous submissions: the ticket is the only way back to the request (SEP section 3).
+      if (typeof result.ticket === "string") entry.ticket = result.ticket;
+      if (input.context?.workaround) entry.workaround = input.context.workaround;
+      fresh.requests[result.requestId] = entry;
+      this.ledger.save(fresh);
+    } catch (error) {
+      return { submitted: true, result, findings, notRecorded: this.ledgerFailed(error) };
+    }
     return { submitted: true, result, findings };
   }
 
   /** Reads one request. Passes the ledger's ticket for a request filed anonymously. */
   async get(requestId: string): Promise<StatusObject> {
-    const ticket = this.ledger.load().requests[requestId]?.ticket;
+    return this.getWith(requestId, this.ledger.load().requests[requestId]?.ticket);
+  }
+
+  private async getWith(requestId: string, ticket: string | undefined): Promise<StatusObject> {
     const params: Record<string, unknown> = ticket ? { requestId, ticket } : { requestId };
     const status = (await this.call("changeRequests/get", params)) as unknown as StatusObject;
     this.remember([status]);
@@ -502,11 +538,12 @@ export class ChangeRequestsClient {
     const updated: StatusObject[] = [];
     for (const entry of Object.values(before.requests)) {
       if (!entry.ticket || TERMINAL_STATUSES.includes(entry.status)) continue;
-      const status = await this.get(entry.requestId);
+      // The ticket from the starting snapshot, so a ledger that fails mid-loop stops nothing.
+      const status = await this.getWith(entry.requestId, entry.ticket);
       if (status.status !== entry.status || status.updatedAt !== entry.updatedAt) updated.push(status);
     }
     const shipped = updated.filter((s) => s.status === "shipped" && s.resolution?.workaroundObsolete === true);
-    const after = this.ledger.load();
+    const after = this.afterCall(() => this.ledger.load(), before);
     for (const status of shipped) {
       const entry = after.requests[status.requestId];
       if (entry) await this.options.onShipped?.(status, entry);
@@ -550,12 +587,14 @@ export class ChangeRequestsClient {
   async confirm(params: ConfirmParams): Promise<StatusObject> {
     const ticket = this.ledger.load().requests[params.requestId]?.ticket;
     const status = (await this.call("changeRequests/confirm", ticket ? { ...params, ticket } : params)) as unknown as StatusObject;
-    const data = this.ledger.load();
-    const entry = data.requests[params.requestId];
-    if (entry) {
-      entry.confirmed = params.outcome;
-      this.ledger.save(data);
-    }
+    this.afterCall(() => {
+      const data = this.ledger.load();
+      const entry = data.requests[params.requestId];
+      if (entry) {
+        entry.confirmed = params.outcome;
+        this.ledger.save(data);
+      }
+    }, undefined);
     return status;
   }
 
@@ -590,7 +629,16 @@ export class ChangeRequestsClient {
     const changes = this.announcedChanges(result);
     const unconfirmed = this.announcedUnconfirmed(result);
     const base = { updates, unconfirmed, changes, result, notice, confirmNotice, changesNotice, modelContent };
-    if (updates > 0 && this.enabled()) return { ...base, inbox: await this.checkInbox() };
+    if (updates > 0 && this.enabled()) {
+      // The tool call has been answered: a ledger that fails here must not lose that answer.
+      try {
+        return { ...base, inbox: await this.checkInbox() };
+      } catch (error) {
+        if (!(error instanceof LedgerError)) throw error;
+        this.ledgerFailed(error);
+        return base;
+      }
+    }
     return base;
   }
 
@@ -737,7 +785,7 @@ export class ChangeRequestsClient {
     } while (cursor);
 
     const shipped = updated.filter((s) => s.status === "shipped" && s.resolution?.workaroundObsolete === true);
-    const after = this.ledger.load();
+    const after = this.afterCall(() => this.ledger.load(), before);
     for (const status of shipped) {
       const entry = after.requests[status.requestId];
       if (!entry || before.requests[status.requestId]?.workaroundObsolete) continue;
@@ -761,7 +809,9 @@ export class ChangeRequestsClient {
     note?: string,
     options: { initiatedBy?: InitiatedBy } = {},
   ): Promise<{ outcome: "pass" | "fail" | "not_evaluated"; tests: { index: number; outcome: TestOutcome }[]; status: StatusObject | null }> {
-    const entry = this.ledger.load().requests[requestId];
+    // Inside confirmShipped this follows earlier confirmations, so a failing ledger only
+    // means the tests come from the server.
+    const entry = this.afterCall(() => this.ledger.load().requests[requestId], undefined);
     // A later session, or another machine of the same principal, has no ledger entry: the
     // server returns the tests while the request waits for a check (SEP section 6). They
     // run under the same replay policy as the client's own.
@@ -815,7 +865,7 @@ export class ChangeRequestsClient {
     if (!this.enabled()) return [];
     const results: { requestId: string; outcome: "pass" | "fail" | "not_evaluated" | "no_tests" }[] = [];
     for (const status of await this.pendingVerification(options)) {
-      const known = this.ledger.load().requests[status.requestId]?.acceptanceTests ?? status.acceptanceTests ?? [];
+      const known = this.afterCall(() => this.ledger.load().requests[status.requestId]?.acceptanceTests, undefined) ?? status.acceptanceTests ?? [];
       if (known.length === 0) {
         results.push({ requestId: status.requestId, outcome: "no_tests" });
         continue;
@@ -926,7 +976,36 @@ export class ChangeRequestsClient {
     return out;
   }
 
+  /**
+   * Runs a ledger step that follows a call the server has already answered. A ledger that
+   * cannot be used must not turn that answer into a failure: report it and go on.
+   */
+  private afterCall<T>(step: () => T, fallback: T): T {
+    try {
+      return step();
+    } catch (error) {
+      this.ledgerFailed(error);
+      return fallback;
+    }
+  }
+
+  /** Reports a ledger failure to onLedgerError, which may not itself break the call. */
+  private ledgerFailed(error: unknown): Error {
+    const err = error instanceof Error ? error : new Error(String(error));
+    try {
+      const reported = this.options.onLedgerError?.(err);
+      if (reported && typeof reported.then === "function") reported.then(undefined, () => undefined);
+    } catch {
+      // The server's answer matters more than the report.
+    }
+    return err;
+  }
+
   private remember(statuses: StatusObject[]): void {
+    this.afterCall(() => this.rememberNow(statuses), undefined);
+  }
+
+  private rememberNow(statuses: StatusObject[]): void {
     const data = this.ledger.load();
     let changed = false;
     for (const status of statuses) {

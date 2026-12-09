@@ -1606,8 +1606,12 @@ export class ChangeRequestsClient {
       entry.shipReported = true;
       return undefined;
     }
-    // Being reported here from such a read right now: leave it to that call.
-    if (this.claimingHere.has(status.requestId)) return undefined;
+    // Being reported here from such a read right now: leave it to that call, but mark it
+    // still owed, so a failure there is offered again (an unset mark reads as reported).
+    if (this.claimingHere.has(status.requestId)) {
+      entry.shipReported = false;
+      return undefined;
+    }
     if (claimHeld(prior, now.getTime())) return undefined;
     if (!this.options.onShipped) {
       // No one here to tell. A report another session still owes stays owed.

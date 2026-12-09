@@ -185,6 +185,46 @@ describe("onShipped, once per shipment (client 0.7.9)", () => {
     expect(ledger.load().requests[id]!.shipReported).toBe(true);
   });
 
+  it("offers a shipment again when a read-only report fails after a writable read deferred to it", async () => {
+    class Flaky extends MemoryLedger {
+      locked = false;
+      override save(data: Parameters<MemoryLedger["save"]>[0]): void {
+        if (this.locked) throw new Error("read-only");
+        super.save(data);
+      }
+    }
+    const ledger = new Flaky();
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((r) => (release = r));
+    let calls = 0;
+    const seen: string[] = [];
+    const { cr, service } = await setup(
+      {
+        onShipped: async (s) => {
+          if (++calls === 1) {
+            await gate;
+            throw new Error("host bug");
+          }
+          seen.push(s.requestId);
+        },
+        onLedgerError: () => undefined,
+      },
+      {},
+      ledger,
+    );
+    const id = await file(cr);
+    await service.transition(id, shippedFix);
+    ledger.locked = true;
+    const first = cr.get(id);
+    await new Promise((r) => setTimeout(r, 10));
+    ledger.locked = false;
+    await cr.get(id);
+    release();
+    await first;
+    await cr.get(id);
+    expect(seen).toEqual([id]);
+  });
+
   it("does not report again from a writable read while a read-only one is still reporting", async () => {
     class Flaky extends MemoryLedger {
       locked = false;

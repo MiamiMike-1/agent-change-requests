@@ -60,7 +60,7 @@ The key words MUST, MUST NOT, SHOULD, SHOULD NOT, and MAY are to be interpreted 
 
 The extension identifier is `org.agentchangerequests/change-requests`. This is a community extension: it uses a reversed domain its maintainers own, as MCP's extension rules ask of third-party extensions, and it is not an official MCP extension.
 
-- A server SHOULD advertise this identifier, so that clients can recognize the extension without a list of vendor names. A server that already advertises the extension under its own vendor prefix (`<prefix>/change-requests`) MAY keep advertising that one alongside it while its clients move.
+- A server SHOULD advertise this identifier, so that clients can recognize the extension without a list of vendor names. A server that already advertises the extension under its own vendor prefix (`<prefix>/change-requests`) MAY keep advertising that one alongside it while its clients move. Wherever this document puts a value in `_meta` under the extension identifier, such a server writes it under each identifier it advertises.
 - A client MAY also treat an identifier that ends in `/change-requests` and carries a settings object of the shape below as this extension, to reach servers that have not moved yet.
 - If the extension is later accepted as an official one, its identifier would become `io.modelcontextprotocol/change-requests`, and a server MAY advertise both during the move.
 
@@ -296,7 +296,7 @@ Agent sessions are short-lived. The durable reply address is the authenticated p
 
 - A server MUST bind each request to the authenticated principal that submitted it, when one exists.
 - `changeRequests/list` MUST return only the caller's own requests. It accepts `status` (array), `updatedSince` (timestamp), and `cursor`.
-- A server MAY announce pending updates by adding `_meta["org.agentchangerequests/change-requests"]` with `{ "updates": <count> }` to any response sent to the principal, whether or not the client advertised the extension. Few clients implement the extension yet, and a server that announced updates only to clients that advertised it would reach almost no one.
+- A server MAY announce pending updates by adding `_meta[<identifier>]`, under the identifier the server advertises (Section 1), with `{ "updates": <count> }` to any response sent to the principal, whether or not the client advertised the extension. Few clients implement the extension yet, and a server that announced updates only to clients that advertised it would reach almost no one.
 - The notice goes only to the authenticated principal that owns the requests. A server MUST NOT send it to anonymous callers, and MUST NOT send it, or return inbox contents, under a credential that the server knows unrelated users share, since every holder of that credential would appear as the same principal.
 - Clients do not reliably show `_meta` to the model. A server that announces updates SHOULD also end each tool result with one fixed line of text that gives the count and names a way to read the inbox that the client can actually call. A client that does not implement the extension cannot call `changeRequests/list`, so the line MUST name a tool the server exposes for the inbox, for example: "3 of your change requests have an update. Call change_requests_list to see them." A server that exposes no such tool MUST NOT send the line. The line MUST NOT include request titles, messages, or any other request content.
 - A server that sends the line SHOULD let the principal turn it off.

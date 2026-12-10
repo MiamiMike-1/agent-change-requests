@@ -108,7 +108,7 @@ export const changeRequestUpdatedEventType = {
 export interface ChangeRequestsOptions extends Omit<ServiceOptions, "store"> {
   /** The app's name, used in tool descriptions and the notice line. */
   appName: string;
-  /** The identifier to advertise: "org.agentchangerequests/change-requests" (a server that used its own prefix may keep it while clients move). */
+  /** The identifier to advertise, e.g. "com.example/change-requests". The extension's own is "org.agentchangerequests/change-requests"; a server already on its own prefix may keep it while its clients move. */
   extensionId: string;
   /** The authenticated user or account for a call, or null. Never a session id or an OAuth client id. */
   getPrincipal: McpAdapterOptions["getPrincipal"];

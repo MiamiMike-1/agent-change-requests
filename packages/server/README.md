@@ -30,7 +30,7 @@ It handles the parts every server needs the same way:
 | Auth | `getPrincipal(call)`: the user or account the server already authenticates. Return `null` when there is none. Never a session id, and never an OAuth client id, which every user of that client shares. |
 | Notify | `onEvent(event)`: called on every submit, status change, stage, confirmation, and withdrawal. Use it to tell whoever builds changes, or to publish MCP Events. |
 | Build side | Call `transition()` when a request is triaged, planned, built, shipped, or declined, and `recordStage()` when it is approved, gets a pull request, merges, publishes, and goes live. Call `publishChange()` for every change a caller can observe, asked for or not. A CI or release script is the natural place. |
-| Settings | `appName`, `extensionId` (the extension's identifier, `org.agentchangerequests/change-requests`), accepted `kinds`, and `dailyCap`. |
+| Settings | `appName`, `extensionId` (the identifier to advertise; the extension's own is `org.agentchangerequests/change-requests`, and examples here use `com.example/change-requests`. The middleware advertises one identifier, so a server already on its own vendor prefix can keep that prefix until its clients move), accepted `kinds`, and `dailyCap`. |
 
 ## Quick start: the protocol middleware
 
@@ -41,7 +41,7 @@ import { installChangeRequests } from "@agent-change-requests/server/middleware"
 const server = new McpServer({ name: "my-app", version: "1.4.0" });
 const { service } = installChangeRequests(server, {
   appName: "My App",
-  extensionId: "org.agentchangerequests/change-requests",
+  extensionId: "com.example/change-requests",
   store: "change-requests.db",                // a SQLite file, or any ChangeRequestStore
   getPrincipal: (call) => {
     const userId = call.authInfo?.extra?.userId; // the signed-in user, never authInfo.clientId

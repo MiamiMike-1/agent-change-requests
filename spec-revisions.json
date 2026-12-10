@@ -10,6 +10,11 @@
           "type": "extension",
           "name": "org.agentchangerequests/change-requests",
           "component": "spec"
+        },
+        {
+          "type": "extension",
+          "name": "io.modelcontextprotocol/change-requests",
+          "component": "spec"
         }
       ]
     },

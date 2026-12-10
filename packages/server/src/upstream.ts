@@ -142,7 +142,7 @@ export interface UpstreamRelayOptions {
   service: ChangeRequestService;
   /**
    * Where each extension's maintainers accept requests, keyed by extension identifier,
-   * for example { "org.agentchangerequests/change-requests": sink }. A request with
+   * for example { "com.example/change-requests": sink }. A request with
    * target type extension goes to the sink for its target.name. Extensions with no
    * entry are not relayed.
    */

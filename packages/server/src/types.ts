@@ -156,7 +156,7 @@ export type Evidence = (typeof EVIDENCE)[number];
  * The revision of the Agent Change Requests draft this package implements (SEP section 1,
  * `specVersion`). Revisions are listed in spec-revisions.json at the repository root.
  */
-export const SPEC_VERSION = "2026.12.09";
+export const SPEC_VERSION = "2026.12.10";
 
 /**
  * Who controls a requester, relative to the server being scored (SEP section 13). The

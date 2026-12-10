@@ -142,7 +142,7 @@ export interface UpstreamRelayOptions {
   service: ChangeRequestService;
   /**
    * Where each extension's maintainers accept requests, keyed by extension identifier,
-   * for example { "io.modelcontextprotocol/change-requests": sink }. A request with
+   * for example { "com.example/change-requests": sink }. A request with
    * target type extension goes to the sink for its target.name. Extensions with no
    * entry are not relayed.
    */
@@ -505,8 +505,8 @@ export class UpstreamRelay {
   private extensionFor(record: ChangeRequestRecord): string | undefined {
     const named = record.target?.type === "extension" ? record.target.name : undefined;
     if (named !== undefined && this.sinks.has(named)) return named;
-    // The change requests extension has a different vendor prefix on every server until
-    // its identifier is approved, so a request about it may name a prefix with no sink.
+    // Servers that implemented the change requests extension before it had one identifier
+    // advertise their own vendor prefix, so a request about it may name a prefix with no sink.
     // Only that case falls back: a request that names some other extension stays with it,
     // whatever the caller put in "about".
     const name = named?.trim().toLowerCase();

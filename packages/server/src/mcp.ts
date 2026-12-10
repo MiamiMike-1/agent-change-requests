@@ -103,7 +103,7 @@ function errorResult(error: unknown): ToolResult {
  * Use it on the app's own tools too: that is how an agent learns a fix shipped.
  */
 export function withUpdateNotice<A extends unknown[], R extends { content?: unknown[]; _meta?: Record<string, unknown> }>(
-  options: Pick<McpAdapterOptions, "service" | "getPrincipal" | "appName" | "extensionId" | "listToolName" | "changesToolName" | "metaOnly">,
+  options: Pick<McpAdapterOptions, "service" | "getPrincipal" | "appName" | "extensionId" | "extensionAliases" | "listToolName" | "changesToolName" | "metaOnly">,
   handler: (...args: A) => Promise<R> | R,
 ): (...args: A) => Promise<R> {
   return async (...args: A) => {

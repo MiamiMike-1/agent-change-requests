@@ -2,6 +2,23 @@
   "about": "Revisions of the Agent Change Requests draft, newest first. Each entry has the shape of a changes feed entry (SEP section 12), so the maintainers' endpoint can publish it as is. `version` is the value servers advertise as `specVersion` (SEP section 1). Drafts before 2026.12.03 were not versioned; CHANGELOG.md has their history.",
   "revisions": [
     {
+      "version": "2026.12.10",
+      "type": "changed",
+      "summary": "Now a community extension with the identifier org.agentchangerequests/change-requests, not a proposed official one. A server should advertise it; one that uses its own vendor prefix may keep that alongside while clients move, and a client may treat any identifier ending in /change-requests with this settings object as the extension. If later accepted as official, it would become io.modelcontextprotocol/change-requests (Section 1). No method or field changes.",
+      "changed": [
+        {
+          "type": "extension",
+          "name": "org.agentchangerequests/change-requests",
+          "component": "spec"
+        },
+        {
+          "type": "extension",
+          "name": "io.modelcontextprotocol/change-requests",
+          "component": "spec"
+        }
+      ]
+    },
+    {
       "version": "2026.12.09",
       "type": "changed",
       "summary": "relayedBy names the relaying server, never a requester, and should not be a label that names one; no field lets a requester name itself (Section 3). A server's scorecard counts only requests it holds: one filed directly with a maintainers' endpoint, even by the server's operator, is counted there alone and must not be added to the server's figures. Filed through the server, it counts there, as relayed once passed on (Section 13).",

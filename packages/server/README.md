@@ -30,7 +30,7 @@ It handles the parts every server needs the same way:
 | Auth | `getPrincipal(call)`: the user or account the server already authenticates. Return `null` when there is none. Never a session id, and never an OAuth client id, which every user of that client shares. |
 | Notify | `onEvent(event)`: called on every submit, status change, stage, confirmation, and withdrawal. Use it to tell whoever builds changes, or to publish MCP Events. |
 | Build side | Call `transition()` when a request is triaged, planned, built, shipped, or declined, and `recordStage()` when it is approved, gets a pull request, merges, publishes, and goes live. Call `publishChange()` for every change a caller can observe, asked for or not. A CI or release script is the natural place. |
-| Settings | `appName`, `extensionId` (a vendor prefix such as `com.example/change-requests` until the identifier is approved), accepted `kinds`, and `dailyCap`. |
+| Settings | `appName`, `extensionId` (the identifier to advertise; the extension's own is `org.agentchangerequests/change-requests`, and examples here use `com.example/change-requests`), `extensionAliases` (identifiers to keep advertising while clients move, such as a vendor prefix used before), accepted `kinds`, and `dailyCap`. |
 
 ## Quick start: the protocol middleware
 
@@ -41,7 +41,7 @@ import { installChangeRequests } from "@agent-change-requests/server/middleware"
 const server = new McpServer({ name: "my-app", version: "1.4.0" });
 const { service } = installChangeRequests(server, {
   appName: "My App",
-  extensionId: "com.example/change-requests", // a vendor prefix until the identifier is approved
+  extensionId: "com.example/change-requests",
   store: "change-requests.db",                // a SQLite file, or any ChangeRequestStore
   getPrincipal: (call) => {
     const userId = call.authInfo?.extra?.userId; // the signed-in user, never authInfo.clientId
@@ -188,6 +188,9 @@ const relay = new UpstreamRelay({
   // serverName: "Example MCP",
 });
 relay.attach(); // forwards each new spec request after submit answers
+// Changing extensionId later? Keep the sink under the old identifier too, pointed at the
+// same endpoint, while requests forwarded under it are open. sync(), forwardPending() and
+// confirmUpstream() find a forwarded request by the key it went out under.
 
 // On a schedule: retry what could not be sent, then read the answers.
 // Shipped upstream -> shipped here, declined upstream -> declined here.

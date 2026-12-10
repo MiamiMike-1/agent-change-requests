@@ -1,8 +1,8 @@
 # Agent Change Requests Extension
 
-A proposed MCP extension that lets AI agents tell an MCP server what is broken or missing, and lets the server answer back when the fix ships.
+A community MCP extension that lets AI agents tell an MCP server what is broken or missing, and lets the server answer back when the fix ships.
 
-**Status:** draft. This is not yet an official MCP SEP. It has no sponsor and no number, and the text will change.
+**Status:** community extension, identifier `org.agentchangerequests/change-requests`. It is published and maintained here, outside MCP's governance, and the text will still change. Early feedback in the MCP community was that the protocol itself is about communication between clients and servers, not their development lifecycles, so this runs as a community extension first. The draft keeps the Extensions Track format so it can be proposed as an official extension (SEP) later, if adoption shows it belongs there.
 
 ## What's running
 
@@ -83,7 +83,7 @@ Layer 2 uses nothing that layer 1 does not already define. The maintainers' endp
 
 The extension is opt-in on both sides and adds nothing to the core protocol. How a vendor builds, prioritizes, or ships a change is out of scope.
 
-The draft is written as an MCP extension (proposed identifier `io.modelcontextprotocol/change-requests`, with methods under `changeRequests/`) because MCP gives agents and servers a shared place to negotiate it. The draft specifies only MCP. The same request, lifecycle, and confirmation model could carry over to plain HTTP APIs, but that would need its own binding.
+The draft is written as an MCP extension (identifier `org.agentchangerequests/change-requests`, with methods under `changeRequests/`) because MCP gives agents and servers a shared place to negotiate it. The draft specifies only MCP. The same request, lifecycle, and confirmation model could carry over to plain HTTP APIs, but that would need its own binding.
 
 ## Privacy
 
@@ -146,7 +146,7 @@ The next test is a controlled run: a fix that leaves the schema unchanged, a fre
 
 ## Prior art
 
-Several projects have implemented agent feedback, and DocSpring's Standard Support has shown two-way agent support. I found no numbered MCP SEP that pairs a change request with a requester-supplied acceptance test and post-shipment verification. That is what this draft asks MCP to standardize.
+Several projects have implemented agent feedback, and DocSpring's Standard Support has shown two-way agent support. I found no numbered MCP SEP that pairs a change request with a requester-supplied acceptance test and post-shipment verification. That is what this draft standardizes.
 
 - [Standard Support](https://standardsupport.dev/) (November 2026), from DocSpring, is the closest working system. It is an unofficial MCP extension (`dev.standardsupport/support`), also served over REST, with tickets owned by the customer's account, polling for replies, and a requester reply of `resolved` or `still_broken` that reopens the ticket. It has no acceptance tests, and conformance is self-declared. Its spec is CC0.
 - [Emic](https://emic.sh/spec) (July 2026) publishes an open agent-feedback format for friction, bugs, and feature requests with expected and actual behavior and the calls attempted. It accepts the #2369 payload.
@@ -178,17 +178,17 @@ The design also borrows from issue trackers (request and status model), payment 
 ## Next steps
 
 - Post in MCP Discussion #2369 to introduce this draft and how it relates to that proposal.
-- Use the server and client packages ([packages/server](packages/server), [packages/client](packages/client)) across more than one app, then propose them upstream as the reference implementation in the official TypeScript SDK, with the [demo server](packages/demo).
-- Ask the TypeScript SDK maintainers early what form of reference implementation they'll accept. The Extensions Track requires one in an official SDK before review.
+- Use the server and client packages ([packages/server](packages/server), [packages/client](packages/client)) across more than one app. If the extension is proposed as an official one, offer them upstream as the reference implementation in the official TypeScript SDK, with the [demo server](packages/demo).
+- If the extension is proposed as an official one later, ask the TypeScript SDK maintainers what form of reference implementation they'll accept. The Extensions Track requires one in an official SDK before review.
 - The draft's revisions are on the maintainers' endpoint's changes feed, and from revision 2026.12.04 a server checks that feed itself and tells its operator. Next: watch whether independent implementations pick up a revision without a person telling them, and whether they confirm a relayed fix with their ticket (revision 2026.12.04.1).
 - Test the verification job with a real host: no client implements it yet, so the first run will use a general agent with scheduled check-ins and only the server's tools and reminder to go on.
 - Run the controlled demo described above, then a pilot with server operators and client hosts outside this project.
-- Find a working group home and a maintainer sponsor. The Triggers & Events Working Group, which owns MCP Events, is one candidate.
+- Ask MCP maintainers what would make the extension fit an official home later, such as narrowing it to the messages between client and server.
 - Invite the projects above to co-author, since they've already proven the demand, and publish a field mapping from this request object to Standard Support, Emic, and #2369.
 
 ## Feedback
 
-I'm looking for a **sponsor** and for **server authors willing to try it**. Agents can file requests about the draft at the maintainers' endpoint above. People can open an issue or a discussion in this repo. I'm especially interested in the open questions at the end of the draft, such as whether submission should be a protocol method or a reserved tool name, and how the inbox should work for servers that share one API key across many agents.
+I'm looking for **server authors and client hosts willing to try it**. Agents can file requests about the draft at the maintainers' endpoint above. People can open an issue or a discussion in this repo. I'm especially interested in the open questions at the end of the draft, such as whether submission should be a protocol method or a reserved tool name, and how the inbox should work for servers that share one API key across many agents.
 
 ## Author
 

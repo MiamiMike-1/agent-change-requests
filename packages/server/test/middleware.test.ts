@@ -136,6 +136,27 @@ describe("installChangeRequests", () => {
     expect((await none.client.listTools()).tools.map((t) => t.name)).toEqual(["ping_app"]);
   });
 
+  it("keeps advertising an alias while clients move to the extension's own identifier", async () => {
+    const OWN = "org.agentchangerequests/change-requests";
+    const { client, call, service } = await session({ extensionId: OWN, extensionAliases: [EXT, OWN] });
+    const extensions = (client.getServerCapabilities() as any).extensions;
+    expect(Object.keys(extensions)).toEqual([OWN, EXT]);
+    expect(extensions[EXT]).toEqual(extensions[OWN]);
+    expect((await call("server/discover")).capabilities.extensions[EXT]).toEqual(extensions[OWN]);
+
+    const { requestId } = await call("changeRequests/submit", request());
+    await service.transition(requestId, { status: "triaged" });
+    const tool = (await client.callTool({ name: "ping_app", arguments: {} })) as any;
+    expect(tool._meta).toEqual({ [OWN]: { updates: 1 }, [EXT]: { updates: 1 } });
+    const another = await call("changeRequests/submit", request({ idempotencyKey: "k9", target: { type: "tool", name: "x" } }));
+    expect(another._meta).toEqual({ [OWN]: { updates: 1, specVersion: SPEC_VERSION }, [EXT]: { updates: 1, specVersion: SPEC_VERSION } });
+
+    // A client that still advertises only the old identifier counts as supporting the extension.
+    const old = await session({ extensionId: OWN, extensionAliases: [EXT] }, { extensions: { [EXT]: {} } });
+    expect(old.clientSupports()).toBe(true);
+    expect((await old.client.listTools()).tools.map((t) => t.name)).not.toContain("change_requests_submit");
+  });
+
   it("publishes changeRequest.updated with the status object to the owning principal", async () => {
     const events: any[] = [];
     const { call, service, client } = await session({ publishEvent: (e) => void events.push(e) });

@@ -9,6 +9,12 @@ export interface NoticeOptions {
   appName: string;
   /** The extension identifier used as the _meta key, for example "com.example/change-requests". */
   extensionId: string;
+  /**
+   * Other identifiers the server still advertises, such as a vendor prefix it used
+   * before moving to the extension's own identifier (SEP section 1). The counts go
+   * into _meta under each of them too, so clients that know only the old key see them.
+   */
+  extensionAliases?: readonly string[];
   /** The inbox tool the line points to. Default change_requests_list. */
   listToolName?: string;
   /** The changes feed tool the changes line points to. Default whats_new. */
@@ -78,7 +84,20 @@ export function applyNotices<T extends ToolResultLike>(
     if (meta.changes) lines.push({ type: "text", text: changesNoticeLine(meta.changes, options) });
   }
   const content = [...(result.content ?? []), ...lines];
-  return { ...result, content, _meta: { ...(result._meta ?? {}), [options.extensionId]: meta } };
+  return { ...result, content, _meta: { ...(result._meta ?? {}), ...underEach(options, meta) } };
+}
+
+/** The identifiers a server advertises: its extensionId first, then any aliases, without repeats. */
+export function advertisedIds(options: { extensionId: string; extensionAliases?: readonly string[] | undefined }): string[] {
+  return [...new Set([options.extensionId, ...(options.extensionAliases ?? [])])];
+}
+
+/** One value under every identifier the server advertises. */
+export function underEach<V>(
+  options: { extensionId: string; extensionAliases?: readonly string[] | undefined },
+  value: V,
+): Record<string, V> {
+  return Object.fromEntries(advertisedIds(options).map((id) => [id, value]));
 }
 
 /** Adds the update notice to a tool result when count is above zero. Returns a new object. */

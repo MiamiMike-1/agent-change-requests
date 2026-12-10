@@ -18,7 +18,7 @@ import { McpError, SUPPORTED_PROTOCOL_VERSIONS } from "@modelcontextprotocol/sdk
 import { z } from "zod";
 import { isChangeRequestError } from "./errors.js";
 import { registerChangeRequestTools, withUpdateNotice, type CallInfo, type McpAdapterOptions } from "./mcp.js";
-import { noticeMeta } from "./notice.js";
+import { advertisedIds, noticeMeta, underEach } from "./notice.js";
 import { ANONYMOUS_PRINCIPAL, ChangeRequestService, type ServiceOptions } from "./service.js";
 import { SqliteStore } from "./sqlite.js";
 import type { ChangeRequestStore } from "./store.js";
@@ -110,6 +110,14 @@ export interface ChangeRequestsOptions extends Omit<ServiceOptions, "store"> {
   appName: string;
   /** The identifier to advertise, e.g. "com.example/change-requests". The extension's own is "org.agentchangerequests/change-requests"; a server already on its own prefix may keep it while its clients move. */
   extensionId: string;
+  /**
+   * Identifiers to keep advertising alongside extensionId while clients move, such as the
+   * vendor prefix a server used before "org.agentchangerequests/change-requests" (SEP
+   * section 1). The settings object, the notice counts and specVersion appear under each.
+   * Keep a relay's sink under the old identifier too while requests forwarded under it
+   * are open (UpstreamRelay).
+   */
+  extensionAliases?: readonly string[];
   /** The authenticated user or account for a call, or null. Never a session id or an OAuth client id. */
   getPrincipal: McpAdapterOptions["getPrincipal"];
   /**
@@ -209,13 +217,14 @@ export function installChangeRequests(server: McpServer, options: ChangeRequests
   if (options.policyUri) settings.policyUri = options.policyUri;
   if (options.changelogUri) settings.changelogUri = options.changelogUri;
 
-  low.registerCapabilities({ extensions: { [options.extensionId]: settings } } as never);
+  const ids = advertisedIds(options);
+  low.registerCapabilities({ extensions: underEach(options, settings) } as never);
 
   const clientSupports = (call?: { _meta?: Record<string, unknown> }): boolean => {
     const fromInit = (low.getClientCapabilities() as { extensions?: Record<string, unknown> } | undefined)?.extensions;
-    if (fromInit?.[options.extensionId] !== undefined) return true;
+    if (ids.some((id) => fromInit?.[id] !== undefined)) return true;
     const perRequest = call?._meta?.[CLIENT_CAPABILITIES_META_KEY] as { extensions?: Record<string, unknown> } | undefined;
-    return perRequest?.extensions?.[options.extensionId] !== undefined;
+    return ids.some((id) => perRequest?.extensions?.[id] !== undefined);
   };
 
   const adapter: McpAdapterOptions = {
@@ -224,6 +233,7 @@ export function installChangeRequests(server: McpServer, options: ChangeRequests
     extensionId: options.extensionId,
     getPrincipal: options.getPrincipal,
   };
+  if (options.extensionAliases?.length) adapter.extensionAliases = options.extensionAliases;
   if (options.submitGuidance) adapter.submitGuidance = options.submitGuidance;
   if (options.timeZone) adapter.timeZone = options.timeZone;
   // With no tools, there is nothing the notice lines could name: send only the _meta counts.
@@ -250,7 +260,7 @@ export function installChangeRequests(server: McpServer, options: ChangeRequests
           counts = undefined;
         }
         const meta = { ...counts, specVersion: SPEC_VERSION };
-        return { ...result, _meta: { [options.extensionId]: meta } };
+        return { ...result, _meta: underEach(options, meta) };
       } catch (error) {
         throw toMcpError(error);
       }

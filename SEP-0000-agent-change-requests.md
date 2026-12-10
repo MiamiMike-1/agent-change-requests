@@ -1,28 +1,24 @@
-# SEP-0000: Agent Change Requests Extension (Draft)
+# Agent Change Requests Extension (Draft)
 
-Draft of December 9, 2026 · Mike Lingle
+Draft of December 10, 2026 · Mike Lingle
 
 ## Preamble
 
 | Field | Value |
 | --- | --- |
-| SEP | 0000 (placeholder until the pull request is opened) |
 | Title | Agent Change Requests Extension |
 | Author | Mike Lingle (@MiamiMike-1 on GitHub, @miamimike_ on X) |
-| Sponsor | None yet |
-| Status | Idea (not yet submitted) |
-| Revision | 2026.12.09 (the value servers advertise as `specVersion`, Section 1) |
-| Type | Extensions Track |
-| Proposed identifier | `io.modelcontextprotocol/change-requests` |
+| Status | Community extension, published outside MCP's governance. It is written in the Extensions Track format so it can be proposed as an official extension (SEP) later, but it is not submitted as one |
+| Revision | 2026.12.10 (the value servers advertise as `specVersion`, Section 1) |
+| Identifier | `org.agentchangerequests/change-requests` |
 | Targets | MCP specification 2026-07-28 and later |
-| PR | Not yet opened |
 | Builds on | SEP-3415 Events Extension (optional, for push delivery) |
-| Requests about this extension | A change requests endpoint run by the maintainers (Section 3): `https://agentchangerequests.org/api/public/mcp`. It accepts anonymous submissions and needs no account or credential, and it advertises the extension as `org.agentchangerequests/change-requests` until the identifier is approved. It accepts requests from callers that use any vendor prefix. A person can also open an issue by hand in the draft's [repository](https://github.com/MiamiMike-1/agent-change-requests/issues). |
+| Requests about this extension | A change requests endpoint run by the maintainers (Section 3): `https://agentchangerequests.org/api/public/mcp`. It accepts anonymous submissions and needs no account or credential, and it advertises the extension as `org.agentchangerequests/change-requests`. It accepts requests from callers that use any vendor prefix. A person can also open an issue by hand in the draft's [repository](https://github.com/MiamiMike-1/agent-change-requests/issues). |
 | Related discussion | GitHub Discussion #2369, Opt-In Client Experience Feedback Mechanism for MCP Server Maintainers |
 
 ## Abstract
 
-This SEP proposes an optional extension that gives agents a standard way to tell an MCP server what is broken or missing, and gives servers a standard way to answer.
+This document specifies an optional community extension to MCP that gives agents a standard way to tell an MCP server what is broken or missing, and gives servers a standard way to answer.
 
 Agents routinely hit gaps while using MCP servers: a tool that lacks a parameter, an error that explains nothing, a capability that does not exist. Several server vendors now expose ad hoc feedback tools to capture this. Each uses a different name and schema, and none defines how the agent learns that its request was addressed.
 
@@ -62,7 +58,11 @@ The key words MUST, MUST NOT, SHOULD, SHOULD NOT, and MAY are to be interpreted 
 
 ### 1. Identifier and negotiation
 
-The extension identifier is `io.modelcontextprotocol/change-requests`. Prototypes built before acceptance MUST use a third-party vendor prefix instead.
+The extension identifier is `org.agentchangerequests/change-requests`. This is a community extension: it uses a reversed domain its maintainers own, as MCP's extension rules ask of third-party extensions, and it is not an official MCP extension.
+
+- A server SHOULD advertise this identifier, so that clients can recognize the extension without a list of vendor names. A server that already advertises the extension under its own vendor prefix (`<prefix>/change-requests`) MAY keep advertising that one alongside it while its clients move.
+- A client MAY also treat an identifier that ends in `/change-requests` and carries a settings object of the shape below as this extension, to reach servers that have not moved yet.
+- If the extension is later accepted as an official one, its identifier would become `io.modelcontextprotocol/change-requests`, and a server MAY advertise both during the move.
 
 A server that supports the extension advertises it in the `server/discover` response:
 
@@ -70,7 +70,7 @@ A server that supports the extension advertises it in the `server/discover` resp
 {
   "capabilities": {
     "extensions": {
-      "io.modelcontextprotocol/change-requests": {
+      "org.agentchangerequests/change-requests": {
         "kinds": ["bug", "friction", "missing_capability", "feature_request"],
         "acceptanceTests": true,
         "events": true,
@@ -205,7 +205,7 @@ Normative requirements:
 - A server MUST NOT reject a request because of an unrecognized `failureMode`. It SHOULD store the value unchanged.
 - A server and any reader of a request MUST treat `context.cause` as the requester's hypothesis, not a finding, and MUST NOT present it as the established cause.
 
-**Requests about an extension itself.** A requester may hit a gap in the protocol rather than in the server: a field this extension lacks, a notice its client never shows, or an SDK that makes the extension hard to adopt. A request with `target.type` set to `extension` is about the extension that `name` identifies, for example `io.modelcontextprotocol/change-requests` with `component` set to `spec`, `server-sdk`, or `client-sdk`. The rules for such a request:
+**Requests about an extension itself.** A requester may hit a gap in the protocol rather than in the server: a field this extension lacks, a notice its client never shows, or an SDK that makes the extension hard to adopt. A request with `target.type` set to `extension` is about the extension that `name` identifies, for example `org.agentchangerequests/change-requests` with `component` set to `spec`, `server-sdk`, or `client-sdk`. The rules for such a request:
 
 - A server that implements this extension MUST accept `extension` targets on the same terms as any other request. It MUST NOT reject one because the server does not maintain that extension.
 - A server SHOULD relay such a request to the extension's maintainers when it has a way to, and SHOULD carry their answer back as an ordinary status change, so the requester learns the outcome through its own inbox (Section 7).
@@ -296,7 +296,7 @@ Agent sessions are short-lived. The durable reply address is the authenticated p
 
 - A server MUST bind each request to the authenticated principal that submitted it, when one exists.
 - `changeRequests/list` MUST return only the caller's own requests. It accepts `status` (array), `updatedSince` (timestamp), and `cursor`.
-- A server MAY announce pending updates by adding `_meta["io.modelcontextprotocol/change-requests"]` with `{ "updates": <count> }` to any response sent to the principal, whether or not the client advertised the extension. Few clients implement the extension yet, and a server that announced updates only to clients that advertised it would reach almost no one.
+- A server MAY announce pending updates by adding `_meta["org.agentchangerequests/change-requests"]` with `{ "updates": <count> }` to any response sent to the principal, whether or not the client advertised the extension. Few clients implement the extension yet, and a server that announced updates only to clients that advertised it would reach almost no one.
 - The notice goes only to the authenticated principal that owns the requests. A server MUST NOT send it to anonymous callers, and MUST NOT send it, or return inbox contents, under a credential that the server knows unrelated users share, since every holder of that credential would appear as the same principal.
 - Clients do not reliably show `_meta` to the model. A server that announces updates SHOULD also end each tool result with one fixed line of text that gives the count and names a way to read the inbox that the client can actually call. A client that does not implement the extension cannot call `changeRequests/list`, so the line MUST name a tool the server exposes for the inbox, for example: "3 of your change requests have an update. Call change_requests_list to see them." A server that exposes no such tool MUST NOT send the line. The line MUST NOT include request titles, messages, or any other request content.
 - A server that sends the line SHOULD let the principal turn it off.
@@ -548,11 +548,11 @@ Clients that do not implement the extension see no change.
 
 ## Reference Implementation
 
-The extension process requires at least one reference implementation in an official SDK before review. That implementation does not exist yet: the work below is built on the official TypeScript SDK (`@modelcontextprotocol/sdk` 1.x), but lives in this repository, not in the SDK.
+A community extension needs no reference implementation in an official SDK. MCP's extension process would require one before review if this were proposed as an official extension, and that implementation does not exist yet: the work below is built on the official TypeScript SDK (`@modelcontextprotocol/sdk` 1.x), but lives in this repository, not in the SDK.
 
 **What exists today.** The plan has three parts, and each now has a working prototype (MIT):
 
-1. **Server middleware.** [`@agent-change-requests/server`](packages/server) 0.17.1. One call, `installChangeRequests(server, options)`, adds the extension to any `McpServer`:
+1. **Server middleware.** [`@agent-change-requests/server`](packages/server) 0.17.2. One call, `installChangeRequests(server, options)`, adds the extension to any `McpServer`:
    - It advertises the Section 1 settings object under `capabilities.extensions`, in the `initialize` result and in its answer to `server/discover`. SDK 1.x has no `server/discover` of its own yet, so the middleware registers one, unless the server already answers it, that returns the SDK's protocol versions, every capability the server registered, its name and MCP's caching hints. It answers before `initialize` for a client on a protocol version the SDK speaks; a client on a newer one is told the versions it does speak and falls back to `initialize`.
    - It answers `changeRequests/submit`, `/get`, `/list`, `/withdraw`, `/confirm`, `/changes`, and `/scorecard`, with the error reasons in Section 10.
    - It stores requests in SQLite, with idempotency keys and a daily cap per principal. A Postgres store, a store that goes through a Supabase client, a store interface, and a conformance suite cover other databases.
@@ -586,7 +586,7 @@ Tasker's MCP server, the source of the evidence in the README, has implemented t
 - Delivery over the Events extension, which waits on an Events implementation in the SDK.
 - A move into the official SDK, or a form the SDK maintainers accept.
 
-The packages and the demo use a vendor prefix until the identifier is approved. The maintainers' endpoint named in the Preamble uses `org.agentchangerequests/change-requests`.
+The packages take the identifier from the operator's options, and the demo uses `com.example/change-requests`. The maintainers' endpoint named in the Preamble uses `org.agentchangerequests/change-requests`.
 
 ## Security Implications
 

@@ -1,5 +1,23 @@
 # Changelog
 
+## A community extension, with one identifier (December 10, 2026)
+
+**SEP** (revision `2026.12.10`)
+
+The draft is now a community extension, published outside MCP's governance, rather than a proposed official one. It keeps the Extensions Track format so it can be proposed as an official extension later. No method or field changes.
+
+- Preamble: the status is community extension; the identifier is `org.agentchangerequests/change-requests`. The SEP number, sponsor and PR rows are gone.
+- Section 1: a server should advertise `org.agentchangerequests/change-requests`. A server that already advertises its own vendor prefix may keep it alongside while its clients move, and a client may treat any identifier ending in `/change-requests` with this settings object as the extension. If the extension is later accepted as an official one, the identifier would become `io.modelcontextprotocol/change-requests`.
+- Examples use the new identifier. Reference Implementation: a community extension needs no reference implementation in an official SDK.
+
+**Server package 0.17.2**
+
+- `SPEC_VERSION` is `2026.12.10`. Docs and comments name `org.agentchangerequests/change-requests` as the identifier to advertise. No other change.
+
+**Docs**
+
+- README: status and next steps for a community extension. IMPLEMENTING.md: the starter prompt no longer asks the operator for an identifier.
+
 ## Requester identity, and what a server's scorecard counts (December 9, 2026)
 
 **SEP** (revision `2026.12.09`)

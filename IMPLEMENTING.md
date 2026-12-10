@@ -21,7 +21,6 @@ me to settle what the standard means: file a change request about the extension
 (Section 3), and tell me what you filed.
 
 Decisions that are mine as the operator:
-- Extension identifier to advertise: [your vendor prefix]/change-requests
 - Who may file: [authenticated principals only | also anonymous callers]
 - Relay requests about the extension to its maintainers: [yes | no]
 - How to reach me about new revisions and incoming requests: [channel]

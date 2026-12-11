@@ -268,10 +268,14 @@ export function anonymousScorecard(options: AnonymousScorecardOptions): (request
         entry.value = (async () => {
           try {
             const value = await read();
-            try {
-              cached = { at: now(), value };
-            } catch {
-              cached = undefined;
+            // A read overtaken by a newer one (after stuckMs) answers its own callers but
+            // does not replace the newer one's cache.
+            if (inflight === entry) {
+              try {
+                cached = { at: now(), value };
+              } catch {
+                cached = undefined;
+              }
             }
             return value;
           } finally {

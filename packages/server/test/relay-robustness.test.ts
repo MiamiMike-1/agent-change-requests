@@ -72,6 +72,49 @@ describe("forwardPending", () => {
     expect(await relay.forwardPending()).toHaveLength(2);
   });
 
+  it("does not spend the daily cap on forwards that failed", async () => {
+    const { service } = makeService();
+    const sink = new ScriptedSink();
+    const relay = new UpstreamRelay({ service, sinks: { [EXT]: sink }, maxPerDay: 1 });
+    sink.refuse.add("Refused");
+    await service.submit("user_a", about(EXT, "Refused"));
+    const ok = await service.submit("user_a", about(EXT, "Fine"));
+    expect(await relay.forwardPending()).toEqual([ok.requestId]);
+  });
+
+  it("leaves a sink for the run after several refusals in a row, and tries refused requests again a day later", async () => {
+    const { service, advance, nowIso } = makeService();
+    const sink = new ScriptedSink();
+    const relay = new UpstreamRelay({ service, sinks: { [EXT]: sink }, now: () => new Date(nowIso()) });
+    for (const t of ["R1", "R2", "R3", "R4"]) {
+      sink.refuse.add(t);
+      await service.submit("user_a", about(EXT, t));
+    }
+    expect(await relay.forwardPending()).toEqual([]);
+    expect(sink.tried).toHaveLength(3);
+    const left = ["R1", "R2", "R3", "R4"].filter((t) => !sink.tried.includes(t));
+
+    sink.tried.length = 0;
+    sink.refuse.clear();
+    expect(await relay.forwardPending()).toHaveLength(1);
+    expect(sink.tried).toEqual(left);
+    advance(24 * 3_600_000);
+    expect(await relay.forwardPending()).toHaveLength(3);
+  });
+
+  it("remembers a refusal from attach() too", async () => {
+    const { service } = makeService();
+    const sink = new ScriptedSink();
+    const relay = new UpstreamRelay({ service, sinks: { [EXT]: sink } });
+    relay.attach();
+    sink.refuse.add("Refused");
+    await service.submit("user_a", about(EXT, "Refused"));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(sink.tried).toEqual(["Refused"]);
+    await relay.forwardPending();
+    expect(sink.tried).toEqual(["Refused"]);
+  });
+
   it("stops the whole run at the daily cap", async () => {
     const { service } = makeService();
     const a = new ScriptedSink();
@@ -124,8 +167,17 @@ describe("ChangeRequestsEndpointSink", () => {
     await relay.sync();
     expect((await service.recordOf(a.requestId)).stages.live).toBe(live);
 
-    // A time from before the request, or from the future, is dropped.
-    for (const bad of ["2020-01-01T00:00:00Z", "2999-01-01T00:00:00Z", "not a time"]) {
+    // A time from before the forward is moved up to it, so live never comes before triage.
+    const early = await service.submit("user_a", about(EXT, "Early"));
+    await relay.forward(early.requestId);
+    const forwardedAt = (await service.recordOf(early.requestId)).upstream!.forwardedAt;
+    live = "2020-01-01T00:00:00Z";
+    advance(3_600_000);
+    await relay.sync();
+    expect((await service.recordOf(early.requestId)).stages.live).toBe(forwardedAt);
+
+    // A time from the future, or not a time, is dropped.
+    for (const bad of ["2999-01-01T00:00:00Z", "not a time"]) {
       const r = await service.submit("user_a", about(EXT, `B ${bad}`));
       await relay.forward(r.requestId);
       live = bad;
@@ -201,6 +253,8 @@ describe("GitHubIssueSink", () => {
   it("needs the operator to name the API host", () => {
     expect(() => new GitHubIssueSink({ repo: "o/r", token: "t" } as never)).toThrow(/apiBase/);
     expect(() => new GitHubIssueSink({ repo: "o/r", token: "t", apiBase: "api.github.example" })).toThrow(/apiBase/);
+    expect(() => new GitHubIssueSink({ repo: "o/r", token: "t", apiBase: "http://api.github.example" })).toThrow(/apiBase/);
+    expect(() => new GitHubIssueSink({ repo: "o/r", token: "t", apiBase: "http://localhost:8080" })).not.toThrow();
   });
 
   it("follows a duplicate to the issue a maintainer named, and gives the request that issue's outcome", async () => {
@@ -217,7 +271,7 @@ describe("GitHubIssueSink", () => {
     expect(urls.some((u) => u.includes("/issues/99"))).toBe(false);
   });
 
-  it("keeps a duplicate open while the surviving issue is open or cannot be found", async () => {
+  it("keeps a duplicate open while the surviving issue is open, and declines one with no issue named", async () => {
     const open = fake({
       "/repos/o/r/issues/7": issue(7, "closed", "duplicate"),
       "/repos/o/r/issues/7/comments": [{ body: "Duplicate of #3", author_association: "OWNER" }],
@@ -229,7 +283,7 @@ describe("GitHubIssueSink", () => {
       "/repos/o/r/issues/7": issue(7, "closed", "duplicate"),
       "/repos/o/r/issues/7/comments": [{ body: "Duplicate of #3", author_association: "CONTRIBUTOR" }],
     });
-    expect(await unnamed.sink.poll("o/r#7")).toEqual({ state: "open" });
+    expect(await unnamed.sink.poll("o/r#7")).toMatchObject({ state: "declined" });
 
     const loop = fake({
       "/repos/o/r/issues/7": issue(7, "closed", "duplicate"),
@@ -243,7 +297,7 @@ describe("GitHubIssueSink", () => {
   it("declines a duplicate of an issue that is not planned", async () => {
     const { sink } = fake({
       "/repos/o/r/issues/7": issue(7, "closed", "duplicate"),
-      "/repos/o/r/issues/7/comments": [{ body: "Duplicate of o/r#3", author_association: "COLLABORATOR" }],
+      "/repos/o/r/issues/7/comments": [{ body: "Duplicate of https://github.example/o/r/issues/3", author_association: "COLLABORATOR" }],
       "/repos/o/r/issues/3": issue(3, "closed", "not_planned"),
     });
     const state = await sink.poll("o/r#7");

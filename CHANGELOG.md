@@ -9,6 +9,10 @@ Answers the questions three servers raised while moving to `org.agentchangereque
 - Section 1: keeping an old vendor prefix has no deadline or end condition, and a server may drop it whenever its operator chooses. A server should not start advertising a vendor prefix it never used. A client advertises the identifier under which it found the server's settings, and may add the extension's; a server recognizes a client under any identifier it advertises. A client reads a `_meta` value once when it appears under several identifiers, never adding counts. Which identifier names a request does not change whether it is relayed, and a server keeps following requests it relayed under an identifier it dropped.
 - Section 3: a request about how a server implements an extension, rather than the extension itself, targets the server or the tool concerned and stays with the server.
 
+**Docs**
+
+- IMPLEMENTING.md: once a server relays, file requests about the extension through that server, not directly at the maintainers' endpoint, so they are counted on its scorecard and labeled when the operator set a name.
+
 **Server package 0.19.0**
 
 - `SPEC_VERSION` is `2026.12.11`.

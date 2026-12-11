@@ -135,7 +135,8 @@ export interface AnonymousScorecardOptions
   onError?: (error: unknown) => unknown;
   /**
    * DNS rebinding protection, as on the SDK's transport. Pass the same values as your own
-   * route: this answer is sent before your route's checks run.
+   * route: this answer is sent before your route's checks run. Giving either list turns
+   * protection on unless enableDnsRebindingProtection is false.
    */
   allowedHosts?: string[];
   allowedOrigins?: string[];
@@ -237,7 +238,9 @@ export function anonymousScorecard(options: AnonymousScorecardOptions): (request
   const unavailable = () => new McpError(-32603, "The scorecard is not available right now.");
   // One finished answer, dated when it finished, and at most one read in flight.
   let cached: { at: number; value: Computed } | undefined;
-  let inflight: Promise<Computed> | undefined;
+  let inflight: { at: number; value: Promise<Computed> } | undefined;
+  // A read older than this no longer holds callers back, so one stuck read cannot block the route.
+  const stuckMs = Math.max(cacheMs, 30_000);
   const read = async (): Promise<Computed> => {
     let scorecard: Computed["scorecard"];
     try {
@@ -260,23 +263,25 @@ export function anonymousScorecard(options: AnonymousScorecardOptions): (request
     try {
       const t = now();
       if (cached && cacheMs > 0 && t >= cached.at && t - cached.at < cacheMs) return cached.value;
-      if (!inflight) {
-        const pending = read();
-        inflight = pending;
-        // A failure is not kept: the next call reads again.
-        pending
-          .then((value) => {
+      if (!inflight || !(t >= inflight.at && t - inflight.at < stuckMs)) {
+        const entry: { at: number; value: Promise<Computed> } = { at: t, value: undefined as never };
+        entry.value = (async () => {
+          try {
+            const value = await read();
             try {
               cached = { at: now(), value };
             } catch {
               cached = undefined;
             }
-          }, () => undefined)
-          .finally(() => {
-            if (inflight === pending) inflight = undefined;
-          });
+            return value;
+          } finally {
+            // Cleared before the promise settles, so a failure is never handed to a later call.
+            if (inflight === entry) inflight = undefined;
+          }
+        })();
+        inflight = entry;
       }
-      return await inflight;
+      return await inflight.value;
     } catch (error) {
       if (error instanceof McpError) throw error;
       // Anything else, such as a host's clock that throws, gets the same fixed answer.
@@ -292,13 +297,27 @@ export function anonymousScorecard(options: AnonymousScorecardOptions): (request
     const serverScorecard = async () => structuredClone((await once()).scorecard);
     const notices = async (principal: string | null | undefined) =>
       principal == null ? { ...(await once()).notices } : service.notices(principal);
+    // Writes stay on this view, so nothing done for one anonymous call changes the host's service.
+    const own = new Map<PropertyKey, unknown>([
+      ["serverScorecard", serverScorecard],
+      ["notices", notices],
+    ]);
+    const bound = new Map<PropertyKey, unknown>();
     return new Proxy(service, {
       get(target, prop) {
-        if (prop === "serverScorecard") return serverScorecard;
-        if (prop === "notices") return notices;
+        if (own.has(prop)) return own.get(prop);
         // Read on the instance itself, so getters and methods that use #private fields work.
         const value = Reflect.get(target, prop, target) as unknown;
-        return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+        if (typeof value !== "function" || prop === "constructor") return value;
+        if (!bound.has(prop)) bound.set(prop, (value as (...a: unknown[]) => unknown).bind(target));
+        return bound.get(prop);
+      },
+      set(_target, prop, value) {
+        own.set(prop, value);
+        return true;
+      },
+      has(target, prop) {
+        return own.has(prop) || prop in target;
       },
     });
   };
@@ -338,7 +357,9 @@ export function anonymousScorecard(options: AnonymousScorecardOptions): (request
       enableJsonResponse: true,
       ...(options.allowedHosts ? { allowedHosts: options.allowedHosts } : {}),
       ...(options.allowedOrigins ? { allowedOrigins: options.allowedOrigins } : {}),
-      ...(options.enableDnsRebindingProtection !== undefined ? { enableDnsRebindingProtection: options.enableDnsRebindingProtection } : {}),
+      // An allowlist given without the switch is meant to apply, so it turns protection on.
+      enableDnsRebindingProtection:
+        options.enableDnsRebindingProtection ?? Boolean(options.allowedHosts?.length || options.allowedOrigins?.length),
     });
     try {
       installChangeRequests(server, { ...install, service: viewFor() });

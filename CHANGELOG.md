@@ -7,10 +7,10 @@
 Fixes to `anonymousScorecard` (0.20.0) from a second review. No change to the SEP or to `SPEC_VERSION`.
 
 - No error text from the host's own code reaches the caller: a `now` that throws gets the same fixed message as a store error, and an async `onError` that rejects is caught instead of becoming an unhandled rejection.
-- New `allowedHosts`, `allowedOrigins` and `enableDnsRebindingProtection` options, passed to the transport, so the answer gets the same DNS rebinding checks as the host's route, which run after it.
-- One store read at a time: a call that arrives while a read is still running waits for it, even past `cacheMs`, and the cache is dated from when the read finished.
+- New `allowedHosts`, `allowedOrigins` and `enableDnsRebindingProtection` options, passed to the transport, so the answer gets the same DNS rebinding checks as the host's route, which run after it. Giving either list turns protection on unless `enableDnsRebindingProtection` is `false`.
+- One store read at a time: a call that arrives while a read is still running waits for it, and the cache is dated from when the read finished. A read still running after the larger of `cacheMs` and 30 seconds no longer holds calls back, so a stuck store cannot block the route.
 - A body whose `params` is not an object, and a `Content-Type` that lists more than one media type, are passed to the host unread instead of being answered with the SDK's error.
-- The service is wrapped in a proxy that reads everything else on the instance itself, so a subclass whose getters use `#private` fields works.
+- The service is wrapped in a proxy that reads everything else on the instance itself, so a subclass whose getters use `#private` fields works. Writes through it stay on the view and never change the host's service.
 - Docs: build one helper per logical server (one per tenant if a host serves several from one service), and the answer is always stateless JSON, so it matches a host route in that mode; an SSE or session host differs in framing only.
 
 ## Moving to the extension's identifier, clarified (December 11, 2026)

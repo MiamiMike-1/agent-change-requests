@@ -252,4 +252,27 @@ describe("anonymousScorecard", () => {
     const scorecard = anonymousScorecard({ service, appName: "Example MCP", extensionId: EXT });
     expect((await scorecard(req(CALL)))?.status).toBe(200);
   });
+
+  it("applies allowedHosts, and an allowlist alone turns protection on", async () => {
+    const service = await withRequests(1);
+    const scorecard = anonymousScorecard({ service, appName: "Example MCP", extensionId: EXT, allowedHosts: ["app.example.com"] });
+    expect((await scorecard(req(CALL, { host: "evil.example.net" })))?.status).toBe(403);
+    expect((await scorecard(req(CALL, { host: "app.example.com" })))?.status).toBe(200);
+  });
+
+  it("starts a new read when one is stuck", async () => {
+    const service = await withRequests(1);
+    let t = 1_000;
+    const real = service.serverScorecard.bind(service);
+    const spy = vi
+      .spyOn(service, "serverScorecard")
+      .mockImplementationOnce(() => new Promise(() => undefined))
+      .mockImplementation(() => real());
+    const scorecard = anonymousScorecard({ service, appName: "Example MCP", extensionId: EXT, cacheMs: 1000, now: () => t });
+    void scorecard(req(CALL));
+    await new Promise((r) => setTimeout(r, 10));
+    t += 30_000;
+    expect((await scorecard(req(CALL)))?.status).toBe(200);
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
 });

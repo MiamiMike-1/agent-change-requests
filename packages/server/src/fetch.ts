@@ -128,9 +128,37 @@ export interface AnonymousScorecardOptions
    * the host's own route, which knows the caller and adds their notice counts.
    */
   includeSignedIn?: boolean;
-  /** Told why the scorecard could not be computed. The reason never goes in the answer, since anyone can ask. */
-  onError?: (error: unknown) => void;
+  /**
+   * Told why the scorecard could not be computed. The reason never goes in the answer,
+   * since anyone can ask. May be async; a rejection is caught.
+   */
+  onError?: (error: unknown) => unknown;
+  /**
+   * DNS rebinding protection, as on the SDK's transport. Pass the same values as your own
+   * route: this answer is sent before your route's checks run. Giving either list turns
+   * protection on unless enableDnsRebindingProtection is false.
+   */
+  allowedHosts?: string[];
+  allowedOrigins?: string[];
+  enableDnsRebindingProtection?: boolean;
   now?: () => number;
+}
+
+/** Calls a host's error callback, sync or async, so its failure never reaches the caller or goes unhandled. */
+function tell(onError: AnonymousScorecardOptions["onError"], error: unknown): void {
+  try {
+    const result = onError?.(error);
+    // Promise.resolve adopts any thenable, so an async logger that rejects is caught too.
+    Promise.resolve(result).catch(() => undefined);
+  } catch {
+    // A failing logger must not change the answer.
+  }
+}
+
+/** True for exactly one JSON media type, as the SDK's transport accepts. A list joined by a proxy is not. */
+function isJsonMediaType(header: string | null): boolean {
+  if (header === null || header.includes(",")) return false;
+  return header.split(";")[0]!.trim().toLowerCase() === "application/json";
 }
 
 const SCORECARD_METHOD = "changeRequests/scorecard";
@@ -176,7 +204,8 @@ function isScorecardCall(body: Uint8Array): boolean {
   if (typeof message !== "object" || message === null || Array.isArray(message)) return false;
   const m = message as Record<string, unknown>;
   const keysOk = Object.keys(m).every((k) => k === "jsonrpc" || k === "id" || k === "method" || k === "params");
-  return keysOk && m.jsonrpc === "2.0" && m.method === SCORECARD_METHOD && (typeof m.id === "string" || Number.isSafeInteger(m.id));
+  const paramsOk = m.params === undefined || (typeof m.params === "object" && m.params !== null && !Array.isArray(m.params));
+  return keysOk && paramsOk && m.jsonrpc === "2.0" && m.method === SCORECARD_METHOD && (typeof m.id === "string" || Number.isSafeInteger(m.id));
 }
 
 /**
@@ -194,60 +223,107 @@ function isScorecardCall(body: Uint8Array): boolean {
  * leaving the request unread for the host. The answer comes from the same middleware and
  * transport as the host's MCP route, so headers, params and _meta are checked and filled
  * in the same way; the caller is treated as anonymous, so it carries no inbox counts.
- * One answer is computed per cacheMs and shared. Rate limits are the host's to add, as
- * for any open route, and so are response headers such as CORS: the answer does not pass
- * through the host's own route.
+ * One answer is computed per cacheMs and shared by every caller of this function, so
+ * build one per logical server: a host that serves several tenants from one service
+ * makes one per tenant. Rate limits are the host's to add, as for any open route, and so
+ * are response headers such as CORS: the answer does not pass through the host's own
+ * route. Pass the route's DNS rebinding settings. The answer is always stateless JSON, so
+ * it matches a host route in that mode; an SSE or session host differs in framing only.
  */
 export function anonymousScorecard(options: AnonymousScorecardOptions): (request: Request) => Promise<Response | null> {
   const { service, maxBodyBytes = 65_536, includeSignedIn = false, now = Date.now } = options;
   const cacheMs = typeof options.cacheMs === "number" && Number.isFinite(options.cacheMs) && options.cacheMs >= 0 ? options.cacheMs : 60_000;
 
   type Computed = { scorecard: Awaited<ReturnType<ChangeRequestService["serverScorecard"]>>; notices: Awaited<ReturnType<ChangeRequestService["notices"]>> };
-  let cached: { at: number; value: Promise<Computed> } | undefined;
-  const compute = (): Promise<Computed> => {
-    const t = now();
-    if (cached && cacheMs > 0 && t >= cached.at && t - cached.at < cacheMs) return cached.value;
-    const report = (error: unknown) => {
-      try {
-        options.onError?.(error);
-      } catch {
-        // A failing logger must not change the answer.
-      }
-    };
-    const value = (async () => {
-      let scorecard: Computed["scorecard"];
-      try {
-        scorecard = await service.serverScorecard();
-      } catch (error) {
-        report(error);
-        // A store's error text can name hosts or accounts: anyone can call this route.
-        throw new McpError(-32603, "The scorecard is not available right now.");
-      }
-      // As on the host's route, counts that cannot be read are left out, not an error.
-      let notices: Computed["notices"] = { updates: 0, unconfirmed: 0, changes: 0 };
-      try {
-        notices = await service.notices(null);
-      } catch (error) {
-        report(error);
-      }
-      return { scorecard, notices };
-    })();
-    cached = { at: t, value };
-    // A failure is not reused: the next call tries again.
-    value.catch(() => {
-      if (cached?.value === value) cached = undefined;
-    });
-    return value;
+  const unavailable = () => new McpError(-32603, "The scorecard is not available right now.");
+  // One finished answer, dated when it finished, and at most one read in flight.
+  let cached: { at: number; value: Computed } | undefined;
+  let inflight: { at: number; value: Promise<Computed> } | undefined;
+  // A read older than this no longer holds callers back, so one stuck read cannot block the route.
+  const stuckMs = Math.max(cacheMs, 30_000);
+  const read = async (): Promise<Computed> => {
+    let scorecard: Computed["scorecard"];
+    try {
+      scorecard = await service.serverScorecard();
+    } catch (error) {
+      tell(options.onError, error);
+      // A store's error text can name hosts or accounts: anyone can call this route.
+      throw unavailable();
+    }
+    // As on the host's route, counts that cannot be read are left out, not an error.
+    let notices: Computed["notices"] = { updates: 0, unconfirmed: 0, changes: 0 };
+    try {
+      notices = await service.notices(null);
+    } catch (error) {
+      tell(options.onError, error);
+    }
+    return { scorecard, notices };
   };
-  // The service the middleware sees for one request: the same one, with both anonymous
-  // reads taken from one computed answer, even when cacheMs is 0.
+  const compute = async (): Promise<Computed> => {
+    try {
+      const t = now();
+      if (cached && cacheMs > 0 && t >= cached.at && t - cached.at < cacheMs) return cached.value;
+      if (!inflight || !(t >= inflight.at && t - inflight.at < stuckMs)) {
+        const entry: { at: number; value: Promise<Computed> } = { at: t, value: undefined as never };
+        entry.value = (async () => {
+          try {
+            const value = await read();
+            // A read overtaken by a newer one (after stuckMs) answers its own callers but
+            // does not replace the newer one's cache.
+            if (inflight === entry) {
+              try {
+                cached = { at: now(), value };
+              } catch {
+                cached = undefined;
+              }
+            }
+            return value;
+          } finally {
+            // Cleared before the promise settles, so a failure is never handed to a later call.
+            if (inflight === entry) inflight = undefined;
+          }
+        })();
+        inflight = entry;
+      }
+      return await inflight.value;
+    } catch (error) {
+      if (error instanceof McpError) throw error;
+      // Anything else, such as a host's clock that throws, gets the same fixed answer.
+      tell(options.onError, error);
+      throw unavailable();
+    }
+  };
+  // The service the middleware sees for one request: the same instance for everything
+  // else, with both anonymous reads taken from one computed answer, even when cacheMs is 0.
   const viewFor = (): ChangeRequestService => {
     let answer: Promise<Computed> | undefined;
     const once = () => (answer ??= compute());
-    const view = Object.create(service) as ChangeRequestService;
-    view.serverScorecard = async () => structuredClone((await once()).scorecard);
-    view.notices = async (principal) => (principal == null ? { ...(await once()).notices } : service.notices(principal));
-    return view;
+    const serverScorecard = async () => structuredClone((await once()).scorecard);
+    const notices = async (principal: string | null | undefined) =>
+      principal == null ? { ...(await once()).notices } : service.notices(principal);
+    // Writes stay on this view, so nothing done for one anonymous call changes the host's service.
+    const own = new Map<PropertyKey, unknown>([
+      ["serverScorecard", serverScorecard],
+      ["notices", notices],
+    ]);
+    const bound = new Map<PropertyKey, unknown>();
+    return new Proxy(service, {
+      get(target, prop) {
+        if (own.has(prop)) return own.get(prop);
+        // Read on the instance itself, so getters and methods that use #private fields work.
+        const value = Reflect.get(target, prop, target) as unknown;
+        if (typeof value !== "function" || prop === "constructor") return value;
+        if (!bound.has(prop)) bound.set(prop, (value as (...a: unknown[]) => unknown).bind(target));
+        return bound.get(prop);
+      },
+      set(_target, prop, value) {
+        own.set(prop, value);
+        return true;
+      },
+      has(target, prop) {
+        return own.has(prop) || prop in target;
+      },
+    });
   };
 
   const install: Omit<ChangeRequestsOptions, "service"> = {
@@ -266,8 +342,7 @@ export function anonymousScorecard(options: AnonymousScorecardOptions): (request
     if (incoming.method !== "POST" || incoming.bodyUsed) return null;
     if (!includeSignedIn && incoming.headers.has("authorization")) return null;
     // Only a JSON body can be a scorecard call; anything else goes to the host unread.
-    const type = incoming.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
-    if (type !== "application/json") return null;
+    if (!isJsonMediaType(incoming.headers.get("content-type"))) return null;
     const declared = Number(incoming.headers.get("content-length") ?? 0);
     if (declared > maxBodyBytes) return null;
     let body: Uint8Array | undefined;
@@ -281,18 +356,21 @@ export function anonymousScorecard(options: AnonymousScorecardOptions): (request
 
     const request = new Request(incoming.url, { method: "POST", headers: incoming.headers, body: body.buffer as ArrayBuffer });
     const server = new McpServer({ name: options.appName, version: "1.0.0" });
-    const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+    const transport = new WebStandardStreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+      enableJsonResponse: true,
+      ...(options.allowedHosts ? { allowedHosts: options.allowedHosts } : {}),
+      ...(options.allowedOrigins ? { allowedOrigins: options.allowedOrigins } : {}),
+      // An allowlist given without the switch is meant to apply, so it turns protection on.
+      enableDnsRebindingProtection:
+        options.enableDnsRebindingProtection ?? Boolean(options.allowedHosts?.length || options.allowedOrigins?.length),
+    });
     try {
       installChangeRequests(server, { ...install, service: viewFor() });
       await server.connect(transport);
     } catch (error) {
-      // The route could not be built, for example from a service the view cannot stand in
-      // for: leave the request to the host rather than fail it here.
-      try {
-        options.onError?.(error);
-      } catch {
-        // ignored
-      }
+      // The route could not be built: leave the request to the host rather than fail it here.
+      tell(options.onError, error);
       return null;
     }
     try {

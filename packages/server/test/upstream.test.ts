@@ -689,9 +689,9 @@ describe("ChangeRequestsEndpointSink", () => {
       methods.push(method);
       return call(method, params);
     };
-    const sink = new ChangeRequestsEndpointSink({ call: counted });
-    const { service } = makeService();
     let clock = Date.parse("2027-01-01T00:00:00Z");
+    const sink = new ChangeRequestsEndpointSink({ call: counted, now: () => new Date(clock) });
+    const { service } = makeService();
     const relay = new UpstreamRelay({ service, sinks: { [EXT]: sink }, extensionId: EXT, now: () => new Date(clock) });
     const { requestId } = await service.submit("user_a", specRequest());
     await relay.forward(requestId);

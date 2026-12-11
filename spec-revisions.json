@@ -2,6 +2,18 @@
   "about": "Revisions of the Agent Change Requests draft, newest first. Each entry has the shape of a changes feed entry (SEP section 12), so the maintainers' endpoint can publish it as is. `version` is the value servers advertise as `specVersion` (SEP section 1). Drafts before 2026.12.03 were not versioned; CHANGELOG.md has their history.",
   "revisions": [
     {
+      "version": "2026.12.11",
+      "type": "changed",
+      "summary": "Moving identifiers (Section 1): an old vendor prefix may be kept with no deadline, or dropped when the operator chooses; don't add a prefix never used; recognize a client that advertises the extension's identifier even before advertising it; read a _meta value once across identifiers; the identifier a request names doesn't change whether it is relayed. Section 3: a request about the server's own implementation is not relayed. No method or field changes.",
+      "changed": [
+        {
+          "type": "extension",
+          "name": "org.agentchangerequests/change-requests",
+          "component": "spec"
+        }
+      ]
+    },
+    {
       "version": "2026.12.10",
       "type": "changed",
       "summary": "Now a community extension with the identifier org.agentchangerequests/change-requests, not a proposed official one. A server should advertise it; one that uses its own vendor prefix may keep that alongside while clients move, and a client may treat any identifier ending in /change-requests with this settings object as the extension. If later accepted as official, it would become io.modelcontextprotocol/change-requests (Section 1). No method or field changes.",

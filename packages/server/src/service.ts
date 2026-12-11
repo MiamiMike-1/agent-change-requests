@@ -355,11 +355,14 @@ export class ChangeRequestService {
    * carries that caller's ticket, so it goes only to someone who sends the whole request
    * again: every field, not only its words. relayedBy is left out: it is a label, not part
    * of the request, and a relay whose operator changed it must still be able to retry.
+   * A retry that leaves out `about` is compared with what this version infers, or with
+   * what versions before 0.21.0 inferred, so a request stored then still gets its ticket.
+   * An about the first caller sent that neither would infer must be sent again.
    */
   private replay(existing: ChangeRequestRecord, params: SubmitInput, anonymous: boolean): SubmitResult {
     if (anonymous) {
       const sent = stableJson([
-        params.kind, params.title, params.description, params.origin ?? "agent", params.about ?? this.inferAbout(params.target),
+        params.kind, params.title, params.description, params.origin ?? "agent", params.about ?? this.retryAbout(params.target, existing.about),
         params.target ? pickTarget(params.target) : null, params.context ?? null, params.failureMode ?? null,
         params.impact ? pickImpact(params.impact) : null, params.acceptanceTests ?? null,
       ]);
@@ -894,6 +897,22 @@ export class ChangeRequestService {
     if (this.specTargets.has(name)) return "spec";
     if (target?.type === "extension" && isChangeRequestsName(name)) return "spec";
     return "app";
+  }
+
+  /**
+   * The about a retry that sent none is taken to mean: the stored one when this version
+   * or one before 0.21.0 would have inferred it (those matched only "change-requests" and
+   * <prefix>/change-requests), otherwise this version's inference.
+   */
+  private retryAbout(target: Target | undefined, stored: About): About {
+    const now = this.inferAbout(target);
+    if (stored === now) return now;
+    const name = target?.name;
+    const before =
+      name !== undefined && (this.specTargets.has(name) || (target?.type === "extension" && (name === "change-requests" || name.endsWith("/change-requests"))))
+        ? "spec"
+        : "app";
+    return stored === before ? stored : now;
   }
 
   private requirePrincipal(principal: string | null | undefined): string {

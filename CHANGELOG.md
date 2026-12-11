@@ -1,5 +1,25 @@
 # Changelog
 
+## Moving to the extension's identifier, clarified (December 11, 2026)
+
+**SEP** (revision `2026.12.11`)
+
+Answers the questions three servers raised while moving to `org.agentchangerequests/change-requests`. Clarifications; no method or field changes.
+
+- Section 1: keeping an old vendor prefix has no deadline or end condition, and a server may drop it whenever its operator chooses. A server should not start advertising a vendor prefix it never used. A client advertises the identifier under which it found the server's settings, and may add the extension's; a server recognizes a client under any identifier it advertises. A client reads a `_meta` value once when it appears under several identifiers, never adding counts. Which identifier names a request does not change whether it is relayed, and a server keeps following requests it relayed under an identifier it dropped.
+- Section 3: a request about how a server implements an extension, rather than the extension itself, targets the server or the tool concerned and stays with the server.
+
+**Docs**
+
+- IMPLEMENTING.md: once a server relays, file requests about the extension through that server, not directly at the maintainers' endpoint, so they are counted on its scorecard and labeled when the operator set a name.
+
+**Server package 0.21.0**
+
+- `SPEC_VERSION` is `2026.12.11`.
+- `UpstreamRelay`: a request about the change requests extension goes out under `extensionId`'s sink whatever identifier it names, so every new link is recorded under one key and dropping an old identifier strands nothing. Before, one that named an identifier with its own sink was recorded under that identifier.
+- `UpstreamRelay`: a request marked `about: "app"` whose target names the change requests extension, under any identifier, is no longer relayed. Before, one that named an identifier with a sink was relayed whatever its `about`.
+- `about` is inferred as `spec` for every name the relay treats as the change requests extension (for example `change_requests` or "Agent Change Requests"), so the two agree.
+- README: no deadline for `extensionAliases` and no new prefixes; one sink key is enough; the revision check keeps its state per identifier, so changing `extensionId` costs one extra feed read.
 ## The scorecard before sign-in (December 11, 2026)
 
 **Server package 0.20.0**

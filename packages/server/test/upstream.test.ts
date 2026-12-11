@@ -204,6 +204,46 @@ describe("UpstreamRelay", () => {
     expect(sink.forwarded).toHaveLength(0);
   });
 
+  it("keeps a request about this server's own implementation, under any identifier for the extension", async () => {
+    const { service } = makeService();
+    const sink = new FakeSink();
+    const NEW = "org.example/change-requests";
+    const relay = new UpstreamRelay({ service, sinks: { [NEW]: sink, [EXT]: sink }, extensionId: NEW });
+    for (const name of [NEW, EXT, "com.other/change-requests"]) {
+      const { requestId } = await service.submit("user_a", specRequest({ about: "app", idempotencyKey: `app-${name}`, target: { type: "extension", name } }));
+      expect(await relay.forward(requestId)).toBeNull();
+    }
+    expect(await relay.forwardPending()).toEqual([]);
+    expect(sink.forwarded).toHaveLength(0);
+    // Another extension's sink still gets its requests, which are inferred as about the app.
+    const other = new FakeSink();
+    const relay2 = new UpstreamRelay({ service, sinks: { "com.other/another-extension": other } });
+    const { requestId } = await service.submit("user_a", specRequest({ idempotencyKey: "other", target: { type: "extension", name: "com.other/another-extension" } }));
+    expect((await relay2.forward(requestId))?.extension).toBe("com.other/another-extension");
+  });
+
+  it("records a request about the extension under extensionId even when its own identifier has a sink", async () => {
+    const { service } = makeService();
+    const NEW = "org.example/change-requests";
+    const sink = new FakeSink();
+    const relay = new UpstreamRelay({ service, sinks: { [NEW]: sink, [EXT]: sink }, extensionId: NEW });
+    const { requestId } = await service.submit("user_a", specRequest());
+    const link = await relay.forward(requestId);
+    expect(link?.extension).toBe(NEW);
+    sink.states.set(link!.ref, { state: "shipped" });
+    // The operator later drops the old key: the request still syncs.
+    const after = new UpstreamRelay({ service, sinks: { [NEW]: sink }, extensionId: NEW });
+    expect((await after.sync()).shipped).toEqual([requestId]);
+  });
+
+  it("treats a bare name for the extension as about the spec", async () => {
+    const { service } = makeService();
+    const sink = new FakeSink();
+    const relay = new UpstreamRelay({ service, sinks: { [EXT]: sink }, extensionId: EXT });
+    const { requestId } = await service.submit("user_a", specRequest({ target: { type: "extension", name: "Agent Change Requests" } }));
+    expect((await relay.forward(requestId))?.extension).toBe(EXT);
+  });
+
   it("does not forward requests about the app", async () => {
     const { service } = makeService();
     const sink = new FakeSink();

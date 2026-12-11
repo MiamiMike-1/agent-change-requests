@@ -10,7 +10,7 @@ import { isTerminal } from "./lifecycle.js";
 import { LIMITS, pickImpact, pickTarget, stableJson } from "./validate.js";
 import { compareVersions } from "./versions.js";
 import type { ChangeRequestService } from "./service.js";
-import { SPEC_VERSION } from "./types.js";
+import { SPEC_VERSION, isChangeRequestsName } from "./types.js";
 import type { ChangeEvent, ChangeRequestRecord, Evidence, Impact, Kind, Target, UpstreamLink } from "./types.js";
 
 /**
@@ -504,18 +504,17 @@ export class UpstreamRelay {
   /** The extension a request is about, if any. */
   private extensionFor(record: ChangeRequestRecord): string | undefined {
     const named = record.target?.type === "extension" ? record.target.name : undefined;
-    if (named !== undefined && this.sinks.has(named)) return named;
-    // Servers that implemented the change requests extension before it had one identifier
-    // advertise their own vendor prefix, so a request about it may name a prefix with no sink.
-    // Only that case falls back: a request that names some other extension stays with it,
-    // whatever the caller put in "about".
-    const name = named?.trim().toLowerCase();
-    const alias =
-      name === undefined ||
-      name.endsWith("/change-requests") ||
-      ["change-requests", "change_requests", "agent-change-requests", "agent change requests"].includes(name);
-    if (record.about === "spec" && alias) return this.extensionId;
-    return named;
+    const ours = named === undefined || isChangeRequestsName(named);
+    if (!ours) return named;
+    // The change requests extension, under whatever identifier the request names (SEP
+    // section 1). A request marked "app" is about this server's own implementation and
+    // stays here. Anything else about it goes out under extensionId, so every link is
+    // recorded under one key and dropping an old identifier strands nothing. Servers that
+    // implemented the extension before it had one identifier advertise their own vendor
+    // prefix, which is why other prefixes land here too.
+    if (record.about !== "spec") return undefined;
+    if (this.extensionId !== undefined && this.sinks.has(this.extensionId)) return this.extensionId;
+    return named !== undefined && this.sinks.has(named) ? named : this.extensionId;
   }
 }
 

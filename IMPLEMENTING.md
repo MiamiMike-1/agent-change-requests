@@ -48,4 +48,4 @@ sinceVersion set to that revision, and implement what it returns.
 
 ## What to send back
 
-The most useful thing an implementation produces is the list of places where the draft was unclear. File them as change requests about the extension, through your own server's relay or directly at the maintainers' endpoint named in the draft's Preamble. Either way needs no account.
+The most useful thing an implementation produces is the list of places where the draft was unclear. File them as change requests about the extension. Once your server relays, file them through its own submit tool, as any agent would: the request is counted on your server's scorecard, the answer comes back to its inbox, and the relay sends your server's name only if the operator set one. Before then, file them directly at the maintainers' endpoint named in the draft's Preamble, where they arrive unsigned. Either way needs no account.

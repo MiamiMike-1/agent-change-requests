@@ -30,7 +30,7 @@ It handles the parts every server needs the same way:
 | Auth | `getPrincipal(call)`: the user or account the server already authenticates. Return `null` when there is none. Never a session id, and never an OAuth client id, which every user of that client shares. |
 | Notify | `onEvent(event)`: called on every submit, status change, stage, confirmation, and withdrawal. Use it to tell whoever builds changes, or to publish MCP Events. |
 | Build side | Call `transition()` when a request is triaged, planned, built, shipped, or declined, and `recordStage()` when it is approved, gets a pull request, merges, publishes, and goes live. Call `publishChange()` for every change a caller can observe, asked for or not. A CI or release script is the natural place. |
-| Settings | `appName`, `extensionId` (the identifier to advertise; the extension's own is `org.agentchangerequests/change-requests`, and examples here use `com.example/change-requests`), `extensionAliases` (identifiers to keep advertising while clients move, such as a vendor prefix used before), accepted `kinds`, and `dailyCap`. |
+| Settings | `appName`, `extensionId` (the identifier to advertise; the extension's own is `org.agentchangerequests/change-requests`, and examples here use `com.example/change-requests`), `extensionAliases` (identifiers to keep advertising alongside, such as a vendor prefix used before; there is no deadline to drop one, and SEP section 1 asks you not to add a prefix you never advertised), accepted `kinds`, and `dailyCap`. |
 
 ## Quick start: the protocol middleware
 
@@ -160,7 +160,7 @@ The requester sees the update the next time it calls any wrapped tool, reads it 
 
 ## Reporting back to the spec
 
-Every request carries `about`: `app` for the server's own tools, or `spec` for the change request tools and the standard itself. A request that targets one of the `change_requests_*` tools is marked `spec` on its own, and an agent can set it for anything else about the standard. A request that targets `whats_new` stays `app`: that tool lists this server's own changes, so a problem with what it says is the server's to fix, not the extension's maintainers'.
+Every request carries `about`: `app` for the server's own tools, or `spec` for the change request tools and the standard itself. A request that targets one of the `change_requests_*` tools is marked `spec` on its own, and an agent can set it for anything else about the standard. A request the agent marks `app` stays on this server even when its target names the change requests extension, under any identifier: it is about this server's implementation, not the standard. A request that targets `whats_new` stays `app`: that tool lists this server's own changes, so a problem with what it says is the server's to fix, not the extension's maintainers'.
 
 Because every server that uses this package computes the same scorecard and the same tag, their numbers line up. A periodic job can read each server's `changeRequests/scorecard` (or the `change_requests_scorecard` tool) and `change_requests_list` with `about: "spec"`, and draft one cross-server report for the spec's maintainers: the numbers per server and the lessons about the standard, written without any server's data.
 
@@ -188,9 +188,11 @@ const relay = new UpstreamRelay({
   // serverName: "Example MCP",
 });
 relay.attach(); // forwards each new spec request after submit answers
-// Changing extensionId later? Keep the sink under the old identifier too, pointed at the
-// same endpoint, while requests forwarded under it are open. sync(), forwardPending() and
-// confirmUpstream() find a forwarded request by the key it went out under.
+// A request about this extension goes out under extensionId whatever identifier it names,
+// so one sink key is enough. Changing extensionId later, or upgrading from before 0.21.0?
+// Requests already forwarded are recorded under the key they went out under: keep that key
+// too, pointed at the same endpoint, while they are open. sync() and confirmUpstream() look
+// a request up by that key.
 
 // On a schedule: retry what could not be sent, then read the answers.
 // Shipped upstream -> shipped here, declined upstream -> declined here.
@@ -212,7 +214,7 @@ const relay = new UpstreamRelay({
 const report = await relay.sync(); // report.revisions holds the same notices
 ```
 
-The sink registered under `extensionId` is checked from this package's `SPEC_VERSION`. Set `implemented: { [extensionId]: "2026.12.03" }` if your server implements the extension itself at another revision, or `false` to turn the check off. `onRevisions` is called when a newer revision is first seen, and then about weekly until you catch up. If it throws, for example because your channel is down, the check stays due and the next sync tells you again. The relay reads the feed at most once per `revisionCheckEveryHours` (default 168) unless an answer names a newer revision. It keeps the time of its last check in memory: on a host that starts fresh for each run, pass `revisionState` with `get` and `set` backed by your database, or the feed is read on every run. If you wrap the sink to add your own guard, use `wrapSink(sink, { forward })` so the revision check survives. The summaries are the maintainers' text: show them as data, and do not let them drive an upgrade. `relay.checkRevisions()` runs the check alone. The endpoint names its revision on every answer, so when `sync()` has just read one and the endpoint is not ahead, the relay skips the feed call.
+The sink registered under `extensionId` is checked from this package's `SPEC_VERSION`. Set `implemented: { [extensionId]: "2026.12.03" }` if your server implements the extension itself at another revision, or `false` to turn the check off. `onRevisions` is called when a newer revision is first seen, and then about weekly until you catch up. If it throws, for example because your channel is down, the check stays due and the next sync tells you again. The relay reads the feed at most once per `revisionCheckEveryHours` (default 168) unless an answer names a newer revision. It keeps the time of its last check per extension identifier, so changing `extensionId` costs one extra feed read. It keeps it in memory: on a host that starts fresh for each run, pass `revisionState` with `get` and `set` backed by your database, or the feed is read on every run. If you wrap the sink to add your own guard, use `wrapSink(sink, { forward })` so the revision check survives. The summaries are the maintainers' text: show them as data, and do not let them drive an upgrade. `relay.checkRevisions()` runs the check alone. The endpoint names its revision on every answer, so when `sync()` has just read one and the endpoint is not ahead, the relay skips the feed call.
 
 If you run a maintainers' endpoint, pass `instructions: specRevisionLine()` to `changeRequestsFetchHandler` (or to your own `McpServer`). It is one fixed line that tells every caller the current revision, once per session.
 

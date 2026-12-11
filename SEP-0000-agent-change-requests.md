@@ -1,6 +1,6 @@
 # Agent Change Requests Extension (Draft)
 
-Draft of December 10, 2026 · Mike Lingle
+Draft of December 11, 2026 · Mike Lingle
 
 ## Preamble
 
@@ -9,7 +9,7 @@ Draft of December 10, 2026 · Mike Lingle
 | Title | Agent Change Requests Extension |
 | Author | Mike Lingle (@MiamiMike-1 on GitHub, @miamimike_ on X) |
 | Status | Community extension, published outside MCP's governance. It is written in the Extensions Track format so it can be proposed as an official extension (SEP) later, but it is not submitted as one |
-| Revision | 2026.12.10 (the value servers advertise as `specVersion`, Section 1) |
+| Revision | 2026.12.11 (the value servers advertise as `specVersion`, Section 1) |
 | Identifier | `org.agentchangerequests/change-requests` |
 | Targets | MCP specification 2026-07-28 and later |
 | Builds on | SEP-3415 Events Extension (optional, for push delivery) |
@@ -60,8 +60,12 @@ The key words MUST, MUST NOT, SHOULD, SHOULD NOT, and MAY are to be interpreted 
 
 The extension identifier is `org.agentchangerequests/change-requests`. This is a community extension: it uses a reversed domain its maintainers own, as MCP's extension rules ask of third-party extensions, and it is not an official MCP extension.
 
-- A server SHOULD advertise this identifier, so that clients can recognize the extension without a list of vendor names. A server that already advertises the extension under its own vendor prefix (`<prefix>/change-requests`) MAY keep advertising that one alongside it while its clients move. Wherever this document puts a value in `_meta` under the extension identifier, such a server writes it under each identifier it advertises.
-- A client MAY also treat an identifier that ends in `/change-requests` and carries a settings object of the shape below as this extension, to reach servers that have not moved yet.
+- A server SHOULD advertise this identifier, so that clients can recognize the extension without a list of vendor names. A server that already advertises the extension under its own vendor prefix (`<prefix>/change-requests`) MAY keep advertising that one alongside it, so that clients that know only that one still find the extension. Wherever this document puts a value in `_meta` under the extension identifier, such a server writes it under each identifier it advertises.
+- Keeping an old identifier has no deadline and no end condition to check. Its only cost is the repeated `_meta` values, and a server MAY drop it whenever its operator chooses, for example with a later release. A client that recognizes only the old identifier stops finding the extension on that server, so an operator who wants no such gap keeps it.
+- A server SHOULD NOT start advertising a vendor-prefixed identifier it did not advertise before. Clients that follow this revision recognize this identifier, so a new prefix adds only another copy of every `_meta` value.
+- A client advertises the extension to a server under the identifier where it found that server's settings, and MAY also advertise this one. A server treats a client as supporting the extension when the client advertises any identifier the server advertises for it. A client that advertises only this identifier to a server that advertises only its own prefix is not recognized, so the client SHOULD include the server's.
+- A client MAY also treat an identifier that ends in `/change-requests` and carries a settings object of the shape below as this extension, to reach servers that have not moved yet. When a result carries the same `_meta` value under more than one identifier the client treats as this extension, the client reads it once: under this identifier when present, otherwise under the identifier where it found that server's settings. A count is never added across identifiers.
+- Which identifier names a request does not change what happens to it. A request that names this extension under any of its identifiers is about the same extension (Section 3), and is relayed, or kept by the server, on the same terms. A server that stops advertising an identifier keeps following the requests it relayed under that identifier until they close.
 - If the extension is later accepted as an official one, its identifier would become `io.modelcontextprotocol/change-requests`, and a server MAY advertise both during the move.
 
 A server that supports the extension advertises it in the `server/discover` response:
@@ -208,6 +212,7 @@ Normative requirements:
 **Requests about an extension itself.** A requester may hit a gap in the protocol rather than in the server: a field this extension lacks, a notice its client never shows, or an SDK that makes the extension hard to adopt. A request with `target.type` set to `extension` is about the extension that `name` identifies, for example `org.agentchangerequests/change-requests` with `component` set to `spec`, `server-sdk`, or `client-sdk`. The rules for such a request:
 
 - A server that implements this extension MUST accept `extension` targets on the same terms as any other request. It MUST NOT reject one because the server does not maintain that extension.
+- A request about how this server implements an extension, rather than about the extension itself, targets the server or the tool concerned, not `extension`, and stays with the server like any other request about it.
 - A server SHOULD relay such a request to the extension's maintainers when it has a way to, and SHOULD carry their answer back as an ordinary status change, so the requester learns the outcome through its own inbox (Section 7).
 - A relayed copy MUST NOT carry the principal or any other requester identity. It SHOULD carry only `kind`, `title`, `description`, `target`, `failureMode`, and `impact`, and MUST NOT carry `context` or acceptance tests unless the server's published policy says they are relayed. A server that relays MUST say so at `policyUri`.
 - An extension's specification SHOULD say where its maintainers accept relayed requests. That place SHOULD be a *maintainers' endpoint*: an MCP server that implements this extension with `anonymous` set to true. A server MUST NOT relay a request for an extension whose maintainers have named no such place.
@@ -552,7 +557,7 @@ A community extension needs no reference implementation in an official SDK. MCP'
 
 **What exists today.** The plan has three parts, and each now has a working prototype (MIT):
 
-1. **Server middleware.** [`@agent-change-requests/server`](packages/server) 0.20.0. One call, `installChangeRequests(server, options)`, adds the extension to any `McpServer`:
+1. **Server middleware.** [`@agent-change-requests/server`](packages/server) 0.21.0. One call, `installChangeRequests(server, options)`, adds the extension to any `McpServer`:
    - It advertises the Section 1 settings object under `capabilities.extensions`, under `extensionId` and any `extensionAliases` a server keeps while its clients move, in the `initialize` result and in its answer to `server/discover`. SDK 1.x has no `server/discover` of its own yet, so the middleware registers one, unless the server already answers it, that returns the SDK's protocol versions, every capability the server registered, its name and MCP's caching hints. It answers before `initialize` for a client on a protocol version the SDK speaks; a client on a newer one is told the versions it does speak and falls back to `initialize`.
    - It answers `changeRequests/submit`, `/get`, `/list`, `/withdraw`, `/confirm`, `/changes`, and `/scorecard`, with the error reasons in Section 10.
    - It stores requests in SQLite, with idempotency keys and a daily cap per principal. A Postgres store, a store that goes through a Supabase client, a store interface, and a conformance suite cover other databases.

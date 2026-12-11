@@ -152,6 +152,36 @@ describe("forwardPending", () => {
     expect(forwarded).toEqual(["A"]);
   });
 
+  it("keeps the cap slot when a sink fails without refusing, since it may have filed the request", async () => {
+    const { service } = makeService();
+    const sink = new ScriptedSink();
+    const relay = new UpstreamRelay({ service, sinks: { [EXT]: sink }, maxPerDay: 1 });
+    sink.down = true;
+    await service.submit("user_a", about(EXT, "A"));
+    expect(await relay.forwardPending()).toEqual([]);
+    sink.down = false;
+    // The slot the failed forward took is still in use, so the retry waits for the day.
+    expect(await relay.forwardPending()).toEqual([]);
+    expect(sink.forwarded).toEqual([]);
+  });
+
+  it("writes no relay key once the day's cap is used", async () => {
+    const { service } = makeService();
+    const sink = new ScriptedSink();
+    const relay = new UpstreamRelay({ service, sinks: { [EXT]: sink }, maxPerDay: 1 });
+    await service.submit("user_a", about(EXT, "A"));
+    expect(await relay.forwardPending()).toHaveLength(1);
+    const b = await service.submit("user_a", about(EXT, "B"));
+    let keys = 0;
+    const original = service.relayKeyFor.bind(service);
+    service.relayKeyFor = async (id: string) => {
+      keys += 1;
+      return original(id);
+    };
+    await expect(relay.forward(b.requestId)).rejects.toBeInstanceOf(RelayCapError);
+    expect(keys).toBe(0);
+  });
+
   it("does not spend the daily cap on forwards that failed", async () => {
     const { service } = makeService();
     const sink = new ScriptedSink();
@@ -412,7 +442,7 @@ describe("GitHubIssueSink", () => {
     expect(urls.some((u) => u.includes("/issues/99"))).toBe(false);
   });
 
-  it("keeps a duplicate open while the surviving issue is open, and declines one with no issue named", async () => {
+  it("keeps a duplicate open while the surviving issue is open, and declines one with no issue named or a loop", async () => {
     const open = fake({
       "/repos/o/r/issues/7": issue(7, "closed", "duplicate"),
       "/repos/o/r/issues/7/comments": [by("maint", "Duplicate of #3")],
@@ -432,7 +462,8 @@ describe("GitHubIssueSink", () => {
       "/repos/o/r/issues/3": issue(3, "closed", "duplicate"),
       "/repos/o/r/issues/3/comments": [by("maint", "Duplicate of #7")],
     });
-    expect(await loop.sink.poll("o/r#7")).toEqual({ state: "open" });
+    // A loop never ends in an answer: declined, as when no issue is named.
+    expect(await loop.sink.poll("o/r#7")).toMatchObject({ state: "declined" });
   });
 
   it("declines a duplicate of a pull request closed without merging, and ships one that merged", async () => {
@@ -503,6 +534,46 @@ describe("GitHubIssueSink", () => {
     expect(urls.some((u) => u.endsWith("/issues/3"))).toBe(false);
   });
 
+  it("follows the closer's latest reference, even when it names one it cannot follow", async () => {
+    const { sink, urls } = fake({
+      "/repos/o/r/issues/7": issue(7, "closed", "duplicate"),
+      "/repos/o/r/issues/7/comments": [by("maint", "Duplicate of #3"), by("maint", "Duplicate of other/repo#8")],
+      "/repos/o/r/issues/3": issue(3, "closed", "completed"),
+    });
+    expect(await sink.poll("o/r#7")).toMatchObject({ state: "declined" });
+    expect(urls.some((u) => u.endsWith("/issues/3"))).toBe(false);
+  });
+
+  it("does not follow an issue that was moved to another repository", async () => {
+    const { sink } = fake({
+      "/repos/o/r/issues/7": issue(7, "closed", "duplicate"),
+      "/repos/o/r/issues/7/comments": [by("maint", "Duplicate of #3")],
+      "/repos/o/r/issues/3": issue(3, "closed", "completed", { repository_url: "https://api.github.example/repos/x/y" }),
+    });
+    expect(await sink.poll("o/r#7")).toMatchObject({ state: "declined", url: "https://github.example/o/r/issues/7" });
+  });
+
+  it("asks for the pull request when the issue does not say whether it merged", async () => {
+    const { sink } = fake({
+      "/repos/o/r/issues/7": issue(7, "closed", "duplicate"),
+      "/repos/o/r/issues/7/comments": [by("maint", "Duplicate of #3")],
+      "/repos/o/r/issues/3": issue(3, "closed", null as never, { pull_request: {} }),
+      "/repos/o/r/pulls/3": { merged_at: "2026-01-20T00:00:00Z" },
+    });
+    expect(await sink.poll("o/r#7")).toMatchObject({ state: "shipped", at: "2026-01-20T00:00:00Z" });
+  });
+
+  it("declines a chain longer than it follows", async () => {
+    const routes: Record<string, unknown> = {};
+    for (const n of [1, 2, 3, 4, 5]) {
+      routes[`/repos/o/r/issues/${n}`] = issue(n, "closed", "duplicate");
+      routes[`/repos/o/r/issues/${n}/comments`] = [by("maint", `Duplicate of #${n + 1}`)];
+    }
+    routes["/repos/o/r/issues/6"] = issue(6, "closed", "completed");
+    const { sink } = fake(routes);
+    expect(await sink.poll("o/r#1")).toMatchObject({ state: "declined" });
+  });
+
   it("declines a duplicate of an issue that is not planned", async () => {
     const { sink } = fake({
       "/repos/o/r/issues/7": issue(7, "closed", "duplicate"),
@@ -511,5 +582,51 @@ describe("GitHubIssueSink", () => {
     });
     const state = await sink.poll("o/r#7");
     expect(state).toMatchObject({ state: "declined", url: "https://github.example/o/r/issues/3" });
+  });
+});
+
+describe("times and revisions from the maintainers", () => {
+  it("drops a ship time with no time zone, and never dates live after now", async () => {
+    const { service, advance, nowIso } = makeService();
+    let live = "";
+    const sink = new ChangeRequestsEndpointSink({
+      call: async (method) => {
+        if (method === "changeRequests/submit") return { requestId: "crq_up", ticket: "crt_x" };
+        return { status: "shipped", resolution: { availability: "all" }, stages: { live } };
+      },
+    });
+    const relay = new UpstreamRelay({ service, sinks: { [EXT]: sink }, now: () => new Date(nowIso()) });
+    const a = await service.submit("user_a", about(EXT, "A"));
+    await relay.forward(a.requestId);
+    advance(3_600_000);
+    live = nowIso().replace("Z", "");
+    advance(3_600_000);
+    await relay.sync();
+    expect((await service.recordOf(a.requestId)).stages.live).toBe(nowIso());
+  });
+
+  it("reads only the change requests extension's revision from an answer", async () => {
+    const sink = new ChangeRequestsEndpointSink({
+      call: async () => ({ status: "received", _meta: { "com.example/other": { specVersion: "2099.01.01" }, [EXT]: { specVersion: "2026.01.01" } } }),
+    });
+    await sink.poll("crq_up crt_x");
+    expect(sink.takeRevision()).toBe("2026.01.01");
+  });
+
+  it("reads the feed when an answer's time cannot be believed", async () => {
+    const { service } = makeService();
+    const asked: string[] = [];
+    const sink: UpstreamSink = {
+      forward: async () => ({ ref: "r" }),
+      poll: async () => ({ state: "open" }),
+      takeRevisionSeen: () => ({ revision: SPEC_VERSION, at: "not a time" }),
+      revisionsSince: async (since) => {
+        asked.push(since);
+        return [];
+      },
+    };
+    const relay = new UpstreamRelay({ service, sinks: { [EXT]: sink }, extensionId: EXT });
+    await relay.checkRevisions();
+    expect(asked).toEqual([SPEC_VERSION]);
   });
 });

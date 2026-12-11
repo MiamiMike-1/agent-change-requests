@@ -4,7 +4,7 @@
     {
       "version": "2026.12.11",
       "type": "changed",
-      "summary": "Moving identifiers (Section 1): an old vendor prefix may be kept with no deadline, or dropped when the operator chooses; don't add a prefix never used; recognize a client that advertises the extension's identifier even before advertising it; read a _meta value once across identifiers; the identifier a request names doesn't change whether it is relayed. Section 3: a request about the server's own implementation is not relayed. No method or field changes.",
+      "summary": "Moving identifiers (Section 1): an old vendor prefix may be kept with no deadline, or dropped when the operator chooses; don't add a prefix never used; a client advertises the identifier where it found the server's settings, and may add the extension's; it reads a _meta value once across identifiers; the identifier a request names doesn't change whether it is relayed. Section 3: a request about the server's own implementation targets the server. No method or field changes.",
       "changed": [
         {
           "type": "extension",

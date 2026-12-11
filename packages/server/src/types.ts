@@ -159,10 +159,13 @@ export type Evidence = (typeof EVIDENCE)[number];
 export const SPEC_VERSION = "2026.12.11";
 
 /**
- * The extension's own identifier (SEP section 1). A server recognizes a client that
- * advertises it even when the server advertises only its own vendor prefix.
+ * True for a name that means the change requests extension: any <prefix>/change-requests,
+ * or one of the bare names agents use for it. Case and surrounding space are ignored.
  */
-export const EXTENSION_ID = "org.agentchangerequests/change-requests";
+export function isChangeRequestsName(name: string): boolean {
+  const n = name.trim().toLowerCase();
+  return n.endsWith("/change-requests") || ["change-requests", "change_requests", "agent-change-requests", "agent change requests"].includes(n);
+}
 
 /**
  * Who controls a requester, relative to the server being scored (SEP section 13). The

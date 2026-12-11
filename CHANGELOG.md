@@ -6,16 +6,16 @@
 
 Answers the questions three servers raised while moving to `org.agentchangerequests/change-requests`. Clarifications; no method or field changes.
 
-- Section 1: keeping an old vendor prefix has no deadline or end condition, and a server may drop it whenever its operator chooses. A server should not start advertising a vendor prefix it never used. A server should recognize a client that advertises the extension's identifier, or any identifier the server advertises, even before the server advertises the extension's own; a client advertises the identifier it found the server's settings under, and may add the extension's. A client reads a `_meta` value once when it appears under several identifiers, never adding counts. Which identifier names a request does not change whether it is relayed, and a server keeps following requests it relayed under an identifier it dropped.
-- Section 3: a request about how a server implements an extension, rather than the extension, is the server's to answer, and a server should not relay it even when its target names the extension.
+- Section 1: keeping an old vendor prefix has no deadline or end condition, and a server may drop it whenever its operator chooses. A server should not start advertising a vendor prefix it never used. A client advertises the identifier under which it found the server's settings, and may add the extension's; a server recognizes a client under any identifier it advertises. A client reads a `_meta` value once when it appears under several identifiers, never adding counts. Which identifier names a request does not change whether it is relayed, and a server keeps following requests it relayed under an identifier it dropped.
+- Section 3: a request about how a server implements an extension, rather than the extension itself, targets the server or the tool concerned and stays with the server.
 
 **Server package 0.19.0**
 
-- `SPEC_VERSION` is `2026.12.11`. New export `EXTENSION_ID` (`org.agentchangerequests/change-requests`).
-- A client that advertises `EXTENSION_ID` counts as supporting the extension even when the server advertises only its own prefix.
-- `UpstreamRelay`: `sync()` and `confirmUpstream()` follow a request forwarded under a `.../change-requests` identifier that no longer has a sink through the sink for `extensionId`, when both are endpoints or both are mirrors. Dropping an old sink key no longer strands those requests.
+- `SPEC_VERSION` is `2026.12.11`.
+- `UpstreamRelay`: a request about the change requests extension goes out under `extensionId`'s sink whatever identifier it names, so every new link is recorded under one key and dropping an old identifier strands nothing. Before, one that named an identifier with its own sink was recorded under that identifier.
 - `UpstreamRelay`: a request marked `about: "app"` whose target names the change requests extension, under any identifier, is no longer relayed. Before, one that named an identifier with a sink was relayed whatever its `about`.
-- README: no deadline for `extensionAliases` and no new prefixes; the revision check keeps its state per identifier, so changing `extensionId` costs one extra feed read.
+- `about` is inferred as `spec` for every name the relay treats as the change requests extension (for example `change_requests` or "Agent Change Requests"), so the two agree.
+- README: no deadline for `extensionAliases` and no new prefixes; one sink key is enough; the revision check keeps its state per identifier, so changing `extensionId` costs one extra feed read.
 
 ## A community extension, with one identifier (December 10, 2026)
 

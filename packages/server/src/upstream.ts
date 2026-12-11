@@ -10,7 +10,7 @@ import { isTerminal } from "./lifecycle.js";
 import { LIMITS, pickImpact, pickTarget, stableJson } from "./validate.js";
 import { compareVersions } from "./versions.js";
 import type { ChangeRequestService } from "./service.js";
-import { SPEC_VERSION, countedUpstream } from "./types.js";
+import { SPEC_VERSION, isChangeRequestsName } from "./types.js";
 import type { ChangeEvent, ChangeRequestRecord, Evidence, Impact, Kind, Target, UpstreamLink } from "./types.js";
 
 /**
@@ -307,7 +307,7 @@ export class UpstreamRelay {
 
     for (const record of open) {
       const link = record.upstream as UpstreamLink;
-      const sink = this.sinkForLink(link);
+      const sink = this.sinks.get(link.extension);
       if (!sink) continue;
       report.checked += 1;
       try {
@@ -350,7 +350,7 @@ export class UpstreamRelay {
     const record = await this.service.recordOf(requestId).catch(() => undefined);
     const link = record?.upstream;
     if (!link) return false;
-    const sink = this.sinkForLink(link);
+    const sink = this.sinks.get(link.extension);
     if (!sink?.confirm) return false;
     const sent: UpstreamConfirmation = { outcome: confirmation.outcome };
     if (confirmation.evidence !== undefined) sent.evidence = confirmation.evidence;
@@ -501,36 +501,20 @@ export class UpstreamRelay {
     return link;
   }
 
-  /**
-   * The sink that follows a relayed request. A link recorded under an identifier for the
-   * change requests extension that no longer has a sink, such as a vendor prefix the server
-   * stopped advertising, is followed through the sink for extensionId, so dropping the old
-   * identifier strands nothing (SEP section 1). Only a link of the same kind falls back: an
-   * endpoint's ref goes to an endpoint sink, an issue tracker's to a mirror.
-   */
-  private sinkForLink(link: UpstreamLink): UpstreamSink | undefined {
-    const sink = this.sinks.get(link.extension);
-    if (sink) return sink;
-    if (this.extensionId === undefined || !isChangeRequestsName(link.extension)) return undefined;
-    const current = this.sinks.get(this.extensionId);
-    return current && Boolean(current.scored) === countedUpstream(link) ? current : undefined;
-  }
-
   /** The extension a request is about, if any. */
   private extensionFor(record: ChangeRequestRecord): string | undefined {
     const named = record.target?.type === "extension" ? record.target.name : undefined;
-    const alias = named === undefined || isChangeRequestsName(named);
-    // A request its requester marked as about this server's own implementation stays here,
-    // whichever identifier for the change requests extension it names (SEP sections 1 and 3).
-    // Other extensions keep their sinks: "app" is inferred for any of them.
-    if (record.about === "app" && alias) return undefined;
-    if (named !== undefined && this.sinks.has(named)) return named;
-    // Servers that implemented the change requests extension before it had one identifier
-    // advertise their own vendor prefix, so a request about it may name a prefix with no sink.
-    // Only that case falls back: a request that names some other extension stays with it,
-    // whatever the caller put in "about".
-    if (record.about === "spec" && alias) return this.extensionId;
-    return named;
+    const ours = named === undefined || isChangeRequestsName(named);
+    if (!ours) return named;
+    // The change requests extension, under whatever identifier the request names (SEP
+    // section 1). A request marked "app" is about this server's own implementation and
+    // stays here. Anything else about it goes out under extensionId, so every link is
+    // recorded under one key and dropping an old identifier strands nothing. Servers that
+    // implemented the extension before it had one identifier advertise their own vendor
+    // prefix, which is why other prefixes land here too.
+    if (record.about !== "spec") return undefined;
+    if (this.extensionId !== undefined && this.sinks.has(this.extensionId)) return this.extensionId;
+    return named !== undefined && this.sinks.has(named) ? named : this.extensionId;
   }
 }
 
@@ -837,10 +821,4 @@ export class GitHubIssueSink implements UpstreamSink {
     if (!res.ok) throw new Error(`GitHub ${method} ${path} failed with ${res.status}.`);
     return (await res.json()) as T;
   }
-}
-
-/** True for a name that means the change requests extension: any <prefix>/change-requests. */
-function isChangeRequestsName(name: string): boolean {
-  const n = name.trim().toLowerCase();
-  return n.endsWith("/change-requests") || ["change-requests", "change_requests", "agent-change-requests", "agent change requests"].includes(n);
 }

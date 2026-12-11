@@ -6,7 +6,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { LATEST_PROTOCOL_VERSION, ResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { EXTENSION_ID, SPEC_VERSION } from "../src/types.js";
+import { SPEC_VERSION } from "../src/types.js";
 import { describe, expect, it } from "vitest";
 import { installChangeRequests, type ChangeRequestsOptions } from "../src/middleware.js";
 import { request, shippedResolution } from "./helpers.js";
@@ -155,11 +155,6 @@ describe("installChangeRequests", () => {
     const old = await session({ extensionId: OWN, extensionAliases: [EXT] }, { extensions: { [EXT]: {} } });
     expect(old.clientSupports()).toBe(true);
     expect((await old.client.listTools()).tools.map((t) => t.name)).not.toContain("change_requests_submit");
-
-    // A server that has not moved still recognizes a client that advertises the extension's own identifier.
-    const unmoved = await session({ extensionId: EXT }, { extensions: { [EXTENSION_ID]: {} } });
-    expect(unmoved.clientSupports()).toBe(true);
-    expect(Object.keys((unmoved.client.getServerCapabilities() as any).extensions)).toEqual([EXT]);
   });
 
   it("publishes changeRequest.updated with the status object to the owning principal", async () => {

@@ -22,7 +22,7 @@ import { advertisedIds, noticeMeta, underEach } from "./notice.js";
 import { ANONYMOUS_PRINCIPAL, ChangeRequestService, type ServiceOptions } from "./service.js";
 import { SqliteStore } from "./sqlite.js";
 import type { ChangeRequestStore } from "./store.js";
-import { EXTENSION_ID, SPEC_VERSION, STATUSES, type Kind, type StatusObject } from "./types.js";
+import { SPEC_VERSION, STATUSES, type Kind, type StatusObject } from "./types.js";
 
 /** The per-request _meta key a client uses to advertise extensions (SEP section 1). */
 export const CLIENT_CAPABILITIES_META_KEY = "io.modelcontextprotocol/clientCapabilities";
@@ -113,10 +113,9 @@ export interface ChangeRequestsOptions extends Omit<ServiceOptions, "store"> {
   /**
    * Identifiers to keep advertising alongside extensionId while clients move, such as the
    * vendor prefix a server used before "org.agentchangerequests/change-requests" (SEP
-   * section 1). The settings object, the notice counts and specVersion appear under each.
-   * There is no deadline to drop one. Do not add a prefix the server never advertised.
-   * A relay follows requests forwarded under an old identifier through extensionId's sink,
-   * so it needs no sink under the old one (UpstreamRelay).
+   * section 1). The settings object, the notice counts and specVersion appear under each,
+   * and a client that advertises any of them counts as supporting the extension. There is
+   * no deadline to drop one. Do not add a prefix the server never advertised.
    */
   extensionAliases?: readonly string[];
   /** The authenticated user or account for a call, or null. Never a session id or an OAuth client id. */
@@ -218,10 +217,7 @@ export function installChangeRequests(server: McpServer, options: ChangeRequests
   if (options.policyUri) settings.policyUri = options.policyUri;
   if (options.changelogUri) settings.changelogUri = options.changelogUri;
 
-  // A client is recognized under any identifier this server advertises, and under the
-  // extension's own, which a client of revision 2026.12.11 or later may send to a server
-  // that has not moved yet (SEP section 1).
-  const ids = [...new Set([...advertisedIds(options), EXTENSION_ID])];
+  const ids = advertisedIds(options);
   low.registerCapabilities({ extensions: underEach(options, settings) } as never);
 
   const clientSupports = (call?: { _meta?: Record<string, unknown> }): boolean => {

@@ -30,7 +30,7 @@ It handles the parts every server needs the same way:
 | Auth | `getPrincipal(call)`: the user or account the server already authenticates. Return `null` when there is none. Never a session id, and never an OAuth client id, which every user of that client shares. |
 | Notify | `onEvent(event)`: called on every submit, status change, stage, confirmation, and withdrawal. Use it to tell whoever builds changes, or to publish MCP Events. |
 | Build side | Call `transition()` when a request is triaged, planned, built, shipped, or declined, and `recordStage()` when it is approved, gets a pull request, merges, publishes, and goes live. Call `publishChange()` for every change a caller can observe, asked for or not. A CI or release script is the natural place. |
-| Settings | `appName`, `extensionId` (the identifier to advertise; the extension's own is `org.agentchangerequests/change-requests`, and examples here use `com.example/change-requests`), `extensionAliases` (identifiers to keep advertising while clients move, such as a vendor prefix used before; there is no deadline to drop one, and SEP section 1 asks you not to add a prefix you never advertised). A client that advertises `org.agentchangerequests/change-requests` (`EXTENSION_ID`) is recognized even when the server advertises only its own prefix, accepted `kinds`, and `dailyCap`. |
+| Settings | `appName`, `extensionId` (the identifier to advertise; the extension's own is `org.agentchangerequests/change-requests`, and examples here use `com.example/change-requests`), `extensionAliases` (identifiers to keep advertising alongside, such as a vendor prefix used before; there is no deadline to drop one, and SEP section 1 asks you not to add a prefix you never advertised), accepted `kinds`, and `dailyCap`. |
 
 ## Quick start: the protocol middleware
 
@@ -188,9 +188,10 @@ const relay = new UpstreamRelay({
   // serverName: "Example MCP",
 });
 relay.attach(); // forwards each new spec request after submit answers
-// Changing extensionId later? Rename the sink's key with it. sync() and confirmUpstream()
-// follow a request forwarded under an old .../change-requests identifier through the sink
-// for extensionId, as long as both are endpoints (or both mirrors), so no old key is needed.
+// A request about this extension goes out under extensionId whatever identifier it names,
+// so one sink key is enough. Changing extensionId later? Requests forwarded before 0.19.0
+// may be recorded under another key: keep that key too, pointed at the same endpoint,
+// while they are open. sync() and confirmUpstream() find a request by the key it went out under.
 
 // On a schedule: retry what could not be sent, then read the answers.
 // Shipped upstream -> shipped here, declined upstream -> declined here.

@@ -592,16 +592,18 @@ export class UpstreamRelay {
     const extension = this.extensionFor(record);
     const sink = extension === undefined ? undefined : this.sinks.get(extension);
     if (isTerminal(record.status) || extension === undefined || !sink) return null;
+    // The name goes only to a maintainers' endpoint, which must keep it to the maintainers
+    // (SEP section 3). Any other sink may publish what it is given.
+    const copy = upstreamRequest(record, sink.scored === true ? this.serverName : undefined);
+    copy.key = await this.service.relayKeyFor(requestId);
+    // The cap is checked and the slot taken together, with no await between, so forwards of
+    // different requests running at once cannot all pass the check. A local failure before
+    // this point costs no slot.
     const nowMs = this.now().getTime();
     this.sentAt = this.sentAt.filter((t) => nowMs - t < 24 * 60 * 60 * 1000);
     if (this.maxPerDay > 0 && this.sentAt.length >= this.maxPerDay) {
       throw new RelayCapError(`The relay forwards at most ${this.maxPerDay} requests a day.`);
     }
-    // The name goes only to a maintainers' endpoint, which must keep it to the maintainers
-    // (SEP section 3). Any other sink may publish what it is given.
-    const copy = upstreamRequest(record, sink.scored === true ? this.serverName : undefined);
-    copy.key = await this.service.relayKeyFor(requestId);
-    // The slot is taken only now, so a local failure before this point costs none.
     this.sentAt.push(nowMs);
     let sent: { ref: string; url?: string };
     try {

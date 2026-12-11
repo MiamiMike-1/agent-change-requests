@@ -167,6 +167,17 @@ describe("forwardPending", () => {
     expect(sink.tried).toEqual(["Refused"]);
   });
 
+  it("holds the daily cap when forwards of different requests run at once", async () => {
+    const { service } = makeService();
+    const sink = new ScriptedSink();
+    const relay = new UpstreamRelay({ service, sinks: { [EXT]: sink }, maxPerDay: 1 });
+    const ids = [];
+    for (const t of ["A", "B", "C"]) ids.push((await service.submit("user_a", about(EXT, t))).requestId);
+    const results = await Promise.allSettled(ids.map((id) => relay.forward(id)));
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(sink.forwarded).toHaveLength(1);
+  });
+
   it("stops the whole run at the daily cap", async () => {
     const { service } = makeService();
     const a = new ScriptedSink();

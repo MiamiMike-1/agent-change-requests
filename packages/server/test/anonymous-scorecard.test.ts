@@ -1,0 +1,137 @@
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
+import { describe, expect, it, vi } from "vitest";
+import { anonymousScorecard } from "../src/fetch.js";
+import { installChangeRequests } from "../src/middleware.js";
+import { ChangeRequestService } from "../src/service.js";
+import { MemoryStore } from "../src/store.js";
+
+const EXT = "com.example/change-requests";
+const URL_ = "https://app.example.com/mcp";
+const HEADERS = { "content-type": "application/json", accept: "application/json, text/event-stream" };
+const CALL = { jsonrpc: "2.0", id: 7, method: "changeRequests/scorecard", params: {} };
+
+const req = (body: unknown, headers: Record<string, string> = {}, method = "POST") =>
+  new Request(URL_, { method, headers: { ...HEADERS, ...headers }, ...(method === "POST" ? { body: typeof body === "string" ? body : JSON.stringify(body) } : {}) });
+
+async function withRequests(n = 2) {
+  const service = new ChangeRequestService({ store: new MemoryStore(), anonymous: true });
+  for (let i = 0; i < n; i++) {
+    await service.submit(`user-${i}`, { kind: "friction", title: `t${i}`, description: "d", idempotencyKey: `k${i}` } as never);
+  }
+  return service;
+}
+
+/** The host's own signed-in route, for comparing answers. */
+async function signedInRoute(service: ChangeRequestService, request: Request, principal: string | null) {
+  const server = new McpServer({ name: "Example MCP", version: "1.0.0" });
+  installChangeRequests(server, { appName: "Example MCP", extensionId: EXT, service, getPrincipal: () => principal, legacyTools: false });
+  const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+  await server.connect(transport);
+  return transport.handleRequest(request);
+}
+
+describe("anonymousScorecard", () => {
+  it("answers the scorecard with no credential, the same as the host's own route", async () => {
+    const service = await withRequests();
+    const scorecard = anonymousScorecard({ service, appName: "Example MCP", extensionId: EXT, cacheMs: 0 });
+    const res = await scorecard(req(CALL));
+    expect(res?.status).toBe(200);
+    const body = (await res!.json()) as { id: number; result: Record<string, unknown> };
+    expect(body.id).toBe(7);
+    expect(body.result).toMatchObject({ requests: 2, principals: 2 });
+    expect((body.result._meta as Record<string, { specVersion: string }>)[EXT]!.specVersion).toBeTypeOf("string");
+
+    const own = (await (await signedInRoute(service, req(CALL), null)).json()) as { result: Record<string, unknown> };
+    expect({ ...body.result, asOf: undefined }).toEqual({ ...own.result, asOf: undefined });
+  });
+
+  it("puts _meta under every advertised identifier", async () => {
+    const service = await withRequests(1);
+    const old = "com.example-old/change-requests";
+    const scorecard = anonymousScorecard({ service, appName: "Example MCP", extensionId: EXT, extensionAliases: [old] });
+    const body = (await (await scorecard(req(CALL)))!.json()) as { result: { _meta: Record<string, unknown> } };
+    expect(Object.keys(body.result._meta).sort()).toEqual([EXT, old].sort());
+  });
+
+  it("returns null for anything else and leaves the body for the host", async () => {
+    const service = await withRequests(1);
+    const scorecard = anonymousScorecard({ service, appName: "Example MCP", extensionId: EXT });
+    const cases: Request[] = [
+      req({ ...CALL, method: "tools/list" }),
+      req({ jsonrpc: "2.0", method: "changeRequests/scorecard" }), // a notification
+      req([CALL]), // a batch
+      req("not json"),
+      req(null, {}, "GET"),
+      req(CALL, { authorization: "Bearer abc" }),
+    ];
+    for (const r of cases) {
+      expect(await scorecard(r)).toBeNull();
+      if (r.method === "POST") expect(await r.text()).not.toBe("");
+    }
+  });
+
+  it("answers a signed-in request too when includeSignedIn is set", async () => {
+    const service = await withRequests(1);
+    const scorecard = anonymousScorecard({ service, appName: "Example MCP", extensionId: EXT, includeSignedIn: true });
+    const res = await scorecard(req(CALL, { authorization: "Bearer abc" }));
+    expect(res?.status).toBe(200);
+  });
+
+  it("passes on a body over the cap, declared or not", async () => {
+    const service = await withRequests(1);
+    const scorecard = anonymousScorecard({ service, appName: "Example MCP", extensionId: EXT, maxBodyBytes: 64 });
+    const padded = { ...CALL, params: { pad: "x".repeat(200) } };
+    expect(await scorecard(req(padded))).toBeNull();
+    const stream = new ReadableStream({
+      start(c) {
+        c.enqueue(new TextEncoder().encode(JSON.stringify(padded)));
+        c.close();
+      },
+    });
+    const undeclared = new Request(URL_, { method: "POST", headers: HEADERS, body: stream, duplex: "half" } as RequestInit);
+    expect(await scorecard(undeclared)).toBeNull();
+    expect((await undeclared.text()).length).toBeGreaterThan(64);
+  });
+
+  it("checks headers and params the way the SDK transport does", async () => {
+    const service = await withRequests(1);
+    const scorecard = anonymousScorecard({ service, appName: "Example MCP", extensionId: EXT });
+    expect((await scorecard(req(CALL, { "mcp-protocol-version": "1999-01-01" })))?.status).toBe(400);
+    expect((await scorecard(req(CALL, { accept: "text/html" })))?.status).toBe(406);
+    const bad = (await (await scorecard(req({ ...CALL, params: "x" })))!.json()) as { error?: { code: number } };
+    expect(bad.error?.code).toBeTypeOf("number");
+  });
+
+  it("reuses one answer for cacheMs, then computes it again", async () => {
+    const service = await withRequests(1);
+    let t = 1_000_000;
+    const spy = vi.spyOn(service, "serverScorecard");
+    const scorecard = anonymousScorecard({ service, appName: "Example MCP", extensionId: EXT, cacheMs: 1000, now: () => t });
+    await scorecard(req(CALL));
+    await scorecard(req(CALL));
+    expect(spy).toHaveBeenCalledTimes(1);
+    t += 1000;
+    await scorecard(req(CALL));
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not keep a failed read", async () => {
+    const service = await withRequests(1);
+    const spy = vi.spyOn(service, "serverScorecard").mockRejectedValueOnce(new Error("store down"));
+    const scorecard = anonymousScorecard({ service, appName: "Example MCP", extensionId: EXT });
+    const failed = (await (await scorecard(req(CALL)))!.json()) as { error?: unknown };
+    expect(failed.error).toBeDefined();
+    const ok = (await (await scorecard(req(CALL)))!.json()) as { result?: { requests: number } };
+    expect(ok.result?.requests).toBe(1);
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  it("never looks at who the caller is", async () => {
+    const service = await withRequests(1);
+    const notices = vi.spyOn(service, "notices");
+    const scorecard = anonymousScorecard({ service, appName: "Example MCP", extensionId: EXT, includeSignedIn: true });
+    await scorecard(req(CALL, { authorization: "Bearer abc" }));
+    expect(notices.mock.calls.every(([p]) => p === null)).toBe(true);
+  });
+});

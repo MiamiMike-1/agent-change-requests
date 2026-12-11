@@ -109,3 +109,142 @@ export function changeRequestsFetchHandler(options: ChangeRequestsFetchOptions):
   };
   return { handler, service };
 }
+
+export interface AnonymousScorecardOptions
+  extends Pick<ChangeRequestsOptions, "appName" | "extensionId" | "extensionAliases" | "policyUri" | "changelogUri"> {
+  /** The service the host's own MCP route uses, so both answer from the same requests. */
+  service: ChangeRequestService;
+  /** The largest request body this route reads, in bytes. Default 65536. A larger one is passed to the host. */
+  maxBodyBytes?: number;
+  /**
+   * How long one computed answer is reused, in milliseconds, so that anonymous traffic
+   * does not cost a store read per call. Default 60000. 0 computes it on every call.
+   * The answer's asOf says when it was computed (SEP section 13).
+   */
+  cacheMs?: number;
+  /**
+   * Also answer requests that carry an Authorization header. Default false: those go to
+   * the host's own route, which knows the caller and adds their notice counts.
+   */
+  includeSignedIn?: boolean;
+  now?: () => number;
+}
+
+const SCORECARD_METHOD = "changeRequests/scorecard";
+
+/** Reads at most limit bytes of a copy of the body, leaving the original unread. Undefined when larger. */
+async function peekBody(request: Request, limit: number): Promise<Uint8Array | undefined> {
+  const reader = request.clone().body?.getReader();
+  if (!reader) return new Uint8Array();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit) {
+        // Not awaited: a cancelled copy settles only once the host's own copy is read or cancelled too.
+        reader.cancel().catch(() => undefined);
+        return undefined;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const body = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return body;
+}
+
+/** True when the body is one JSON-RPC request (not a batch, not a notification) for the scorecard. */
+function isScorecardCall(body: Uint8Array): boolean {
+  let message: unknown;
+  try {
+    message = JSON.parse(new TextDecoder().decode(body));
+  } catch {
+    return false;
+  }
+  if (typeof message !== "object" || message === null || Array.isArray(message)) return false;
+  const m = message as Record<string, unknown>;
+  return m.method === SCORECARD_METHOD && (typeof m.id === "string" || typeof m.id === "number");
+}
+
+/**
+ * Answers changeRequests/scorecard for a server whose MCP endpoint signs in every caller.
+ * SEP section 13 says the method needs no principal and a server SHOULD answer anonymous
+ * callers; call the returned function first, before the credential check:
+ *
+ *   const scorecard = anonymousScorecard({ service, appName, extensionId });
+ *   const answered = await scorecard(request);
+ *   if (answered) return answered;
+ *   // ...the credential check, then the MCP route as before.
+ *
+ * It answers only a POST whose body is one JSON-RPC request for that method, with no
+ * Authorization header unless includeSignedIn is set, and returns null for everything else,
+ * leaving the request unread for the host. The answer comes from the same middleware and
+ * transport as the host's MCP route, so headers, params and _meta are checked and filled
+ * in the same way; the caller is treated as anonymous, so it carries no inbox counts.
+ * One answer is computed per cacheMs and shared. Rate limits are the host's to add, as
+ * for any open route.
+ */
+export function anonymousScorecard(options: AnonymousScorecardOptions): (request: Request) => Promise<Response | null> {
+  const { service, maxBodyBytes = 65_536, includeSignedIn = false, now = Date.now } = options;
+  const cacheMs = typeof options.cacheMs === "number" && Number.isFinite(options.cacheMs) && options.cacheMs >= 0 ? options.cacheMs : 60_000;
+
+  type Computed = { scorecard: Awaited<ReturnType<ChangeRequestService["serverScorecard"]>>; notices: Awaited<ReturnType<ChangeRequestService["notices"]>> };
+  let cached: { at: number; value: Promise<Computed> } | undefined;
+  const compute = (): Promise<Computed> => {
+    const t = now();
+    if (cached && cacheMs > 0 && t - cached.at < cacheMs) return cached.value;
+    const value = (async () => ({ scorecard: await service.serverScorecard(), notices: await service.notices(null) }))();
+    cached = { at: t, value };
+    // A failure is not reused: the next call tries again.
+    value.catch(() => {
+      if (cached?.value === value) cached = undefined;
+    });
+    return value;
+  };
+  // The service the middleware sees: the same one, with the two anonymous reads shared.
+  const view = Object.create(service) as ChangeRequestService;
+  view.serverScorecard = async () => structuredClone((await compute()).scorecard);
+  view.notices = async (principal) => (principal == null ? { ...(await compute()).notices } : service.notices(principal));
+
+  const install: ChangeRequestsOptions = {
+    appName: options.appName,
+    extensionId: options.extensionId,
+    service: view,
+    getPrincipal: () => null,
+    legacyTools: false,
+    noticeOnAllTools: false,
+    discover: false,
+  };
+  if (options.extensionAliases?.length) install.extensionAliases = options.extensionAliases;
+  if (options.policyUri) install.policyUri = options.policyUri;
+  if (options.changelogUri) install.changelogUri = options.changelogUri;
+
+  return async (incoming) => {
+    if (incoming.method !== "POST" || incoming.bodyUsed) return null;
+    if (!includeSignedIn && incoming.headers.has("authorization")) return null;
+    const declared = Number(incoming.headers.get("content-length") ?? 0);
+    if (declared > maxBodyBytes) return null;
+    const body = await peekBody(incoming, maxBodyBytes);
+    if (!body || !isScorecardCall(body)) return null;
+
+    const request = new Request(incoming.url, { method: "POST", headers: incoming.headers, body: body.buffer as ArrayBuffer });
+    const server = new McpServer({ name: options.appName, version: "1.0.0" });
+    installChangeRequests(server, install);
+    const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+    await server.connect(transport);
+    try {
+      return await transport.handleRequest(request);
+    } finally {
+      await server.close().catch(() => undefined);
+    }
+  };
+}

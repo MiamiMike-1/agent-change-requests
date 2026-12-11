@@ -62,6 +62,8 @@ export {
   UpstreamRelay,
   GitHubIssueSink,
   ChangeRequestsEndpointSink,
+  UpstreamRejectedError,
+  RelayCapError,
   issueBody,
   upstreamRequest,
   wrapSink,

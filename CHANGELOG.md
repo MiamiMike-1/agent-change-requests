@@ -1,5 +1,24 @@
 # Changelog
 
+## A relay that keeps going (December 11, 2026)
+
+**Server package 0.22.0**
+
+No change to the SEP or to `SPEC_VERSION`. One breaking change: `GitHubIssueSink` needs `apiBase`.
+
+- `UpstreamRelay.forwardPending()` no longer stops at the first failure. A request a sink refuses for good is reported through `onError`, skipped for the life of the relay, and the next one is tried. A sink that fails any other way is left alone for the rest of the run while other sinks go on. Only the daily cap stops the whole run.
+- New `UpstreamRejectedError`, for a sink to say it refused this one request, and `RelayCapError`, thrown when the daily cap is reached. `ChangeRequestsEndpointSink` throws `UpstreamRejectedError` when the endpoint answers `invalid_params`, `kind_unsupported` or `tests_unsupported`; `rate_limited` and transport errors still mean the endpoint is down for now.
+- `GitHubIssueSink` needs `apiBase`, such as `https://api.github.com`, so the operator names the host the request text and token go to. Before, it defaulted to the public API.
+- `GitHubIssueSink` follows an issue closed as a duplicate to the issue a maintainer (owner, member or collaborator) named in a "Duplicate of #N" comment, and gives the request that issue's outcome. While none can be found, or that issue is still open, the request stays open. Before, a duplicate was declined.
+- `ChangeRequestsEndpointSink` returns the time the change went live on the endpoint (`stages.live`), and `UpstreamRelay.sync()` dates the local `live` stage with it. A sink's time earlier than the request, later than now, or not a time is dropped, and the stage is dated when the relay saw the answer.
+- The revision check: `ChangeRequestsEndpointSink` no longer takes a revision from its own feed read, and forgets one it saw more than `revisionFreshForMs` ago (default one hour), so an old answer is never a fresh sign that the maintainers have not moved. `checkRevisions({ force: true })` reads the feed even when an answer said they have not.
+- The `change_requests_submit` tool says a retry must send the same fields, and a change needs a new key.
+
+**Upgrading from 0.21**
+
+- Add `apiBase` to every `GitHubIssueSink`. For github.com it is `https://api.github.com`.
+- A sink of your own that wants a refused request skipped, rather than holding back its other requests for the run, throws `UpstreamRejectedError`.
+
 ## The scorecard before sign-in, hardened (December 11, 2026)
 
 **Server package 0.21.1**

@@ -308,7 +308,7 @@ describe("GitHubIssueSink", () => {
       calls.push({ url, init });
       return new Response(JSON.stringify(replies.shift()), { status: 200 });
     }) as unknown as typeof fetch;
-    const sink = new GitHubIssueSink({ repo: "o/r", token: "t", fetch: fakeFetch });
+    const sink = new GitHubIssueSink({ repo: "o/r", token: "t", apiBase: "https://api.github.com", fetch: fakeFetch });
 
     const sent = await sink.forward({
       requestId: "crq_1",

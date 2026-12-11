@@ -124,6 +124,34 @@ describe("forwardPending", () => {
     expect(sink.forwarded).toHaveLength(1);
   });
 
+  it("stops the run on an unrecorded forward even when attach() started it", async () => {
+    const { service, advance } = makeService();
+    const forwarded: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const sink: UpstreamSink = {
+      forward: async (req) => {
+        if (req.title === "A") await gate;
+        forwarded.push(req.title);
+        return { ref: `ref-${req.title}` };
+      },
+      poll: async () => ({ state: "open" }),
+    };
+    const relay = new UpstreamRelay({ service, sinks: { [EXT]: sink } });
+    service.setUpstream = async () => { throw new Error("store read-only"); };
+    const stop = relay.attach();
+    await service.submit("user_a", about(EXT, "A"));
+    stop();
+    advance(60_000);
+    await service.submit("user_a", about(EXT, "B"));
+    // attach()'s forward of A is waiting at the sink when forwardPending() joins it.
+    const run = relay.forwardPending();
+    await new Promise((r) => setTimeout(r, 0));
+    release();
+    expect(await run).toEqual([]);
+    expect(forwarded).toEqual(["A"]);
+  });
+
   it("does not spend the daily cap on forwards that failed", async () => {
     const { service } = makeService();
     const sink = new ScriptedSink();

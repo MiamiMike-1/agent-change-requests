@@ -303,10 +303,23 @@ export class UpstreamRelay {
   /** Requests a sink refused, with when. forwardPending() leaves them for a day. */
   private readonly rejected = new Map<string, number>();
 
-  /** Requests whose last forward failed inside sink.forward, as opposed to here. */
-  private readonly sinkFailed = new Set<string>();
-  /** Requests that reached the sink but whose link could not be stored. */
-  private readonly recordFailed = new Set<string>();
+  /**
+   * Where a forward failed, carried with the error itself, so every caller waiting on the
+   * same forward (attach() and forwardPending() can share one) reads the same answer.
+   * "sink": inside sink.forward. "record": the sink took it, but the link was not stored.
+   */
+  private readonly failedAt = new WeakMap<object, "sink" | "record">();
+
+  /** Marks an error with where it happened, wrapping a thrown value that is not an object. */
+  private mark(error: unknown, where: "sink" | "record"): unknown {
+    const marked = typeof error === "object" && error !== null ? error : new Error(String(error));
+    this.failedAt.set(marked, where);
+    return marked;
+  }
+
+  private failedWhere(error: unknown): "sink" | "record" | undefined {
+    return typeof error === "object" && error !== null ? this.failedAt.get(error) : undefined;
+  }
 
   /** onError, which must not stop the run if it throws. */
   private report(error: unknown, requestId: string): void {
@@ -355,8 +368,6 @@ export class UpstreamRelay {
     return this.service.subscribe((event: ChangeEvent) => {
       if (event.type !== "submitted") return;
       void this.forward(event.requestId).catch((error) => {
-        this.sinkFailed.delete(event.requestId);
-        this.recordFailed.delete(event.requestId);
         if (error instanceof UpstreamRejectedError) this.rejected.set(event.requestId, this.now().getTime());
         this.report(error, event.requestId);
       });
@@ -573,8 +584,9 @@ export class UpstreamRelay {
         if (await this.forward(record.requestId)) forwarded.push(record.requestId);
         if (sink) refusals.delete(sink);
       } catch (error) {
-        const fromSink = this.sinkFailed.delete(record.requestId);
-        const unrecorded = this.recordFailed.delete(record.requestId);
+        const where = this.failedWhere(error);
+        const fromSink = where === "sink";
+        const unrecorded = where === "record";
         if (error instanceof UpstreamRejectedError) {
           this.rejected.set(record.requestId, this.now().getTime());
           const inARow = (sink ? refusals.get(sink) ?? 0 : 0) + 1;
@@ -620,8 +632,8 @@ export class UpstreamRelay {
       // or a sink that is down cannot use up the day's forwards.
       const slot = this.sentAt.lastIndexOf(nowMs);
       if (slot >= 0) this.sentAt.splice(slot, 1);
-      if (!(error instanceof UpstreamRejectedError)) this.sinkFailed.add(requestId);
-      throw error;
+      if (error instanceof UpstreamRejectedError) throw error;
+      throw this.mark(error, "sink");
     }
     // A sink that does not say whether its place keeps a scorecard leaves the link without
     // an answer, and the scorecard then goes by the shape of the ref (see countedUpstream).
@@ -631,8 +643,7 @@ export class UpstreamRelay {
     try {
       await this.service.setUpstream(requestId, link);
     } catch (error) {
-      this.recordFailed.add(requestId);
-      throw error;
+      throw this.mark(error, "record");
     }
 
     // Tell the requester where it went. Only a received request moves; if a builder

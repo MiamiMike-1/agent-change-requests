@@ -64,6 +64,10 @@ describe("anonymousScorecard", () => {
       req("not json"),
       req(null, {}, "GET"),
       req(CALL, { authorization: "Bearer abc" }),
+      req(CALL, { "content-type": "text/plain" }),
+      req({ ...CALL, jsonrpc: "1.0" }),
+      req({ ...CALL, id: 1.5 }),
+      req({ ...CALL, result: {} }),
     ];
     for (const r of cases) {
       expect(await scorecard(r)).toBeNull();
@@ -114,17 +118,23 @@ describe("anonymousScorecard", () => {
     t += 1000;
     await scorecard(req(CALL));
     expect(spy).toHaveBeenCalledTimes(2);
+    // A clock that steps back does not keep the old answer forever.
+    t -= 10_000_000;
+    await scorecard(req(CALL));
+    expect(spy).toHaveBeenCalledTimes(3);
   });
 
-  it("does not keep a failed read", async () => {
+  it("does not keep a failed read, and never sends its reason", async () => {
     const service = await withRequests(1);
     const spy = vi.spyOn(service, "serverScorecard").mockRejectedValueOnce(new Error("store down"));
-    const scorecard = anonymousScorecard({ service, appName: "Example MCP", extensionId: EXT });
-    const failed = (await (await scorecard(req(CALL)))!.json()) as { error?: unknown };
-    expect(failed.error).toBeDefined();
+    const seen: unknown[] = [];
+    const scorecard = anonymousScorecard({ service, appName: "Example MCP", extensionId: EXT, onError: (e) => seen.push(e) });
+    const failed = (await (await scorecard(req(CALL)))!.json()) as { error?: { message: string } };
+    expect(failed.error?.message).not.toContain("store down");
     const ok = (await (await scorecard(req(CALL)))!.json()) as { result?: { requests: number } };
     expect(ok.result?.requests).toBe(1);
     expect(spy).toHaveBeenCalledTimes(2);
+    expect(String(seen[0])).toContain("store down");
   });
 
   it("never looks at who the caller is", async () => {

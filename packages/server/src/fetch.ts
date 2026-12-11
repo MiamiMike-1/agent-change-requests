@@ -6,6 +6,7 @@
  * It answers POST only: GET and DELETE get 405.
  */
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpError } from "@modelcontextprotocol/sdk/types.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { installChangeRequests, type ChangeRequestsOptions, type InstalledChangeRequests } from "./middleware.js";
 import { ChangeRequestService } from "./service.js";
@@ -127,6 +128,8 @@ export interface AnonymousScorecardOptions
    * the host's own route, which knows the caller and adds their notice counts.
    */
   includeSignedIn?: boolean;
+  /** Told why the scorecard could not be computed. The reason never goes in the answer, since anyone can ask. */
+  onError?: (error: unknown) => void;
   now?: () => number;
 }
 
@@ -172,7 +175,8 @@ function isScorecardCall(body: Uint8Array): boolean {
   }
   if (typeof message !== "object" || message === null || Array.isArray(message)) return false;
   const m = message as Record<string, unknown>;
-  return m.method === SCORECARD_METHOD && (typeof m.id === "string" || typeof m.id === "number");
+  const keysOk = Object.keys(m).every((k) => k === "jsonrpc" || k === "id" || k === "method" || k === "params");
+  return keysOk && m.jsonrpc === "2.0" && m.method === SCORECARD_METHOD && (typeof m.id === "string" || Number.isSafeInteger(m.id));
 }
 
 /**
@@ -201,8 +205,20 @@ export function anonymousScorecard(options: AnonymousScorecardOptions): (request
   let cached: { at: number; value: Promise<Computed> } | undefined;
   const compute = (): Promise<Computed> => {
     const t = now();
-    if (cached && cacheMs > 0 && t - cached.at < cacheMs) return cached.value;
-    const value = (async () => ({ scorecard: await service.serverScorecard(), notices: await service.notices(null) }))();
+    if (cached && cacheMs > 0 && t >= cached.at && t - cached.at < cacheMs) return cached.value;
+    const value = (async () => {
+      try {
+        return { scorecard: await service.serverScorecard(), notices: await service.notices(null) };
+      } catch (error) {
+        try {
+          options.onError?.(error);
+        } catch {
+          // A failing logger must not change the answer.
+        }
+        // A store's error text can name hosts or accounts: anyone can call this route.
+        throw new McpError(-32603, "The scorecard is not available right now.");
+      }
+    })();
     cached = { at: t, value };
     // A failure is not reused: the next call tries again.
     value.catch(() => {
@@ -231,6 +247,9 @@ export function anonymousScorecard(options: AnonymousScorecardOptions): (request
   return async (incoming) => {
     if (incoming.method !== "POST" || incoming.bodyUsed) return null;
     if (!includeSignedIn && incoming.headers.has("authorization")) return null;
+    // Only a JSON body can be a scorecard call; anything else goes to the host unread.
+    const type = incoming.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
+    if (type !== "application/json") return null;
     const declared = Number(incoming.headers.get("content-length") ?? 0);
     if (declared > maxBodyBytes) return null;
     const body = await peekBody(incoming, maxBodyBytes);
@@ -238,9 +257,20 @@ export function anonymousScorecard(options: AnonymousScorecardOptions): (request
 
     const request = new Request(incoming.url, { method: "POST", headers: incoming.headers, body: body.buffer as ArrayBuffer });
     const server = new McpServer({ name: options.appName, version: "1.0.0" });
-    installChangeRequests(server, install);
     const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
-    await server.connect(transport);
+    try {
+      installChangeRequests(server, install);
+      await server.connect(transport);
+    } catch (error) {
+      // The route could not be built, for example from a service the view cannot stand in
+      // for: leave the request to the host rather than fail it here.
+      try {
+        options.onError?.(error);
+      } catch {
+        // ignored
+      }
+      return null;
+    }
     try {
       return await transport.handleRequest(request);
     } finally {

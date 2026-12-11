@@ -151,7 +151,9 @@ export interface UpstreamRelayOptions {
    * The identifier this server uses for the change requests extension. When set, a
    * request marked about "spec" goes to that extension's sink even when it names no
    * extension target (for example one that targets a change_requests tool), or names
-   * the change requests extension under another vendor's prefix.
+   * the change requests extension under another vendor's prefix. New requests about the
+   * extension go only to that sink; a sink under another identifier for it only follows
+   * requests already forwarded under that identifier.
    */
   extensionId?: string;
   /**
@@ -512,9 +514,11 @@ export class UpstreamRelay {
     // recorded under one key and dropping an old identifier strands nothing. Servers that
     // implemented the extension before it had one identifier advertise their own vendor
     // prefix, which is why other prefixes land here too.
+    // With extensionId set, the name a request uses never picks the sink: a sink kept under
+    // an old identifier only follows the links already recorded under it (sync).
     if (record.about !== "spec") return undefined;
-    if (this.extensionId !== undefined && this.sinks.has(this.extensionId)) return this.extensionId;
-    return named !== undefined && this.sinks.has(named) ? named : this.extensionId;
+    if (this.extensionId !== undefined) return this.extensionId;
+    return named;
   }
 }
 

@@ -157,6 +157,19 @@ describe("anonymous retries", () => {
     expect(await service.submit(null, { ...base, target: { type: "tool", name: "list_invoices" }, relayedBy: "Example MCP" })).toMatchObject({ ticket: filed.ticket, replayed: true });
   });
 
+  it("replays a retry that leaves out about, even when this version would infer it differently", async () => {
+    const { service, store } = makeService({ anonymous: true });
+    const filed = request({ idempotencyKey: "older", target: { type: "extension", name: "Agent Change Requests" } });
+    const first = await service.submit(null, filed);
+    // An earlier version stored this one as about the app; this one infers spec.
+    const stored = await service.recordOf(first.requestId);
+    expect(stored.about).toBe("spec");
+    expect(await store.update({ ...stored, about: "app", revision: stored.revision + 1 }, stored.revision)).toBe(true);
+    expect(await service.submit(null, filed)).toMatchObject({ ticket: first.ticket, replayed: true });
+    // An about the caller does send still has to match.
+    expect(await reason(service.submit(null, { ...filed, about: "spec" }))).toBe("invalid_params");
+  });
+
   it("checks a retry that loses a race to store the same key, too", async () => {
     const { service, store } = makeService({ anonymous: true });
     const first = await service.submit(null, request({ idempotencyKey: "raced" }));

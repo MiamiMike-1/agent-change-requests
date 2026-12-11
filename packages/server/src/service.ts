@@ -355,11 +355,13 @@ export class ChangeRequestService {
    * carries that caller's ticket, so it goes only to someone who sends the whole request
    * again: every field, not only its words. relayedBy is left out: it is a label, not part
    * of the request, and a relay whose operator changed it must still be able to retry.
+   * A retry that leaves out `about` is compared with the stored one, not inferred again,
+   * so a later version that infers differently still returns the caller's ticket.
    */
   private replay(existing: ChangeRequestRecord, params: SubmitInput, anonymous: boolean): SubmitResult {
     if (anonymous) {
       const sent = stableJson([
-        params.kind, params.title, params.description, params.origin ?? "agent", params.about ?? this.inferAbout(params.target),
+        params.kind, params.title, params.description, params.origin ?? "agent", params.about ?? existing.about,
         params.target ? pickTarget(params.target) : null, params.context ?? null, params.failureMode ?? null,
         params.impact ? pickImpact(params.impact) : null, params.acceptanceTests ?? null,
       ]);

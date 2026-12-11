@@ -236,6 +236,24 @@ describe("UpstreamRelay", () => {
     expect((await after.sync()).shipped).toEqual([requestId]);
   });
 
+  it("with no sink under extensionId, keeps every request about the extension, whatever name it uses", async () => {
+    const { service } = makeService();
+    const NEW = "org.example/change-requests";
+    const sink = new FakeSink();
+    // The sink under the old identifier only follows links already recorded under it.
+    const relay = new UpstreamRelay({ service, sinks: { [EXT]: sink }, extensionId: NEW });
+    for (const name of [NEW, EXT]) {
+      const { requestId } = await service.submit("user_a", specRequest({ idempotencyKey: `n-${name}`, target: { type: "extension", name } }));
+      expect(await relay.forward(requestId)).toBeNull();
+    }
+    expect(await relay.forwardPending()).toEqual([]);
+    expect(sink.forwarded).toHaveLength(0);
+    // Without extensionId, a request goes to the sink of the identifier it names.
+    const plain = new UpstreamRelay({ service, sinks: { [EXT]: sink } });
+    const { requestId } = await service.submit("user_a", specRequest({ idempotencyKey: "plain" }));
+    expect((await plain.forward(requestId))?.extension).toBe(EXT);
+  });
+
   it("treats a bare name for the extension as about the spec", async () => {
     const { service } = makeService();
     const sink = new FakeSink();

@@ -137,6 +137,28 @@ describe("anonymousScorecard", () => {
     expect(String(seen[0])).toContain("store down");
   });
 
+  it("reads the store once per call with cacheMs 0, and answers when notice counts fail", async () => {
+    const service = await withRequests(1);
+    const spy = vi.spyOn(service, "serverScorecard");
+    vi.spyOn(service, "notices").mockRejectedValue(new Error("feed down"));
+    const scorecard = anonymousScorecard({ service, appName: "Example MCP", extensionId: EXT, cacheMs: 0 });
+    const ok = (await (await scorecard(req(CALL)))!.json()) as { result?: { requests: number } };
+    expect(ok.result?.requests).toBe(1);
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it("passes on a body that cannot be read", async () => {
+    const service = await withRequests(1);
+    const scorecard = anonymousScorecard({ service, appName: "Example MCP", extensionId: EXT });
+    const stream = new ReadableStream({
+      start(c) {
+        c.error(new Error("client went away"));
+      },
+    });
+    const broken = new Request(URL_, { method: "POST", headers: HEADERS, body: stream, duplex: "half" } as RequestInit);
+    expect(await scorecard(broken)).toBeNull();
+  });
+
   it("never looks at who the caller is", async () => {
     const service = await withRequests(1);
     const notices = vi.spyOn(service, "notices");

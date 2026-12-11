@@ -195,7 +195,8 @@ function isScorecardCall(body: Uint8Array): boolean {
  * transport as the host's MCP route, so headers, params and _meta are checked and filled
  * in the same way; the caller is treated as anonymous, so it carries no inbox counts.
  * One answer is computed per cacheMs and shared. Rate limits are the host's to add, as
- * for any open route.
+ * for any open route, and so are response headers such as CORS: the answer does not pass
+ * through the host's own route.
  */
 export function anonymousScorecard(options: AnonymousScorecardOptions): (request: Request) => Promise<Response | null> {
   const { service, maxBodyBytes = 65_536, includeSignedIn = false, now = Date.now } = options;
@@ -206,18 +207,30 @@ export function anonymousScorecard(options: AnonymousScorecardOptions): (request
   const compute = (): Promise<Computed> => {
     const t = now();
     if (cached && cacheMs > 0 && t >= cached.at && t - cached.at < cacheMs) return cached.value;
-    const value = (async () => {
+    const report = (error: unknown) => {
       try {
-        return { scorecard: await service.serverScorecard(), notices: await service.notices(null) };
+        options.onError?.(error);
+      } catch {
+        // A failing logger must not change the answer.
+      }
+    };
+    const value = (async () => {
+      let scorecard: Computed["scorecard"];
+      try {
+        scorecard = await service.serverScorecard();
       } catch (error) {
-        try {
-          options.onError?.(error);
-        } catch {
-          // A failing logger must not change the answer.
-        }
+        report(error);
         // A store's error text can name hosts or accounts: anyone can call this route.
         throw new McpError(-32603, "The scorecard is not available right now.");
       }
+      // As on the host's route, counts that cannot be read are left out, not an error.
+      let notices: Computed["notices"] = { updates: 0, unconfirmed: 0, changes: 0 };
+      try {
+        notices = await service.notices(null);
+      } catch (error) {
+        report(error);
+      }
+      return { scorecard, notices };
     })();
     cached = { at: t, value };
     // A failure is not reused: the next call tries again.
@@ -226,15 +239,20 @@ export function anonymousScorecard(options: AnonymousScorecardOptions): (request
     });
     return value;
   };
-  // The service the middleware sees: the same one, with the two anonymous reads shared.
-  const view = Object.create(service) as ChangeRequestService;
-  view.serverScorecard = async () => structuredClone((await compute()).scorecard);
-  view.notices = async (principal) => (principal == null ? { ...(await compute()).notices } : service.notices(principal));
+  // The service the middleware sees for one request: the same one, with both anonymous
+  // reads taken from one computed answer, even when cacheMs is 0.
+  const viewFor = (): ChangeRequestService => {
+    let answer: Promise<Computed> | undefined;
+    const once = () => (answer ??= compute());
+    const view = Object.create(service) as ChangeRequestService;
+    view.serverScorecard = async () => structuredClone((await once()).scorecard);
+    view.notices = async (principal) => (principal == null ? { ...(await once()).notices } : service.notices(principal));
+    return view;
+  };
 
-  const install: ChangeRequestsOptions = {
+  const install: Omit<ChangeRequestsOptions, "service"> = {
     appName: options.appName,
     extensionId: options.extensionId,
-    service: view,
     getPrincipal: () => null,
     legacyTools: false,
     noticeOnAllTools: false,
@@ -252,14 +270,20 @@ export function anonymousScorecard(options: AnonymousScorecardOptions): (request
     if (type !== "application/json") return null;
     const declared = Number(incoming.headers.get("content-length") ?? 0);
     if (declared > maxBodyBytes) return null;
-    const body = await peekBody(incoming, maxBodyBytes);
+    let body: Uint8Array | undefined;
+    try {
+      body = await peekBody(incoming, maxBodyBytes);
+    } catch {
+      // The body could not be read, for example an upload the client gave up on: the host decides.
+      return null;
+    }
     if (!body || !isScorecardCall(body)) return null;
 
     const request = new Request(incoming.url, { method: "POST", headers: incoming.headers, body: body.buffer as ArrayBuffer });
     const server = new McpServer({ name: options.appName, version: "1.0.0" });
     const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     try {
-      installChangeRequests(server, install);
+      installChangeRequests(server, { ...install, service: viewFor() });
       await server.connect(transport);
     } catch (error) {
       // The route could not be built, for example from a service the view cannot stand in

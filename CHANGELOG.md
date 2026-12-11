@@ -2,7 +2,7 @@
 
 ## A relay that keeps going (December 11, 2026)
 
-**Server package 0.22.0**
+**Server package 0.23.0**
 
 No change to the SEP or to `SPEC_VERSION`. One breaking change: `GitHubIssueSink` needs `apiBase`.
 
@@ -15,10 +15,19 @@ No change to the SEP or to `SPEC_VERSION`. One breaking change: `GitHubIssueSink
 - The revision check: `ChangeRequestsEndpointSink` no longer takes a revision from its own feed read, keeps the newest revision named since the last check, and says when it read it through the new optional `takeRevisionSeen()` (kept by `wrapSink`). An answer that says the maintainers have not moved counts as a check from when it was read, not from when the relay looked, and one read a full interval ago counts for nothing. `checkRevisions({ force: true })` reads the feed even when an answer said they have not.
 - The `change_requests_submit` tool says a retry must send the same fields, and a change needs a new key.
 
-**Upgrading from 0.21**
+**Upgrading from 0.22**
 
 - Add `apiBase` to every `GitHubIssueSink`: the base URL of your GitHub host's REST API.
 - A sink of your own that wants a refused request skipped, rather than holding back its other requests for the run, throws `UpstreamRejectedError`.
+## Relaying after the identifier move, fixed (December 11, 2026)
+
+**Server package 0.22.0**
+
+Fixes from a Codex review of 0.21.0. No change to the SEP or to `SPEC_VERSION`.
+
+- An anonymous retry that leaves out `about` matches the stored `about` when this version or one before 0.21.0 would have inferred it. An `about` the first caller chose against inference must still be sent again. Before, a request stored by an earlier version that inferred `about` differently (for example one naming "Agent Change Requests") got `invalid_params` on retry instead of its ticket.
+- `UpstreamRelay`: with `extensionId` set, a new request about the change requests extension goes only to the sink under `extensionId`, whatever identifier it names. Before, when `extensionId` had no sink, a request naming an old identifier with a sink was relayed while the same request under the new identifier stayed on the server. A sink under another identifier now only follows requests already forwarded under it. If yours is registered only under an old identifier, register it under `extensionId` too; the relay tells `onError` once (as `sinks:<extensionId>`) when it finds that setup, and an `onError` that throws does not stop it.
+- The `sinks` and `extensionId` docs say so.
 
 ## The scorecard before sign-in, hardened (December 11, 2026)
 

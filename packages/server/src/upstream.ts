@@ -143,8 +143,10 @@ export interface UpstreamRelayOptions {
   /**
    * Where each extension's maintainers accept requests, keyed by extension identifier,
    * for example { "com.example/change-requests": sink }. A request with
-   * target type extension goes to the sink for its target.name. Extensions with no
-   * entry are not relayed.
+   * target type extension goes to the sink for its target.name, except a request about
+   * the change requests extension when extensionId is set: that one goes to the sink
+   * under extensionId, whatever identifier it names. Extensions with no entry are not
+   * relayed.
    */
   sinks: Record<string, UpstreamSink>;
   /**
@@ -243,6 +245,7 @@ export class UpstreamRelay {
   private readonly revisionEveryMs: number;
   private readonly revisionState: RevisionState;
   private warnedNoRevisions = false;
+  private warnedNoPrimary = false;
   private sentAt: number[] = [];
 
   constructor(options: UpstreamRelayOptions) {
@@ -439,6 +442,7 @@ export class UpstreamRelay {
    * first failure, so a cap that is still in force is not hit again and again.
    */
   async forwardPending(): Promise<string[]> {
+    this.warnIfNoPrimarySink();
     const pending: ChangeRequestRecord[] = [];
     let cursor: string | undefined;
     do {
@@ -466,6 +470,7 @@ export class UpstreamRelay {
     if (record.upstream) return record.upstream;
     const extension = this.extensionFor(record);
     const sink = extension === undefined ? undefined : this.sinks.get(extension);
+    if (extension !== undefined && extension === this.extensionId && !sink) this.warnIfNoPrimarySink();
     if (isTerminal(record.status) || extension === undefined || !sink) return null;
     const nowMs = this.now().getTime();
     this.sentAt = this.sentAt.filter((t) => nowMs - t < 24 * 60 * 60 * 1000);
@@ -501,6 +506,23 @@ export class UpstreamRelay {
       }
     }
     return link;
+  }
+
+  /**
+   * Said once: extensionId has no sink, but a sink is registered for the change requests
+   * extension under another identifier. That sink only follows links recorded under it,
+   * so new requests about the extension are not relayed (as before 0.22.0 they were, when
+   * they named that identifier).
+   */
+  private warnIfNoPrimarySink(): void {
+    if (this.warnedNoPrimary || this.extensionId === undefined || this.sinks.has(this.extensionId)) return;
+    const other = [...this.sinks.keys()].find((key) => isChangeRequestsName(key));
+    if (other === undefined) return;
+    this.warnedNoPrimary = true;
+    this.onError(
+      new Error(`No sink is registered under extensionId ${this.extensionId}, so new requests about the extension are not relayed. The sink under ${other} only follows requests already forwarded under it: register it under ${this.extensionId} too.`),
+      `sinks:${this.extensionId}`,
+    );
   }
 
   /** The extension a request is about, if any. */

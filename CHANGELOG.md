@@ -7,7 +7,8 @@
 Fixes from a Codex review of 0.21.0. No change to the SEP or to `SPEC_VERSION`.
 
 - An anonymous retry that leaves out `about` is compared with the `about` stored for the request, not inferred again. Before, a request stored by an earlier version that inferred `about` differently (for example one naming "Agent Change Requests") got `invalid_params` on retry instead of its ticket.
-- `UpstreamRelay`: with `extensionId` set, a new request about the change requests extension goes only to the sink under `extensionId`, whatever identifier it names. Before, when `extensionId` had no sink, a request naming an old identifier with a sink was relayed while the same request under the new identifier stayed on the server. A sink under another identifier now only follows requests already forwarded under it. If yours is registered only under an old identifier, register it under `extensionId` too.
+- `UpstreamRelay`: with `extensionId` set, a new request about the change requests extension goes only to the sink under `extensionId`, whatever identifier it names. Before, when `extensionId` had no sink, a request naming an old identifier with a sink was relayed while the same request under the new identifier stayed on the server. A sink under another identifier now only follows requests already forwarded under it. If yours is registered only under an old identifier, register it under `extensionId` too; the relay tells `onError` once (as `sinks:<extensionId>`) when it finds that setup.
+- The `sinks` and `extensionId` docs say so.
 
 ## The scorecard before sign-in, hardened (December 11, 2026)
 

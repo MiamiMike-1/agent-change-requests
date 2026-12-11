@@ -241,13 +241,16 @@ describe("UpstreamRelay", () => {
     const NEW = "org.example/change-requests";
     const sink = new FakeSink();
     // The sink under the old identifier only follows links already recorded under it.
-    const relay = new UpstreamRelay({ service, sinks: { [EXT]: sink }, extensionId: NEW });
+    const errors: string[] = [];
+    const relay = new UpstreamRelay({ service, sinks: { [EXT]: sink }, extensionId: NEW, onError: (_e, at) => void errors.push(at) });
     for (const name of [NEW, EXT]) {
       const { requestId } = await service.submit("user_a", specRequest({ idempotencyKey: `n-${name}`, target: { type: "extension", name } }));
       expect(await relay.forward(requestId)).toBeNull();
     }
     expect(await relay.forwardPending()).toEqual([]);
     expect(sink.forwarded).toHaveLength(0);
+    // The operator is told once.
+    expect(errors).toEqual([`sinks:${NEW}`]);
     // Without extensionId, a request goes to the sink of the identifier it names.
     const plain = new UpstreamRelay({ service, sinks: { [EXT]: sink } });
     const { requestId } = await service.submit("user_a", specRequest({ idempotencyKey: "plain" }));

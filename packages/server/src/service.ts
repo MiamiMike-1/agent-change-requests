@@ -356,7 +356,10 @@ export class ChangeRequestService {
    * again: every field, not only its words. relayedBy is left out: it is a label, not part
    * of the request, and a relay whose operator changed it must still be able to retry.
    * A retry that leaves out `about` is compared with the stored one, not inferred again,
-   * so a later version that infers differently still returns the caller's ticket.
+   * so a later version that infers differently still returns the caller's ticket. That
+   * also matches an about the first caller sent, which a retry must otherwise repeat:
+   * every other field still has to match, so it gives away nothing the key and the words
+   * did not.
    */
   private replay(existing: ChangeRequestRecord, params: SubmitInput, anonymous: boolean): SubmitResult {
     if (anonymous) {

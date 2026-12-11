@@ -102,6 +102,28 @@ describe("forwardPending", () => {
     expect([a.requestId, b.requestId]).toContain((await relay.forwardPending())[0]);
   });
 
+  it("does not spend the daily cap on a local failure before the sink is called", async () => {
+    const { service } = makeService();
+    const sink = new ScriptedSink();
+    const relay = new UpstreamRelay({ service, sinks: { [EXT]: sink }, maxPerDay: 2 });
+    for (const t of ["A", "B", "C"]) await service.submit("user_a", about(EXT, t));
+    const original = service.relayKeyFor.bind(service);
+    service.relayKeyFor = async () => { throw new Error("store down"); };
+    expect(await relay.forwardPending()).toEqual([]);
+    service.relayKeyFor = original;
+    expect(await relay.forwardPending()).toHaveLength(2);
+  });
+
+  it("stops the run when a forward that reached the sink cannot be recorded", async () => {
+    const { service } = makeService();
+    const sink = new ScriptedSink();
+    const relay = new UpstreamRelay({ service, sinks: { [EXT]: sink } });
+    for (const t of ["A", "B", "C"]) await service.submit("user_a", about(EXT, t));
+    service.setUpstream = async () => { throw new Error("store read-only"); };
+    expect(await relay.forwardPending()).toEqual([]);
+    expect(sink.forwarded).toHaveLength(1);
+  });
+
   it("does not spend the daily cap on forwards that failed", async () => {
     const { service } = makeService();
     const sink = new ScriptedSink();
@@ -396,6 +418,31 @@ describe("GitHubIssueSink", () => {
     // Every page full: the route ignores the page number.
     routes["/repos/o/r/issues/7/comments"] = many;
     expect(await sink.poll("o/r#7")).toEqual({ state: "open" });
+  });
+
+  it("does not believe an issue its own author closed, unless they closed the relay's issue too", async () => {
+    const selfClosed = (login: string) => fake({
+      "/repos/o/r/issues/7": issue(7, "closed", "duplicate"),
+      "/repos/o/r/issues/7/comments": [by("maint", "Duplicate of #3")],
+      "/repos/o/r/issues/3": issue(3, "closed", "completed", { user: { login }, closed_by: { login } }),
+    });
+    expect(await selfClosed("outsider").sink.poll("o/r#7")).toMatchObject({ state: "declined", url: "https://github.example/o/r/issues/7" });
+    expect(await selfClosed("maint").sink.poll("o/r#7")).toMatchObject({ state: "shipped" });
+    // Closed by someone other than its author: that takes triage rights.
+    const other = fake({
+      "/repos/o/r/issues/7": issue(7, "closed", "duplicate"),
+      "/repos/o/r/issues/7/comments": [by("maint", "Duplicate of #3")],
+      "/repos/o/r/issues/3": issue(3, "closed", "completed", { user: { login: "outsider" }, closed_by: { login: "triager" } }),
+    });
+    expect(await other.sink.poll("o/r#7")).toMatchObject({ state: "shipped" });
+  });
+
+  it("declines a duplicate that names an issue that does not exist", async () => {
+    const { sink } = fake({
+      "/repos/o/r/issues/7": issue(7, "closed", "duplicate"),
+      "/repos/o/r/issues/7/comments": [by("maint", "Duplicate of #404")],
+    });
+    expect(await sink.poll("o/r#7")).toMatchObject({ state: "declined" });
   });
 
   it("declines a duplicate of an issue that is not planned", async () => {

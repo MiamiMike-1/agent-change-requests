@@ -251,6 +251,9 @@ describe("UpstreamRelay", () => {
     expect(sink.forwarded).toHaveLength(0);
     // The operator is told once.
     expect(errors).toEqual([`sinks:${NEW}`]);
+    // A callback that throws does not stop the relay.
+    const throwing = new UpstreamRelay({ service, sinks: { [EXT]: sink }, extensionId: NEW, onError: () => { throw new Error("down"); } });
+    expect(await throwing.forwardPending()).toEqual([]);
     // Without extensionId, a request goes to the sink of the identifier it names.
     const plain = new UpstreamRelay({ service, sinks: { [EXT]: sink } });
     const { requestId } = await service.submit("user_a", specRequest({ idempotencyKey: "plain" }));

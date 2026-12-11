@@ -170,6 +170,15 @@ describe("anonymous retries", () => {
     expect(await reason(service.submit(null, { ...filed, about: "spec" }))).toBe("invalid_params");
   });
 
+  it("still asks a retry to repeat an about the first caller chose against inference", async () => {
+    const { service } = makeService({ anonymous: true });
+    const chosen = request({ idempotencyKey: "chosen", about: "app", target: { type: "extension", name: "com.example/change-requests" } });
+    const first = await service.submit(null, chosen);
+    const { about: _about, ...withoutAbout } = chosen as Record<string, unknown>;
+    expect(await reason(service.submit(null, withoutAbout as typeof chosen))).toBe("invalid_params");
+    expect(await service.submit(null, chosen)).toMatchObject({ ticket: first.ticket, replayed: true });
+  });
+
   it("checks a retry that loses a race to store the same key, too", async () => {
     const { service, store } = makeService({ anonymous: true });
     const first = await service.submit(null, request({ idempotencyKey: "raced" }));

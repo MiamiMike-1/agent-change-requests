@@ -519,10 +519,14 @@ export class UpstreamRelay {
     const other = [...this.sinks.keys()].find((key) => isChangeRequestsName(key));
     if (other === undefined) return;
     this.warnedNoPrimary = true;
-    this.onError(
-      new Error(`No sink is registered under extensionId ${this.extensionId}, so new requests about the extension are not relayed. The sink under ${other} only follows requests already forwarded under it: register it under ${this.extensionId} too.`),
-      `sinks:${this.extensionId}`,
-    );
+    try {
+      this.onError(
+        new Error(`No sink is registered under extensionId ${this.extensionId}, so new requests about the extension are not relayed. The sink under ${other} only follows requests already forwarded under it: register it under ${this.extensionId} too.`),
+        `sinks:${this.extensionId}`,
+      );
+    } catch {
+      // A warning must never stop relay work.
+    }
   }
 
   /** The extension a request is about, if any. */

@@ -189,9 +189,10 @@ const relay = new UpstreamRelay({
 });
 relay.attach(); // forwards each new spec request after submit answers
 // A request about this extension goes out under extensionId whatever identifier it names,
-// so one sink key is enough. Changing extensionId later? Requests forwarded before 0.19.0
-// may be recorded under another key: keep that key too, pointed at the same endpoint,
-// while they are open. sync() and confirmUpstream() find a request by the key it went out under.
+// so one sink key is enough. Changing extensionId later, or upgrading from before 0.19.0?
+// Requests already forwarded are recorded under the key they went out under: keep that key
+// too, pointed at the same endpoint, while they are open. sync() and confirmUpstream() look
+// a request up by that key.
 
 // On a schedule: retry what could not be sent, then read the answers.
 // Shipped upstream -> shipped here, declined upstream -> declined here.

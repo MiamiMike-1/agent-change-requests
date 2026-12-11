@@ -156,7 +156,16 @@ export type Evidence = (typeof EVIDENCE)[number];
  * The revision of the Agent Change Requests draft this package implements (SEP section 1,
  * `specVersion`). Revisions are listed in spec-revisions.json at the repository root.
  */
-export const SPEC_VERSION = "2026.12.10";
+export const SPEC_VERSION = "2026.12.11";
+
+/**
+ * True for a name that means the change requests extension: any <prefix>/change-requests,
+ * or one of the bare names agents use for it. Case and surrounding space are ignored.
+ */
+export function isChangeRequestsName(name: string): boolean {
+  const n = name.trim().toLowerCase();
+  return n.endsWith("/change-requests") || ["change-requests", "change_requests", "agent-change-requests", "agent change requests"].includes(n);
+}
 
 /**
  * Who controls a requester, relative to the server being scored (SEP section 13). The

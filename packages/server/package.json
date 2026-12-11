@@ -1,6 +1,6 @@
 {
   "name": "@agent-change-requests/server",
-  "version": "0.18.1",
+  "version": "0.21.2",
   "description": "Server side of Agent Change Requests, a community MCP extension (org.agentchangerequests/change-requests): agents file fixes and features with your MCP server and learn when they ship. McpServer middleware for the changeRequests/* methods, with SQLite, Postgres and Supabase stores, an inbox, status events, confirmations, a changes feed and a public scorecard.",
   "keywords": [
     "mcp",

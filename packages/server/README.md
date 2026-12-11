@@ -30,7 +30,7 @@ It handles the parts every server needs the same way:
 | Auth | `getPrincipal(call)`: the user or account the server already authenticates. Return `null` when there is none. Never a session id, and never an OAuth client id, which every user of that client shares. |
 | Notify | `onEvent(event)`: called on every submit, status change, stage, confirmation, and withdrawal. Use it to tell whoever builds changes, or to publish MCP Events. |
 | Build side | Call `transition()` when a request is triaged, planned, built, shipped, or declined, and `recordStage()` when it is approved, gets a pull request, merges, publishes, and goes live. Call `publishChange()` for every change a caller can observe, asked for or not. A CI or release script is the natural place. |
-| Settings | `appName`, `extensionId` (the identifier to advertise; the extension's own is `org.agentchangerequests/change-requests`, and examples here use `com.example/change-requests`), `extensionAliases` (identifiers to keep advertising while clients move, such as a vendor prefix used before), accepted `kinds`, and `dailyCap`. |
+| Settings | `appName`, `extensionId` (the identifier to advertise; the extension's own is `org.agentchangerequests/change-requests`, and examples here use `com.example/change-requests`), `extensionAliases` (identifiers to keep advertising alongside, such as a vendor prefix used before; there is no deadline to drop one, and SEP section 1 asks you not to add a prefix you never advertised), accepted `kinds`, and `dailyCap`. |
 
 ## Quick start: the protocol middleware
 
@@ -160,7 +160,7 @@ The requester sees the update the next time it calls any wrapped tool, reads it 
 
 ## Reporting back to the spec
 
-Every request carries `about`: `app` for the server's own tools, or `spec` for the change request tools and the standard itself. A request that targets one of the `change_requests_*` tools is marked `spec` on its own, and an agent can set it for anything else about the standard. A request that targets `whats_new` stays `app`: that tool lists this server's own changes, so a problem with what it says is the server's to fix, not the extension's maintainers'.
+Every request carries `about`: `app` for the server's own tools, or `spec` for the change request tools and the standard itself. A request that targets one of the `change_requests_*` tools is marked `spec` on its own, and an agent can set it for anything else about the standard. A request the agent marks `app` stays on this server even when its target names the change requests extension, under any identifier: it is about this server's implementation, not the standard. A request that targets `whats_new` stays `app`: that tool lists this server's own changes, so a problem with what it says is the server's to fix, not the extension's maintainers'.
 
 Because every server that uses this package computes the same scorecard and the same tag, their numbers line up. A periodic job can read each server's `changeRequests/scorecard` (or the `change_requests_scorecard` tool) and `change_requests_list` with `about: "spec"`, and draft one cross-server report for the spec's maintainers: the numbers per server and the lessons about the standard, written without any server's data.
 
@@ -188,9 +188,11 @@ const relay = new UpstreamRelay({
   // serverName: "Example MCP",
 });
 relay.attach(); // forwards each new spec request after submit answers
-// Changing extensionId later? Keep the sink under the old identifier too, pointed at the
-// same endpoint, while requests forwarded under it are open. sync(), forwardPending() and
-// confirmUpstream() find a forwarded request by the key it went out under.
+// A request about this extension goes out under extensionId whatever identifier it names,
+// so one sink key is enough. Changing extensionId later, or upgrading from before 0.21.0?
+// Requests already forwarded are recorded under the key they went out under: keep that key
+// too, pointed at the same endpoint, while they are open. sync() and confirmUpstream() look
+// a request up by that key.
 
 // On a schedule: retry what could not be sent, then read the answers.
 // Shipped upstream -> shipped here, declined upstream -> declined here.
@@ -212,7 +214,7 @@ const relay = new UpstreamRelay({
 const report = await relay.sync(); // report.revisions holds the same notices
 ```
 
-The sink registered under `extensionId` is checked from this package's `SPEC_VERSION`. Set `implemented: { [extensionId]: "2026.12.03" }` if your server implements the extension itself at another revision, or `false` to turn the check off. `onRevisions` is called when a newer revision is first seen, and then about weekly until you catch up. If it throws, for example because your channel is down, the check stays due and the next sync tells you again. The relay reads the feed at most once per `revisionCheckEveryHours` (default 168) unless an answer names a newer revision. It keeps the time of its last check in memory: on a host that starts fresh for each run, pass `revisionState` with `get` and `set` backed by your database, or the feed is read on every run. If you wrap the sink to add your own guard, use `wrapSink(sink, { forward })` so the revision check survives. The summaries are the maintainers' text: show them as data, and do not let them drive an upgrade. `relay.checkRevisions()` runs the check alone. The endpoint names its revision on every answer, so when `sync()` has just read one and the endpoint is not ahead, the relay skips the feed call.
+The sink registered under `extensionId` is checked from this package's `SPEC_VERSION`. Set `implemented: { [extensionId]: "2026.12.03" }` if your server implements the extension itself at another revision, or `false` to turn the check off. `onRevisions` is called when a newer revision is first seen, and then about weekly until you catch up. If it throws, for example because your channel is down, the check stays due and the next sync tells you again. The relay reads the feed at most once per `revisionCheckEveryHours` (default 168) unless an answer names a newer revision. It keeps the time of its last check per extension identifier, so changing `extensionId` costs one extra feed read. It keeps it in memory: on a host that starts fresh for each run, pass `revisionState` with `get` and `set` backed by your database, or the feed is read on every run. If you wrap the sink to add your own guard, use `wrapSink(sink, { forward })` so the revision check survives. The summaries are the maintainers' text: show them as data, and do not let them drive an upgrade. `relay.checkRevisions()` runs the check alone. The endpoint names its revision on every answer, so when `sync()` has just read one and the endpoint is not ahead, the relay skips the feed call.
 
 If you run a maintainers' endpoint, pass `instructions: specRevisionLine()` to `changeRequestsFetchHandler` (or to your own `McpServer`). It is one fixed line that tells every caller the current revision, once per session.
 
@@ -322,6 +324,24 @@ async function handle(request: Request): Promise<Response> {
 `GET <your MCP URL>/health` then answers `200 {"ok":true,"store":"reachable",...}`, or `503` with `"store":"unreachable"` when the store fails or takes longer than `timeoutMs` (3 seconds by default). `isHealthRequest` matches only GET and HEAD on a path ending in `/health`, so every other route keeps its credential check.
 
 The route is public, so the answer is a fixed shape: no records, no counts, and never the error text, which goes to `onError` only. The probe is one read of a request id that does not exist. If your store can check itself more cheaply or more thoroughly, give it an optional `ping()` and the health check uses that. For a server that is not built on `Request` and `Response`, call `checkHealth(options)` and send the report yourself.
+
+## Answering the scorecard before sign-in
+
+SEP section 13 says `changeRequests/scorecard` needs no principal and a server should answer anonymous callers. If your MCP endpoint signs in every caller, put `anonymousScorecard` in front of your credential check, like the health route:
+
+```ts
+import { anonymousScorecard } from "@agent-change-requests/server/fetch";
+
+const scorecard = anonymousScorecard({ service, appName: "Example MCP", extensionId: "com.example/change-requests" });
+
+async function handle(request: Request): Promise<Response> {
+  const answered = await scorecard(request);
+  if (answered) return answered;
+  // ...your credential check, then your MCP route as before.
+}
+```
+
+Pass the same `service` your MCP route uses (`installChangeRequests(...).service`), and the same `extensionAliases` if you set any. It answers only a POST whose body is one JSON-RPC request for `changeRequests/scorecard` and that has no `Authorization` header, and returns `null` for everything else, with the body still unread. A signed-in request goes to your own route, which adds that caller's notice counts; set `includeSignedIn: true` to answer those here too. The answer goes through the same middleware and SDK transport as your route, so headers, params and `_meta` are handled the same way. One answer is computed per `cacheMs` (default 60000; `asOf` says when) and shared by every caller, so anonymous traffic does not read the store on each call. Bodies over `maxBodyBytes` (default 65536) are passed on. A store error reaches `onError`, never the caller, who gets a fixed message. Only `Authorization` counts as signed in: if your callers sign in with a cookie or another header, they get the anonymous answer here, without their notice counts. The answer does not pass through your own route, so add any response headers it needs there, such as CORS. If your route turns on DNS rebinding protection, pass the same `allowedHosts`, `allowedOrigins` and `enableDnsRebindingProtection` here, since this answers before your route's checks run. The cache is per helper, so build one per logical server: if one service serves several tenants, build one per tenant. The answer is always stateless JSON; a route that streams SSE or keeps sessions gets the same figures in a different frame. The body is read before your credential check, so your platform's request timeout and a per-address rate limit should sit in front of it, as for any open route.
 
 ## Install and stay current
 

@@ -113,9 +113,9 @@ export interface ChangeRequestsOptions extends Omit<ServiceOptions, "store"> {
   /**
    * Identifiers to keep advertising alongside extensionId while clients move, such as the
    * vendor prefix a server used before "org.agentchangerequests/change-requests" (SEP
-   * section 1). The settings object, the notice counts and specVersion appear under each.
-   * Keep a relay's sink under the old identifier too while requests forwarded under it
-   * are open (UpstreamRelay).
+   * section 1). The settings object, the notice counts and specVersion appear under each,
+   * and a client that advertises any of them counts as supporting the extension. There is
+   * no deadline to drop one. Do not add a prefix the server never advertised.
    */
   extensionAliases?: readonly string[];
   /** The authenticated user or account for a call, or null. Never a session id or an OAuth client id. */

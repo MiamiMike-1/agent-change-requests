@@ -33,6 +33,7 @@ import {
   type Target,
   type TestOutcome,
   type UpstreamLink,
+  isChangeRequestsName,
 } from "./types.js";
 
 /** The tool names this package registers. */
@@ -891,7 +892,7 @@ export class ChangeRequestService {
     const name = target?.name;
     if (name === undefined) return "app";
     if (this.specTargets.has(name)) return "spec";
-    if (target?.type === "extension" && (name === "change-requests" || name.endsWith("/change-requests"))) return "spec";
+    if (target?.type === "extension" && isChangeRequestsName(name)) return "spec";
     return "app";
   }
 

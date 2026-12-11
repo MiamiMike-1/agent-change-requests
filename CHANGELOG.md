@@ -2,13 +2,55 @@
 
 ## Easier to find (December 11, 2026)
 
-**Server package 0.18.1, client package 0.8.1**
+**Server package 0.21.2, client package 0.8.1**
 
 No code changes. Package metadata only, so people searching npm for MCP extensions find these packages.
 
 - `description` in both packages names Agent Change Requests as a community MCP extension and gives its identifier, `org.agentchangerequests/change-requests`.
 - New `keywords` in both packages: `mcp`, `model-context-protocol`, `mcp-extension`, `community-extension`, `change-requests`, `agents`, `ai-agents`, `feature-requests`, plus `mcp-server` or `mcp-client`.
 - Both package READMEs open by naming it a community MCP extension, with its identifier.
+
+## The scorecard before sign-in, hardened (December 11, 2026)
+
+**Server package 0.21.1**
+
+Fixes to `anonymousScorecard` (0.20.0) from a second review. No change to the SEP or to `SPEC_VERSION`.
+
+- No error text from the host's own code reaches the caller: a `now` that throws gets the same fixed message as a store error, and an async `onError` that rejects is caught instead of becoming an unhandled rejection.
+- New `allowedHosts`, `allowedOrigins` and `enableDnsRebindingProtection` options, passed to the transport, so the answer gets the same DNS rebinding checks as the host's route, which run after it. Giving either list turns protection on unless `enableDnsRebindingProtection` is `false`.
+- One store read at a time: a call that arrives while a read is still running waits for it, and the cache is dated from when the read finished. A read still running after the larger of `cacheMs` and 30 seconds no longer holds calls back, so a stuck store cannot block the route.
+- A body whose `params` is not an object, and a `Content-Type` that lists more than one media type, are passed to the host unread instead of being answered with the SDK's error.
+- The service is wrapped in a proxy that reads everything else on the instance itself, so a subclass whose getters use `#private` fields works. Writes through it stay on the view and never change the host's service.
+- Docs: build one helper per logical server (one per tenant if a host serves several from one service), and the answer is always stateless JSON, so it matches a host route in that mode; an SSE or session host differs in framing only.
+
+## Moving to the extension's identifier, clarified (December 11, 2026)
+
+**SEP** (revision `2026.12.11`)
+
+Answers the questions three servers raised while moving to `org.agentchangerequests/change-requests`. Clarifications; no method or field changes.
+
+- Section 1: keeping an old vendor prefix has no deadline or end condition, and a server may drop it whenever its operator chooses. A server should not start advertising a vendor prefix it never used. A client advertises the identifier under which it found the server's settings, and may add the extension's; a server recognizes a client under any identifier it advertises. A client reads a `_meta` value once when it appears under several identifiers, never adding counts. Which identifier names a request does not change whether it is relayed, and a server keeps following requests it relayed under an identifier it dropped.
+- Section 3: a request about how a server implements an extension, rather than the extension itself, targets the server or the tool concerned and stays with the server.
+
+**Docs**
+
+- IMPLEMENTING.md: once a server relays, file requests about the extension through that server, not directly at the maintainers' endpoint, so they are counted on its scorecard and labeled when the operator set a name.
+
+**Server package 0.21.0**
+
+- `SPEC_VERSION` is `2026.12.11`.
+- `UpstreamRelay`: a request about the change requests extension goes out under `extensionId`'s sink whatever identifier it names, so every new link is recorded under one key and dropping an old identifier strands nothing. Before, one that named an identifier with its own sink was recorded under that identifier.
+- `UpstreamRelay`: a request marked `about: "app"` whose target names the change requests extension, under any identifier, is no longer relayed. Before, one that named an identifier with a sink was relayed whatever its `about`.
+- `about` is inferred as `spec` for every name the relay treats as the change requests extension (for example `change_requests` or "Agent Change Requests"), so the two agree.
+- README: no deadline for `extensionAliases` and no new prefixes; one sink key is enough; the revision check keeps its state per identifier, so changing `extensionId` costs one extra feed read.
+## The scorecard before sign-in (December 11, 2026)
+
+**Server package 0.20.0**
+
+No change to the SEP or to `SPEC_VERSION`.
+
+- New `anonymousScorecard` in `@agent-change-requests/server/fetch`, for a server whose MCP endpoint signs in every caller. Call the function it returns before the credential check: it answers a POST that is one JSON-RPC request for `changeRequests/scorecard` and returns `null` for anything else, leaving the body unread. It answers through the same middleware and SDK transport as the host's route, so the protocol-version header, params and `_meta` (with `specVersion` under each advertised identifier) match. One answer is computed per `cacheMs` (default 60 seconds) and shared, and a failed read is not kept. A store error goes to `onError` and the caller gets a fixed message, since anyone can call the route. Requests with an `Authorization` header go to the host's route unless `includeSignedIn` is set. So do bodies that are not JSON, bodies over `maxBodyBytes`, and anything that is not exactly one JSON-RPC 2.0 request. Until now, servers like this wrote that route by hand (SEP section 13 says a server should answer anonymous callers).
+- README: "Answering the scorecard before sign-in". SEP Reference Implementation names the helper.
 
 ## A community extension, with one identifier (December 10, 2026)
 

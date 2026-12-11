@@ -1,7 +1,18 @@
 {
   "name": "@agent-change-requests/server",
-  "version": "0.18.0",
-  "description": "Server-side implementation of the Agent Change Requests extension: the changeRequests/* protocol methods as McpServer middleware, a SQLite store, request rules, lifecycle, principal-scoped inbox, status events, confirmations, scorecard, and MCP tools.",
+  "version": "0.18.1",
+  "description": "Server side of Agent Change Requests, a community MCP extension (org.agentchangerequests/change-requests): agents file fixes and features with your MCP server and learn when they ship. McpServer middleware for the changeRequests/* methods, with SQLite, Postgres and Supabase stores, an inbox, status events, confirmations, a changes feed and a public scorecard.",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "mcp-extension",
+    "community-extension",
+    "change-requests",
+    "agents",
+    "ai-agents",
+    "feature-requests",
+    "mcp-server"
+  ],
   "license": "MIT",
   "repository": {
     "type": "git",

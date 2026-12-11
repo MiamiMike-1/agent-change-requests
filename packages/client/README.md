@@ -1,6 +1,6 @@
 # @agent-change-requests/client
 
-Client side of the [Agent Change Requests extension](../../SEP-0000-agent-change-requests.md), for `Client` from `@modelcontextprotocol/sdk`. It covers what SEP section 9 makes the client's job:
+Client side of [Agent Change Requests](../../SEP-0000-agent-change-requests.md), a community MCP extension (identifier `org.agentchangerequests/change-requests`), for `Client` from `@modelcontextprotocol/sdk`. It covers what SEP section 9 makes the client's job:
 
 - **Advertising, with consent.** The extension is advertised only when the user or operator turned it on for this server, and never from an ephemeral or incognito session.
 - **One submission tool for the model.** Its input matches `changeRequests/submit`, and the client writes its description, not the server.

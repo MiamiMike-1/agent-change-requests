@@ -1061,6 +1061,10 @@ export class GitHubIssueSink implements UpstreamSink {
       if (!issue) return this.unresolvedDuplicate(first!);
       first ??= issue;
       if (issue.state === "open") return { state: "open" };
+      // A merged pull request is a fact whoever merged it: merging takes write access.
+      if (issue.pull_request?.merged_at) {
+        return { state: "shipped", url: issue.html_url, at: issue.pull_request.merged_at };
+      }
       // The relay's own issue can be closed only by someone with triage rights. An issue it
       // was pointed at can also be closed by whoever opened it, which proves nothing, unless
       // that is the person who closed the relay's issue.
@@ -1093,6 +1097,16 @@ export class GitHubIssueSink implements UpstreamSink {
     return { state: "open" };
   }
 
+  /**
+   * True when a link's host is the GitHub instance apiBase names: the API's own host, or
+   * the site whose API host is "api." followed by it.
+   */
+  private isOwnHost(host: string): boolean {
+    const api = new URL(this.apiBase).host.toLowerCase();
+    const h = host.toLowerCase();
+    return h === api || `api.${h}` === api;
+  }
+
   /** A duplicate whose surviving issue cannot be followed: declined, as before 0.22.0. */
   private unresolvedDuplicate(issue: IssueResponse): UpstreamState {
     return { state: "declined", reason: `it duplicates another issue (${issue.html_url})`, url: issue.html_url };
@@ -1121,10 +1135,11 @@ export class GitHubIssueSink implements UpstreamSink {
       if (!Array.isArray(comments)) break;
       for (const comment of comments) {
         if (comment.user?.login?.toLowerCase() !== closedBy.toLowerCase()) continue;
-        // "Duplicate of #N", "Duplicate of owner/name#N", or a link to the issue.
-        const m = /^\s*duplicate of\s+(?:(?:([\w.-]+\/[\w.-]+))?#(\d+)|https?:\/\/\S+?\/([\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+))\b/im.exec(comment.body ?? "");
-        const named = m?.[1] ?? m?.[3];
-        const n = m?.[2] ?? m?.[4];
+        // "Duplicate of #N", "Duplicate of owner/name#N", or a link to the issue on this host.
+        const m = /^\s*duplicate of\s+(?:(?:([\w.-]+\/[\w.-]+))?#(\d+)|https?:\/\/([^/\s]+)\/([\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+))\b/im.exec(comment.body ?? "");
+        if (m?.[3] !== undefined && !this.isOwnHost(m[3])) continue;
+        const named = m?.[1] ?? m?.[4];
+        const n = m?.[2] ?? m?.[5];
         if (n && (!named || named.toLowerCase() === repo.toLowerCase()) && n !== number) found = n;
       }
       if (comments.length < 100) return found;

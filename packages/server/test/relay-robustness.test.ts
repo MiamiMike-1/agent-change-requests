@@ -484,6 +484,25 @@ describe("GitHubIssueSink", () => {
     expect(await sink.poll("o/r#7")).toMatchObject({ state: "declined" });
   });
 
+  it("ships a duplicate of a pull request its own author merged", async () => {
+    const { sink } = fake({
+      "/repos/o/r/issues/7": issue(7, "closed", "duplicate"),
+      "/repos/o/r/issues/7/comments": [by("maint", "Duplicate of #3")],
+      "/repos/o/r/issues/3": issue(3, "closed", null as never, { user: { login: "dev" }, closed_by: { login: "dev" }, pull_request: { merged_at: "2026-01-20T00:00:00Z" } }),
+    });
+    expect(await sink.poll("o/r#7")).toMatchObject({ state: "shipped", at: "2026-01-20T00:00:00Z" });
+  });
+
+  it("ignores a link to the same repository name on another host", async () => {
+    const { sink, urls } = fake({
+      "/repos/o/r/issues/7": issue(7, "closed", "duplicate"),
+      "/repos/o/r/issues/7/comments": [by("maint", "Duplicate of https://elsewhere.example/o/r/issues/3")],
+      "/repos/o/r/issues/3": issue(3, "closed", "completed"),
+    });
+    expect(await sink.poll("o/r#7")).toMatchObject({ state: "declined", url: "https://github.example/o/r/issues/7" });
+    expect(urls.some((u) => u.endsWith("/issues/3"))).toBe(false);
+  });
+
   it("declines a duplicate of an issue that is not planned", async () => {
     const { sink } = fake({
       "/repos/o/r/issues/7": issue(7, "closed", "duplicate"),

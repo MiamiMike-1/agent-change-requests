@@ -1,5 +1,14 @@
 # Changelog
 
+## The scorecard before sign-in (December 11, 2026)
+
+**Server package 0.20.0**
+
+No change to the SEP or to `SPEC_VERSION`.
+
+- New `anonymousScorecard` in `@agent-change-requests/server/fetch`, for a server whose MCP endpoint signs in every caller. Call the function it returns before the credential check: it answers a POST that is one JSON-RPC request for `changeRequests/scorecard` and returns `null` for anything else, leaving the body unread. It answers through the same middleware and SDK transport as the host's route, so the protocol-version header, params and `_meta` (with `specVersion` under each advertised identifier) match. One answer is computed per `cacheMs` (default 60 seconds) and shared, and a failed read is not kept. A store error goes to `onError` and the caller gets a fixed message, since anyone can call the route. Requests with an `Authorization` header go to the host's route unless `includeSignedIn` is set. So do bodies that are not JSON, bodies over `maxBodyBytes`, and anything that is not exactly one JSON-RPC 2.0 request. Until now, servers like this wrote that route by hand (SEP section 13 says a server should answer anonymous callers).
+- README: "Answering the scorecard before sign-in". SEP Reference Implementation names the helper.
+
 ## A community extension, with one identifier (December 10, 2026)
 
 **SEP** (revision `2026.12.10`)

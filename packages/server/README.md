@@ -323,6 +323,24 @@ async function handle(request: Request): Promise<Response> {
 
 The route is public, so the answer is a fixed shape: no records, no counts, and never the error text, which goes to `onError` only. The probe is one read of a request id that does not exist. If your store can check itself more cheaply or more thoroughly, give it an optional `ping()` and the health check uses that. For a server that is not built on `Request` and `Response`, call `checkHealth(options)` and send the report yourself.
 
+## Answering the scorecard before sign-in
+
+SEP section 13 says `changeRequests/scorecard` needs no principal and a server should answer anonymous callers. If your MCP endpoint signs in every caller, put `anonymousScorecard` in front of your credential check, like the health route:
+
+```ts
+import { anonymousScorecard } from "@agent-change-requests/server/fetch";
+
+const scorecard = anonymousScorecard({ service, appName: "Example MCP", extensionId: "com.example/change-requests" });
+
+async function handle(request: Request): Promise<Response> {
+  const answered = await scorecard(request);
+  if (answered) return answered;
+  // ...your credential check, then your MCP route as before.
+}
+```
+
+Pass the same `service` your MCP route uses (`installChangeRequests(...).service`), and the same `extensionAliases` if you set any. It answers only a POST whose body is one JSON-RPC request for `changeRequests/scorecard` and that has no `Authorization` header, and returns `null` for everything else, with the body still unread. A signed-in request goes to your own route, which adds that caller's notice counts; set `includeSignedIn: true` to answer those here too. The answer goes through the same middleware and SDK transport as your route, so headers, params and `_meta` are handled the same way. One answer is computed per `cacheMs` (default 60000; `asOf` says when) and shared by every caller, so anonymous traffic does not read the store on each call. Bodies over `maxBodyBytes` (default 65536) are passed on. A store error reaches `onError`, never the caller, who gets a fixed message. Only `Authorization` counts as signed in: if your callers sign in with a cookie or another header, they get the anonymous answer here, without their notice counts. The answer does not pass through your own route, so add any response headers it needs there, such as CORS. The body is read before your credential check, so your platform's request timeout and a per-address rate limit should sit in front of it, as for any open route.
+
 ## Install and stay current
 
 ```sh

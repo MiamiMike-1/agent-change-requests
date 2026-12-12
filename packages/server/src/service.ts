@@ -404,16 +404,20 @@ export class ChangeRequestService {
     if (ticket !== undefined) return this.getByTicket(requestId, ticket);
     const who = this.requireInbox(principal);
     const record = await this.ownRecord(who, requestId);
+    const links = await this.readLinks([record]);
     await this.markSeen([record]);
-    return await this.toStatus(record, { submitted: true });
+    return this.buildStatus(record, { submitted: true }, links.demand.get(record.requestId) ?? 1, links.original.get(record.requestId));
   }
 
   /** The caller's inbox. Reading a page clears the updates of the requests on it. */
   async list(principal: string | null | undefined, query: unknown = {}): Promise<Page<StatusObject>> {
     const who = this.requireInbox(principal);
     const page = await this.store.list(who, validateListQuery(query));
+    const links = await this.readLinks(page.items);
     await this.markSeen(page.items);
-    const result: Page<StatusObject> = { items: await this.toStatuses(page.items) };
+    const result: Page<StatusObject> = {
+      items: page.items.map((r) => this.buildStatus(r, {}, links.demand.get(r.requestId) ?? 1, links.original.get(r.requestId))),
+    };
     if (page.nextCursor) result.nextCursor = page.nextCursor;
     return result;
   }
@@ -421,6 +425,9 @@ export class ChangeRequestService {
   async withdraw(principal: string | null | undefined, requestId: string): Promise<StatusObject> {
     const who = this.requireInbox(principal);
     const at = this.now().toISOString();
+    // Read before the write, so a failed read cannot fail a withdrawal that was saved.
+    const before = typeof requestId === "string" ? await this.store.get(requestId) : null;
+    const links = before && before.principal === who ? await this.readLinks([before]) : undefined;
     const record = await this.mutate(requestId, (r) => {
       this.assertOwner(who, r);
       if (isTerminal(r.status)) {
@@ -432,7 +439,7 @@ export class ChangeRequestService {
     });
     await this.emit({ type: "withdrawn", requestId, principal: who, status: "withdrawn", at });
     await this.notifyDuplicates(record.requestId, at);
-    return await this.toStatus(record);
+    return this.buildStatus(record, {}, links?.demand.get(record.requestId) ?? 1, undefined);
   }
 
   async confirm(principal: string | null | undefined, input: ConfirmInput): Promise<StatusObject> {
@@ -464,8 +471,15 @@ export class ChangeRequestService {
     // A duplicate can be confirmed once the request it was merged into has shipped, which
     // is final, so it is read once before the write.
     const before = typeof input.requestId === "string" ? await this.store.get(input.requestId) : null;
-    const survivor = before?.status === "duplicate" && before.duplicateOf ? await this.liveSurvivor(before.duplicateOf, before.requestId) : null;
+    // Only for a caller the write below will accept, so a wrong ticket or principal learns nothing.
+    const allowed =
+      before !== null &&
+      (byTicket ? Boolean(before.anonymous && before.ticket && sameSecret(before.ticket, input.ticket as string)) : before.principal === who);
+    const survivor = allowed && before.status === "duplicate" && before.duplicateOf ? await this.liveSurvivor(before.duplicateOf) : null;
     const survivorShipped = survivor?.status === "shipped";
+    // Read before the write, so a failed read cannot fail a confirmation that was saved
+    // (a retry would record it twice).
+    const links = allowed ? await this.readLinks([before]) : undefined;
     const record = await this.mutate(input.requestId, (r) => {
       if (byTicket) {
         // A wrong ticket and an unknown id look the same, so tickets cannot be probed.
@@ -496,7 +510,7 @@ export class ChangeRequestService {
       r.updatedAt = at;
     });
     await this.emit({ type: "confirmed", requestId: record.requestId, principal: who, status: record.status, at });
-    return await this.toStatus(record);
+    return this.buildStatus(record, {}, links?.demand.get(record.requestId) ?? 1, links?.original.get(record.requestId));
   }
 
   /** How many of this principal's requests have an unread update. 0 for a shared credential or an anonymous caller. */
@@ -1237,7 +1251,8 @@ export class ChangeRequestService {
         await this.mutate(link.requestId, (d) => {
           if (d.status !== "duplicate" || d.duplicateOf !== link.duplicateOf) return;
           d.unread = true;
-          d.updatedAt = at;
+          // Never back in time, so a caller polling with updatedSince still sees it.
+          if (Date.parse(d.updatedAt) < Date.parse(at)) d.updatedAt = at;
         });
       } catch {
         // Like an event, a missed notice must never fail the status change that caused it.
@@ -1314,21 +1329,31 @@ export class ChangeRequestService {
    * read now.
    */
   private async toStatuses(records: ChangeRequestRecord[], options: { submitted?: boolean } = {}): Promise<StatusObject[]> {
+    const links = await this.readLinks(records);
+    return records.map((r) => this.buildStatus(r, options, links.demand.get(r.requestId) ?? 1, links.original.get(r.requestId)));
+  }
+
+  /**
+   * What the status objects of these records read through duplicateOf links: each one's
+   * demand and, for a duplicate, its original's outcome. Done before an inbox read clears
+   * any update, so a failed lookup leaves the update in place.
+   */
+  private async readLinks(records: ChangeRequestRecord[]): Promise<{ demand: Map<string, number>; original: Map<string, OriginalOutcome> }> {
     const merged = await this.mergedInto(records.map((r) => r.requestId));
     const survivors = new Map<string, ChangeRequestRecord | null>();
-    const result: StatusObject[] = [];
+    const demand = new Map<string, number>();
+    const original = new Map<string, OriginalOutcome>();
     for (const record of records) {
-      const principals = new Set([record.principal, ...(merged.get(record.requestId) ?? []).map((l) => l.principal)]);
-      let original: OriginalOutcome | undefined;
+      demand.set(record.requestId, new Set([record.principal, ...(merged.get(record.requestId) ?? []).map((l) => l.principal)]).size);
       if (record.status === "duplicate" && record.duplicateOf) {
-        const key = `${record.duplicateOf}\u0000${record.requestId}`;
-        if (!survivors.has(key)) survivors.set(key, await this.liveSurvivor(record.duplicateOf, record.requestId));
-        const survivor = survivors.get(key);
-        if (survivor) original = outcomeOf(survivor);
+        // A chain that loops (back through this record or not) ends nowhere, so one read
+        // per survivor serves every duplicate on the page.
+        if (!survivors.has(record.duplicateOf)) survivors.set(record.duplicateOf, await this.liveSurvivor(record.duplicateOf));
+        const survivor = survivors.get(record.duplicateOf);
+        if (survivor) original.set(record.requestId, outcomeOf(survivor));
       }
-      result.push(this.buildStatus(record, options, principals.size, original));
     }
-    return result;
+    return { demand, original };
   }
 
   private buildStatus(record: ChangeRequestRecord, options: { submitted?: boolean }, demand: number, original: OriginalOutcome | undefined): StatusObject {

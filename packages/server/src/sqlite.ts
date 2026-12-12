@@ -114,10 +114,11 @@ export class SqliteStore implements ChangeRequestStore, ChangeFeedStore {
         // Another process added it first.
         if (!/duplicate column/i.test(String((error as Error)?.message ?? error))) throw error;
       }
-      this.db.exec(
-        "UPDATE change_requests SET duplicate_of = json_extract(record, '$.duplicateOf') WHERE status = 'duplicate' AND duplicate_of IS NULL",
-      );
     }
+    // On every open, so a file whose first upgrade stopped partway is finished.
+    this.db.exec(
+      "UPDATE change_requests SET duplicate_of = json_extract(record, '$.duplicateOf') WHERE status = 'duplicate' AND duplicate_of IS NULL",
+    );
     this.db.exec("CREATE INDEX IF NOT EXISTS change_requests_duplicate_of ON change_requests (duplicate_of) WHERE duplicate_of IS NOT NULL");
   }
 
@@ -227,6 +228,7 @@ export class SqliteStore implements ChangeRequestStore, ChangeFeedStore {
    * other writer in between, in this process or another one using the same file.
    */
   async linkDuplicate(record: ChangeRequestRecord, expectedRevision: number, survivorId: string): Promise<LinkResult> {
+    if (record.requestId === survivorId) return "survivor_closed";
     const result = this.db
       .prepare(
         `UPDATE change_requests

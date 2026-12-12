@@ -326,6 +326,19 @@ export class SupabaseStore implements ChangeRequestStore, ChangeFeedStore {
   }
 
   async ping(): Promise<void> {
+    // The 0.26.0 function, called on ids that cannot exist so it reads and writes nothing.
+    if (typeof this.client.rpc !== "function") throw new Error("SupabaseStore needs a client with rpc() (server 0.26.0).");
+    const probe = await this.client.rpc("acr_link_duplicate", {
+      p_request_id: "",
+      p_expected_revision: 0,
+      p_survivor_id: "",
+      p_revision: 0,
+      p_unread: false,
+      p_updated_at: new Date(0).toISOString(),
+      p_about: "app",
+      p_record: "{}",
+    });
+    if (probe.error) migrationHint(new Error(`acr_link_duplicate: ${probe.error.message}`));
     // head asks for no rows, only whether each table can be read. Every table the store
     // uses is checked, so a deployment missing the later feed tables, or the grants on
     // them, is reported unhealthy instead of failing on the first submit.

@@ -116,6 +116,7 @@ export function runStoreConformance(t: TestApi, makeStore: () => ChangeRequestSt
         updatedAt: "2026-01-06T00:00:00.000Z",
       });
       assert.equal(await store.linkDuplicate(mark(a, "crq_c"), 1, "crq_c"), "survivor_closed");
+      assert.equal(await store.linkDuplicate(mark(a, "crq_a"), 1, "crq_a"), "survivor_closed");
       assert.equal(await store.linkDuplicate(mark(a, "crq_missing"), 1, "crq_missing"), "not_found");
       assert.equal(await store.linkDuplicate(mark(a, "crq_b"), 7, "crq_b"), "stale");
       assert.equal((await store.get("crq_a"))?.status, "received");

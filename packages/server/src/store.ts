@@ -37,7 +37,8 @@ export interface ChangeRequestStore {
    * Optional, and what keeps merges safe under concurrency. Writes record (a duplicate,
    * whose duplicateOf is survivorId) in place of the stored one as one atomic step, and
    * only if both hold at that moment: the stored request's revision is expectedRevision,
-   * and the survivor exists and is not a duplicate, declined or withdrawn. Lock or
+   * and the survivor is another request that exists and is not a duplicate, declined or
+   * withdrawn. Lock or
    * serialize both rows, so that A into B and B into A cannot both succeed. Returns
    * "linked" when written, "stale" for a changed revision, "survivor_closed" when the
    * survivor is a duplicate, declined or withdrawn, and "not_found" when either request
@@ -284,6 +285,7 @@ export class MemoryStore implements ChangeRequestStore, ChangeFeedStore {
 
   async linkDuplicate(record: ChangeRequestRecord, expectedRevision: number, survivorId: string): Promise<LinkResult> {
     // No await below: the checks and the write happen as one step.
+    if (record.requestId === survivorId) return "survivor_closed";
     const current = this.records.get(record.requestId);
     const survivor = this.records.get(survivorId);
     if (!current || !survivor) return "not_found";

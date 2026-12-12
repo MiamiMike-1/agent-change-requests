@@ -257,8 +257,10 @@ export class PostgresStore implements ChangeRequestStore, ChangeFeedStore {
     for (const table of ["acr_change_requests", "acr_gaps", "acr_change_feed", "acr_change_feed_readers"]) {
       await this.query(`select 1 as ok from ${table} limit 0`, []);
     }
-    // And the 0.26.0 part of the migration.
+    // And the 0.26.0 part of the migration: the column, and the function, called on ids
+    // that cannot exist so it reads and writes nothing.
     await this.query("select duplicate_of from acr_change_requests limit 0", []).catch(migrationHint);
+    await this.query("select acr_link_duplicate('', 0, '', 0, false, now(), 'app', '{}') as result", []).catch(migrationHint);
   }
 
   async appendChange(change: Omit<ChangeRecord, "seq">): Promise<ChangeRecord> {

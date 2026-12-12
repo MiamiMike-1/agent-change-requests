@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
 import { describe, expect, it } from "vitest";
 import { PostgresStore } from "../src/postgres.js";
-import { runFeedStoreConformance, runStoreConformance } from "../src/testing/conformance.js";
+import { runFeedStoreConformance, runStoreConformance, sampleRecord } from "../src/testing/conformance.js";
 
 const schema = readFileSync(new URL("../migrations/postgres.sql", import.meta.url), "utf8");
 
@@ -54,5 +54,16 @@ describe("PostgresStore records", () => {
     const jsonParams = texts.join("\n").match(/\$\d+::(text::)?jsonb/g) ?? [];
     expect(jsonParams.length).toBeGreaterThan(0);
     expect(jsonParams.every((p) => p.includes("::text::jsonb"))).toBe(true);
+  });
+});
+
+describe("PostgresStore before the 0.26.0 migration", () => {
+  it("fails its health check, and its writes, with what to run", async () => {
+    const { db, store } = await makeDb();
+    await store.ping();
+    await db.exec("drop function acr_link_duplicate(text, integer, text, integer, boolean, timestamptz, text, text)");
+    await expect(store.ping()).rejects.toThrow(/migrations\/postgres.sql/);
+    await db.exec("drop trigger acr_change_requests_duplicate_of on acr_change_requests; alter table acr_change_requests drop column duplicate_of");
+    await expect(store.insert(sampleRecord())).rejects.toThrow(/migrations\/postgres.sql/);
   });
 });

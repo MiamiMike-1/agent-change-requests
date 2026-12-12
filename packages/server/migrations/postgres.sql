@@ -115,6 +115,7 @@ declare
   v_survivor_status  text;
   v_request_revision integer;
 begin
+  if p_request_id = p_survivor_id then return 'survivor_closed'; end if;
   perform 1 from acr_change_requests
     where request_id in (p_request_id, p_survivor_id)
     order by request_id
@@ -129,6 +130,8 @@ begin
      set status = 'duplicate', about = p_about, unread = p_unread, revision = p_revision,
          updated_at = p_updated_at, record = p_record::jsonb, duplicate_of = p_survivor_id
    where request_id = p_request_id;
+  -- A role that row level security hides the row from updates nothing.
+  if not found then return 'stale'; end if;
   return 'linked';
 end;
 $$;
@@ -151,3 +154,7 @@ begin
   end if;
 end;
 $$;
+
+-- PostgREST (Supabase's API) picks up the new function on its next schema reload; this asks
+-- for one now. Without a listener it does nothing.
+notify pgrst, 'reload schema';

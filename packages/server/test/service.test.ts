@@ -442,6 +442,24 @@ describe("merging duplicates", () => {
     expect((await service.get("user_x", s.requestId)).demand).toBe(2);
   });
 
+  it("leaves an inbox update in place when reading the links fails", async () => {
+    const { service, store } = makeService();
+    const a = await service.submit("user_a", request({ idempotencyKey: "a" }));
+    const b = await service.submit("user_b", request({ idempotencyKey: "b" }));
+    await service.transition(b.requestId, { status: "duplicate", duplicateOf: a.requestId });
+    expect(await service.pendingUpdates("user_b")).toBe(1);
+    const duplicatesOf = store.duplicatesOf.bind(store);
+    store.duplicatesOf = async () => {
+      throw new Error("store down");
+    };
+    await expect(service.list("user_b")).rejects.toThrow("store down");
+    await expect(service.get("user_b", b.requestId)).rejects.toThrow("store down");
+    expect(await service.pendingUpdates("user_b")).toBe(1);
+    store.duplicatesOf = duplicatesOf;
+    expect((await service.list("user_b")).items[0]?.original?.status).toBe("received");
+    expect(await service.pendingUpdates("user_b")).toBe(0);
+  });
+
   it("sends status_changed again when the same merge is sent again", async () => {
     const { service, events } = makeService();
     const a = await service.submit("user_a", request({ idempotencyKey: "a" }));

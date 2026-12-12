@@ -122,6 +122,8 @@ describe("SqliteStore on a file from before 0.26.0", () => {
       `INSERT INTO change_requests (request_id, principal, idempotency_key, status, about, unread, revision, created_ms, created_at, updated_ms, record)
        VALUES (?, ?, ?, ?, ?, 0, 1, 0, ?, 0, ?)`,
     ).run(old.requestId, old.principal, old.idempotencyKey, old.status, old.about, old.createdAt, JSON.stringify(old));
+    // As if a first upgrade stopped after adding the column.
+    db.exec("ALTER TABLE change_requests ADD COLUMN duplicate_of TEXT");
     const store = new SqliteStore(db);
     assert.deepEqual(await store.duplicatesOf(["crq_s"]), [{ requestId: "crq_old", principal: "user_old", duplicateOf: "crq_s" }]);
     // Opening it again changes nothing.

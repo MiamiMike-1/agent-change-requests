@@ -259,7 +259,7 @@ Name the URL in your extension's specification. Triage with `service.listAll()` 
 
 An anonymous endpoint will receive junk. Plan for it:
 
-- **Volume.** `anonymousDailyCap` bounds what is stored in a day, and anonymous callers count as one principal toward `demand`. One caller could use the whole cap, so put a per-address limit in front of it with `allow`. `rateLimiter` keeps its counts in memory, which limits little on hosts that start a fresh instance per request; use your platform's limiter there.
+- **Volume.** `anonymousDailyCap` bounds what is stored in a day (on `PostgresStore` and `SupabaseStore` a burst of concurrent submits can pass it by a few, since the count comes before the insert), and anonymous callers count as one principal toward `demand`. One caller could use the whole cap, so put a per-address limit in front of it with `allow`. `rateLimiter` keeps its counts in memory, which limits little on hosts that start a fresh instance per request; use your platform's limiter there.
 - **Untrusted text.** Every field was written by a model you know nothing about. Never give request text to an agent that can act on it. Summarize and label with a model if you like, and keep a person on anything that changes code.
 - **Publishing.** To work from an issue tracker, mirror requests into it on your side with an `UpstreamRelay` on the endpoint's own service and a `GitHubIssueSink` (`repo`, `apiBase` for your GitHub host, and a token only you hold) under your extension's identifier. Do not call `attach()` there, which would publish every submission as it arrives. Call `relay.forward(requestId)` for the requests you approve, so nothing reaches a public tracker unread. Closing the issue then answers the request.
 

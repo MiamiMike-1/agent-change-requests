@@ -1,4 +1,5 @@
 import { ChangeRequestError } from "./errors.js";
+import { MAX_PAGE_SIZE } from "./store.js";
 import { CHANGE_TYPES, STATUSES, type AcceptanceTest, type Impact, type Kind, type ListQuery, type Status, type SubmitInput, type Target } from "./types.js";
 
 export const LIMITS = {
@@ -242,9 +243,10 @@ export function pickImpact(impact: Impact): Impact {
 
 /**
  * A caller's inbox filters (changeRequests/list), checked before they reach the store.
- * Only the filters the SEP defines are passed on. Any other key is dropped rather than
- * refused, so a newer client's filter does not break an older server; order, which is for
- * the builder side, is dropped too.
+ * Only the filters this server knows are passed on (the SEP's, and about and limit). Any
+ * other key is dropped rather than refused, so a newer client's filter does not break an
+ * older server; order, which is for the builder side, is dropped too. A limit out of range
+ * is brought into range, as before.
  */
 export function validateListQuery(raw: unknown): ListQuery {
   if (raw === undefined || raw === null) return {};
@@ -252,7 +254,7 @@ export function validateListQuery(raw: unknown): ListQuery {
   const input = raw as Record<string, unknown>;
   const query: ListQuery = {};
   if (input.status !== undefined) {
-    if (!Array.isArray(input.status) || input.status.length > STATUSES.length || !input.status.every((s) => (STATUSES as readonly unknown[]).includes(s))) {
+    if (!Array.isArray(input.status) || !input.status.every((s) => (STATUSES as readonly unknown[]).includes(s))) {
       throw new ChangeRequestError("invalid_params", `status must be a list of: ${STATUSES.join(", ")}.`);
     }
     query.status = [...new Set(input.status as Status[])];
@@ -268,13 +270,13 @@ export function validateListQuery(raw: unknown): ListQuery {
     query.about = input.about;
   }
   if (input.limit !== undefined) {
-    if (typeof input.limit !== "number" || !Number.isInteger(input.limit) || input.limit < 1 || input.limit > 50) {
-      throw new ChangeRequestError("invalid_params", "limit must be a whole number from 1 to 50.");
+    if (typeof input.limit !== "number" || !Number.isFinite(input.limit)) {
+      throw new ChangeRequestError("invalid_params", "limit must be a number.");
     }
-    query.limit = input.limit;
+    query.limit = Math.min(Math.max(Math.floor(input.limit), 1), MAX_PAGE_SIZE);
   }
   if (input.cursor !== undefined) {
-    if (typeof input.cursor !== "string" || input.cursor.length > 500) throw new ChangeRequestError("invalid_params", "cursor must be a nextCursor from an earlier page.");
+    if (typeof input.cursor !== "string" || input.cursor.length > 4000) throw new ChangeRequestError("invalid_params", "cursor must be a nextCursor from an earlier page.");
     query.cursor = input.cursor;
   }
   return query;

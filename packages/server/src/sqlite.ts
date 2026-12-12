@@ -108,23 +108,31 @@ export class SqliteStore implements ChangeRequestStore, ChangeFeedStore {
   /**
    * Counts and inserts in one write transaction. BEGIN IMMEDIATE takes the write lock
    * first, so another process using the same file waits instead of counting the same rows.
+   * Inside a transaction the caller already opened, it uses a savepoint instead.
    */
   async insertWithinCap(record: ChangeRequestRecord, since: string, cap: number): Promise<boolean> {
-    this.db.exec("BEGIN IMMEDIATE");
+    // No await below: in this process nothing else runs between the count and the insert.
+    // node:sqlite says isTransaction, better-sqlite3 says inTransaction.
+    const handle = this.db as { isTransaction?: boolean; inTransaction?: boolean };
+    const nested = handle.isTransaction === true || handle.inTransaction === true;
+    const begin = nested ? "SAVEPOINT acr_insert_within_cap" : "BEGIN IMMEDIATE";
+    const commit = nested ? "RELEASE acr_insert_within_cap" : "COMMIT";
+    const rollback = nested ? "ROLLBACK TO acr_insert_within_cap; RELEASE acr_insert_within_cap" : "ROLLBACK";
+    this.db.exec(begin);
     try {
       const row = this.db
         .prepare("SELECT COUNT(*) AS n FROM change_requests WHERE principal = ? AND created_ms >= ?")
         .get(record.principal, ms(since)) as { n: number | bigint };
       if (Number(row.n) >= cap) {
-        this.db.exec("ROLLBACK");
+        this.db.exec(rollback);
         return false;
       }
       this.insertRow(record);
-      this.db.exec("COMMIT");
+      this.db.exec(commit);
       return true;
     } catch (error) {
       try {
-        this.db.exec("ROLLBACK");
+        this.db.exec(rollback);
       } catch {
         // Already rolled back.
       }

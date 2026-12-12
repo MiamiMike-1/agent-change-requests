@@ -100,7 +100,9 @@ export function decodeListCursor(cursor: string | undefined, order: "updated" | 
   try {
     const parsed = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")) as { k?: unknown; t?: unknown; i?: unknown };
     if (parsed.k !== (order === "created" ? "c" : "u")) return undefined;
-    if (typeof parsed.t !== "number" || !Number.isFinite(parsed.t) || typeof parsed.i !== "string" || parsed.i.length === 0) return undefined;
+    // A time outside what a Date can hold would make the SQL stores throw: start over instead.
+    if (typeof parsed.t !== "number" || !Number.isFinite(parsed.t) || Math.abs(parsed.t) > 8.64e15) return undefined;
+    if (typeof parsed.i !== "string" || parsed.i.length === 0) return undefined;
     return { t: parsed.t, i: parsed.i };
   } catch {
     return undefined;

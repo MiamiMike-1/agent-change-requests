@@ -348,7 +348,12 @@ export class ChangeRequestService {
       if (raced) return this.replay(raced, params, anonymous);
       throw error;
     }
-    if (!inserted) await capped();
+    if (!inserted) {
+      // The same key may have taken the last slot a moment ago: answer as for a retry.
+      const raced = await this.store.findByIdempotencyKey(who, params.idempotencyKey);
+      if (raced) return this.replay(raced, params, anonymous);
+      await capped();
+    }
     await this.emit({ type: "submitted", requestId, principal: who, status: "received", at });
     return { ...record.firstResult };
   }
@@ -790,55 +795,7 @@ export class ChangeRequestService {
     const now = this.now().toISOString();
     const stageAt = input.at ?? now;
 
-    let survivor: ChangeRequestRecord | undefined;
-    if (input.status === "duplicate") {
-      if (!input.duplicateOf || input.duplicateOf === requestId) {
-        throw new ChangeRequestError("invalid_params", "A duplicate needs duplicateOf naming another request.");
-      }
-      survivor = await this.resolveSurvivor(input.duplicateOf, requestId);
-    }
-
-    if (survivor) {
-      // A merge touches two records and stores have no transaction across them, so it
-      // runs in three steps that can each be retried: the survivor first claims this
-      // request, then this request is marked, then the survivor takes over its demand.
-      // A failure after the mark is repaired by sending the same transition again.
-      const current = await this.store.get(requestId);
-      if (!current) throw new ChangeRequestError("not_found", "No such request.");
-      const repair = current.status === "duplicate" && current.duplicateOf === survivor.requestId;
-      const claimed = await this.claimDuplicate(survivor.requestId, [requestId, ...(current.duplicates ?? [])]);
-      let record: ChangeRequestRecord;
-      if (repair) {
-        record = current;
-      } else {
-        try {
-          record = await this.mutate(requestId, (r) => {
-            this.checkTransition(r, input.status);
-            // A reciprocal merge (this request's survivor was merged into this request
-            // meanwhile) would leave no survivor: refuse it.
-            if (r.duplicates?.includes(survivor!.requestId)) {
-              throw new ChangeRequestError("invalid_transition", "duplicateOf names a request merged into this one.");
-            }
-            this.applyTransition(r, input, stageAt, now);
-            r.duplicateOf = survivor!.requestId;
-            r.original = outcomeOf(survivor!);
-          });
-        } catch (error) {
-          await this.unclaimDuplicate(survivor.requestId, claimed);
-          throw error;
-        }
-      }
-      // Demand counts distinct principals, never submissions. The survivor also takes over
-      // this request's own duplicates, so a later change to it reaches all of them.
-      await this.mutate(survivor.requestId, (s) => {
-        for (const p of record.demandFrom) if (!s.demandFrom.includes(p)) s.demandFrom.push(p);
-        s.duplicates = [...new Set([...(s.duplicates ?? []), requestId, ...(record.duplicates ?? [])])];
-      });
-      if (repair) return record;
-      await this.updateDuplicates(record, now);
-      await this.emit({ type: "status_changed", requestId, principal: record.principal, status: record.status, at: now });
-      return record;
-    }
+    if (input.status === "duplicate") return this.mergeDuplicate(requestId, input, stageAt, now);
 
     const record = await this.mutate(requestId, (r) => {
       this.checkTransition(r, input.status);
@@ -1063,34 +1020,156 @@ export class ChangeRequestService {
   }
 
   /**
-   * The first step of a merge: the survivor lists the requests merged into it, checked
-   * inside its own write so it cannot have been merged away or closed meanwhile. A listed
-   * request that is not (yet) a duplicate is left alone by updateDuplicates.
+   * Marks a request a duplicate. A merge touches several records and stores have no
+   * transaction across them, so it runs in steps that can each be retried: the survivor
+   * first lists the request (checked inside its own write, so it is still open), then the
+   * request is marked, then every request up the chain takes over its demand and its own
+   * duplicates. Sending the same transition again after a failure finishes the merge.
    */
-  private async claimDuplicate(survivorId: string, ids: string[]): Promise<string[]> {
-    let added: string[] = [];
-    await this.mutate(survivorId, (s) => {
-      if (s.status === "duplicate" || s.status === "declined" || s.status === "withdrawn") {
-        throw new ChangeRequestError("terminal_status", `duplicateOf names a ${s.status} request.`);
+  private async mergeDuplicate(requestId: string, input: TransitionInput, stageAt: string, now: string): Promise<ChangeRequestRecord> {
+    if (!input.duplicateOf || input.duplicateOf === requestId) {
+      throw new ChangeRequestError("invalid_params", "A duplicate needs duplicateOf naming another request.");
+    }
+    const current = await this.store.get(requestId);
+    if (!current) throw new ChangeRequestError("not_found", "No such request.");
+
+    // Already marked: the same merge sent again finishes it, whatever happened to its
+    // survivor since. A merge into anything else is refused.
+    if (current.status === "duplicate" && current.duplicateOf) {
+      const was = await this.liveSurvivor(current.duplicateOf);
+      const asked = current.duplicateOf === input.duplicateOf ? was : await this.liveSurvivor(input.duplicateOf);
+      if (!was || !asked || was.requestId !== asked.requestId) {
+        throw new ChangeRequestError("terminal_status", "This request is already duplicate.");
       }
-      added = ids.filter((id) => !s.duplicates?.includes(id));
-      if (added.length) s.duplicates = [...(s.duplicates ?? []), ...added];
-    });
-    return added;
+      return this.finishMerge(current, now);
+    }
+
+    const survivor = await this.resolveSurvivor(input.duplicateOf, requestId);
+    this.checkTransition(current, "duplicate");
+    const reciprocal = (r: ChangeRequestRecord) => {
+      if (r.duplicates?.includes(survivor.requestId)) {
+        throw new ChangeRequestError("invalid_transition", "duplicateOf names a request merged into this one.");
+      }
+    };
+    reciprocal(current);
+    const claimed = await this.claimDuplicate(survivor.requestId, requestId);
+    let marked: ChangeRequestRecord;
+    try {
+      marked = await this.mutate(requestId, (r) => {
+        this.checkTransition(r, input.status);
+        reciprocal(r);
+        this.applyTransition(r, input, stageAt, now);
+        r.duplicateOf = survivor.requestId;
+        r.original = outcomeOf(claimed);
+      });
+    } catch (error) {
+      // The same merge sent twice at once: the other one marked it, so finish that one.
+      const latest = await this.store.get(requestId);
+      if (latest?.status === "duplicate" && latest.duplicateOf === survivor.requestId) return this.finishMerge(latest, now);
+      await this.unclaimDuplicate(survivor.requestId, requestId);
+      throw error;
+    }
+    // Merges running at once in a circle (A into B, B into C, C into A) would leave no
+    // survivor: one whose chain comes back to itself undoes its mark.
+    if (!(await this.liveSurvivor(survivor.requestId))) {
+      await this.mutate(requestId, (r) => {
+        if (r.status !== "duplicate" || r.duplicateOf !== survivor.requestId) return;
+        r.status = current.status;
+        r.unread = current.unread;
+        r.updatedAt = now;
+        for (const field of ["message", "resolution", "version", "duplicateOf", "original"] as const) {
+          if (current[field] === undefined) delete r[field];
+          else (r as unknown as Record<string, unknown>)[field] = current[field];
+        }
+      });
+      await this.unclaimDuplicate(survivor.requestId, requestId);
+      throw new ChangeRequestError("invalid_transition", "duplicateOf leads back to this request.");
+    }
+    return this.finishMerge(marked, now);
   }
 
   /**
-   * Undoes the part of a claim this merge added, when the mark was refused. Best effort:
-   * a request listed on a survivor it was never merged into gets that survivor's outcome
-   * only if it is itself a duplicate, so the leftover matters only for requests that were
-   * already merged into the refused one.
+   * The last steps of a merge, safe to repeat: every request up the chain from the
+   * request's survivor takes over its demand (distinct principals, never submissions) and
+   * lists it and its own duplicates, so a later change to the live survivor reaches them.
+   * Then the request, and its duplicates, take the live survivor's outcome.
    */
-  private async unclaimDuplicate(survivorId: string, added: string[]): Promise<void> {
-    if (!added.length) return;
+  private async finishMerge(record: ChangeRequestRecord, now: string): Promise<ChangeRequestRecord> {
+    const ids = [record.requestId, ...(record.duplicates ?? [])];
+    const seen = new Set<string>([record.requestId]);
+    let live: ChangeRequestRecord | undefined;
+    for (let id = record.duplicateOf; id && !seen.has(id) && seen.size <= 10; ) {
+      seen.add(id);
+      const s = await this.mutate(id, (s) => {
+        for (const p of record.demandFrom) if (!s.demandFrom.includes(p)) s.demandFrom.push(p);
+        const missing = ids.filter((d) => d !== s.requestId && !s.duplicates?.includes(d));
+        if (missing.length) s.duplicates = [...(s.duplicates ?? []), ...missing];
+      });
+      if (s.status === "duplicate" && s.duplicateOf) {
+        id = s.duplicateOf;
+        continue;
+      }
+      live = s;
+      break;
+    }
+    let result = record;
+    if (live) {
+      const outcome = outcomeOf(live);
+      result = await this.mutate(record.requestId, (r) => {
+        if (r.status !== "duplicate" || JSON.stringify(r.original) === JSON.stringify(outcome)) return;
+        r.original = outcome;
+        r.unread = true;
+        r.updatedAt = now;
+      });
+    }
+    await this.updateDuplicates(result, now);
+    // Sent again when a retry finishes a merge: a listener may get it twice, never not at all.
+    await this.emit({ type: "status_changed", requestId: result.requestId, principal: result.principal, status: result.status, at: now });
+    return result;
+  }
+
+  /** The open (or shipped) request at the end of a duplicate chain, or null if there is none. */
+  private async liveSurvivor(startId: string): Promise<ChangeRequestRecord | null> {
+    const seen = new Set<string>();
+    for (let id: string | undefined = startId; id && !seen.has(id) && seen.size < 10; ) {
+      seen.add(id);
+      const r = await this.store.get(id);
+      if (!r) return null;
+      if (r.status === "duplicate") {
+        id = r.duplicateOf;
+        continue;
+      }
+      return r;
+    }
+    return null;
+  }
+
+  /**
+   * The first step of a merge: the survivor lists the request, checked inside its own
+   * write so it cannot have been merged away or closed meanwhile. Returns the survivor as
+   * written. A listed request that is not (yet) a duplicate is left alone by updateDuplicates.
+   */
+  private async claimDuplicate(survivorId: string, requestId: string): Promise<ChangeRequestRecord> {
+    return this.mutate(survivorId, (s) => {
+      if (s.status === "duplicate" || s.status === "declined" || s.status === "withdrawn") {
+        throw new ChangeRequestError("terminal_status", `duplicateOf names a ${s.status} request.`);
+      }
+      if (!s.duplicates?.includes(requestId)) s.duplicates = [...(s.duplicates ?? []), requestId];
+    });
+  }
+
+  /**
+   * Takes a request off a survivor's list when its mark was refused, unless it has since
+   * become a duplicate of that survivor after all. Best effort: a listed request that is
+   * not a duplicate is left alone by updateDuplicates.
+   */
+  private async unclaimDuplicate(survivorId: string, requestId: string): Promise<void> {
     try {
+      const latest = await this.store.get(requestId);
+      if (latest?.status === "duplicate" && latest.duplicateOf === survivorId) return;
       await this.mutate(survivorId, (s) => {
-        if (!s.duplicates?.some((id) => added.includes(id))) return;
-        s.duplicates = s.duplicates.filter((id) => !added.includes(id));
+        if (!s.duplicates?.includes(requestId)) return;
+        s.duplicates = s.duplicates.filter((id) => id !== requestId);
         if (s.duplicates.length === 0) delete s.duplicates;
       });
     } catch {

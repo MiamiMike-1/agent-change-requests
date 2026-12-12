@@ -83,6 +83,16 @@ describe("submit", () => {
     await service.submit("user_b", request());
   });
 
+  it("answers a same-key retry that races its original for the last slot as a retry", async () => {
+    const { service } = makeService({ dailyCap: 2 });
+    await service.submit("user_a", request({ idempotencyKey: "first" }));
+    const [one, two] = await Promise.all([
+      service.submit("user_a", request({ idempotencyKey: "again" })),
+      service.submit("user_a", request({ idempotencyKey: "again" })),
+    ]);
+    expect(two.requestId).toBe(one.requestId);
+  });
+
   it("holds the cap for concurrent submits on a store that checks and inserts in one step", async () => {
     const { service, store } = makeService({ dailyCap: 2 });
     const results = await Promise.allSettled(
@@ -299,8 +309,7 @@ describe("inbox filters", () => {
       { status: ["nope"] },
       { updatedSince: "yesterday" },
       { about: "other" },
-      { limit: 0 },
-      { limit: 2.5 },
+      { limit: "5" },
       { cursor: 5 },
     ]) {
       await expect(service.list("user_a", bad), JSON.stringify(bad)).rejects.toMatchObject({ reason: "invalid_params" });
@@ -335,6 +344,61 @@ describe("merging duplicates without a transaction", () => {
     // And the duplicate still hears of the survivor's outcome.
     await service.transition(a.requestId, { status: "triaged" });
     expect((await store.get(b.requestId))?.original?.status).toBe("triaged");
+  });
+
+  it("finishes a merge on retry after the survivor was merged on, and updates the request's own duplicates", async () => {
+    const { service, store } = makeService();
+    const r = await service.submit("user_r", request({ idempotencyKey: "r" }));
+    const t = await service.submit("user_t", request({ idempotencyKey: "t" }));
+    const s = await service.submit("user_s", request({ idempotencyKey: "s" }));
+    const c = await service.submit("user_c", request({ idempotencyKey: "c" }));
+    await service.transition(t.requestId, { status: "duplicate", duplicateOf: r.requestId });
+    // R's merge into S fails after R is marked: S's second write fails once.
+    const update = store.update.bind(store);
+    let writes = 0;
+    store.update = async (record, expected) => {
+      if (record.requestId === s.requestId && ++writes === 2) throw new Error("store down");
+      return update(record, expected);
+    };
+    await expect(service.transition(r.requestId, { status: "duplicate", duplicateOf: s.requestId })).rejects.toThrow("store down");
+    // S is merged on into C before the retry.
+    await service.transition(s.requestId, { status: "duplicate", duplicateOf: c.requestId });
+    await service.transition(c.requestId, { status: "triaged" });
+    await service.transition(r.requestId, { status: "duplicate", duplicateOf: s.requestId });
+    const live = await store.get(c.requestId);
+    expect([...live!.demandFrom].sort()).toEqual(["user_c", "user_r", "user_s", "user_t"]);
+    expect((await store.get(r.requestId))?.original?.status).toBe("triaged");
+    expect((await store.get(t.requestId))?.original?.status).toBe("triaged");
+    // A merge of an already merged request into something else is still refused.
+    const other = await service.submit("user_o", request({ idempotencyKey: "o" }));
+    await expect(service.transition(r.requestId, { status: "duplicate", duplicateOf: other.requestId })).rejects.toMatchObject({ reason: "terminal_status" });
+  });
+
+  it("keeps the survivor's list when the same merge is sent twice at once", async () => {
+    const { service, store } = makeService();
+    const a = await service.submit("user_a", request({ idempotencyKey: "a" }));
+    const b = await service.submit("user_b", request({ idempotencyKey: "b" }));
+    const results = await Promise.allSettled([
+      service.transition(b.requestId, { status: "duplicate", duplicateOf: a.requestId }),
+      service.transition(b.requestId, { status: "duplicate", duplicateOf: a.requestId }),
+    ]);
+    expect(results.every((x) => x.status === "fulfilled")).toBe(true);
+    expect((await store.get(a.requestId))?.duplicates).toEqual([b.requestId]);
+    await service.transition(a.requestId, { status: "triaged" });
+    expect((await store.get(b.requestId))?.original?.status).toBe("triaged");
+  });
+
+  it("leaves a survivor when merges run at once in a circle", async () => {
+    const { service, store } = makeService();
+    const ids = [];
+    for (const k of ["a", "b", "c"]) ids.push((await service.submit(`user_${k}`, request({ idempotencyKey: k }))).requestId);
+    await Promise.allSettled([
+      service.transition(ids[0]!, { status: "duplicate", duplicateOf: ids[1]! }),
+      service.transition(ids[1]!, { status: "duplicate", duplicateOf: ids[2]! }),
+      service.transition(ids[2]!, { status: "duplicate", duplicateOf: ids[0]! }),
+    ]);
+    const statuses = await Promise.all(ids.map(async (id) => (await store.get(id))?.status));
+    expect(statuses.filter((x) => x !== "duplicate").length).toBeGreaterThan(0);
   });
 
   it("refuses a reciprocal merge instead of leaving no survivor", async () => {

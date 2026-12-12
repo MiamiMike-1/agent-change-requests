@@ -96,6 +96,8 @@ function ms(iso: string): number {
 
 export class SqliteStore implements ChangeRequestStore, ChangeFeedStore {
   private readonly db: SqliteDatabase;
+  /** False when open() was given ":memory:"; unknown (unset) for a database passed in. */
+  persistent?: boolean;
 
   /** Wraps an open database and creates the tables if they are missing. */
   constructor(db: SqliteDatabase) {
@@ -135,7 +137,9 @@ export class SqliteStore implements ChangeRequestStore, ChangeFeedStore {
     }
     const db = new sqlite.DatabaseSync(path);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
-    return new SqliteStore(db);
+    const store = new SqliteStore(db);
+    store.persistent = path !== ":memory:" && path !== "";
+    return store;
   }
 
   async insert(record: ChangeRequestRecord): Promise<void> {

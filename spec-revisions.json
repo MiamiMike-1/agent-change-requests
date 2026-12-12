@@ -2,6 +2,19 @@
   "about": "Revisions of the Agent Change Requests draft, newest first. Each entry has the shape of a changes feed entry (SEP section 12), so the maintainers' endpoint can publish it as is. `version` is the value servers advertise as `specVersion` (SEP section 1). Drafts before 2026.12.03 were not versioned; CHANGELOG.md has their history.",
   "revisions": [
     {
+      "version": "2026.12.12.2",
+      "type": "changed",
+      "breaking": true,
+      "summary": "Idempotency (Section 3): a server MUST refuse an idempotencyKey shorter than 32 characters from callers it cannot tell apart (anonymous callers and shared credentials), so a guessed key cannot return another caller's result or ticket; the retry rules for those callers also cover shared credentials. A random UUID meets it.",
+      "changed": [
+        {
+          "type": "extension",
+          "name": "org.agentchangerequests/change-requests",
+          "component": "spec"
+        }
+      ]
+    },
+    {
       "version": "2026.12.12.1",
       "type": "changed",
       "summary": "Changes feed (Section 12): currentVersion must not reveal a version that only changes hidden from the caller carry, and an entry counts as read for the changes notice only once the feed has returned it to the principal (on one page, or across the pages of one run with the same parameters), not when a filter or page left it out. Entries published before a principal's first contact count as read. No method or field changes.",

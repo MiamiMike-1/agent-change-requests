@@ -36,8 +36,8 @@ describe("anonymous callers (SEP section 3)", () => {
 
   it("get the same answer, ticket included, for a repeated idempotency key", async () => {
     const { service } = makeService({ anonymous: true });
-    const first = await service.submit(null, request({ idempotencyKey: "same" }));
-    expect(await service.submit(null, request({ idempotencyKey: "same" }))).toEqual({ ...first, replayed: true });
+    const first = await service.submit(null, request({ idempotencyKey: "same-6f1e2d3c4b5a69788796a5b4c3d2e1f0" }));
+    expect(await service.submit(null, request({ idempotencyKey: "same-6f1e2d3c4b5a69788796a5b4c3d2e1f0" }))).toEqual({ ...first, replayed: true });
   });
 
   it("have no inbox, cannot withdraw or confirm, and get no notice", async () => {
@@ -68,5 +68,24 @@ describe("anonymous callers (SEP section 3)", () => {
     const { service } = makeService({ anonymous: true });
     expect(await reason(service.submit(ANONYMOUS_PRINCIPAL, request()))).toBe("unauthenticated");
     expect(await reason(service.list(ANONYMOUS_PRINCIPAL))).toBe("unauthenticated");
+  });
+});
+
+describe("idempotency keys from callers that cannot be told apart (SEP section 3)", () => {
+  it("refuses a short key from an anonymous caller, before looking it up", async () => {
+    const { service } = makeService({ anonymous: true });
+    expect(await reason(service.submit(null, request({ idempotencyKey: "req-1" })))).toBe("invalid_params");
+    expect(await reason(service.submit(null, request({ idempotencyKey: "x".repeat(31) })))).toBe("invalid_params");
+    expect((await service.submit(null, request({ idempotencyKey: "x".repeat(32) }))).ticket).toBeDefined();
+  });
+
+  it("holds shared credentials to the same rules, and leaves signed-in callers alone", async () => {
+    const { service } = makeService({ isSharedCredential: (p) => p === "team_key" });
+    expect(await reason(service.submit("team_key", request({ idempotencyKey: "req-1" })))).toBe("invalid_params");
+    const key = "team-6f1e2d3c4b5a69788796a5b4c3d2e1f0";
+    const first = await service.submit("team_key", request({ idempotencyKey: key }));
+    expect(await service.submit("team_key", request({ idempotencyKey: key }))).toEqual({ ...first, replayed: true });
+    expect(await reason(service.submit("team_key", request({ idempotencyKey: key, title: "Someone else's request" })))).toBe("invalid_params");
+    expect((await service.submit("user_a", request({ idempotencyKey: "req-1" }))).replayed).toBeUndefined();
   });
 });

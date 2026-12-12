@@ -286,3 +286,40 @@ describe("installChangeRequests", () => {
     await expect(call("changeRequests/submit", request())).rejects.toMatchObject({ data: { reason: "unauthenticated" } });
   });
 });
+
+describe("retention terms warning", () => {
+  const install = (options: Partial<ChangeRequestsOptions>) => {
+    const warnings: string[] = [];
+    installChangeRequests(new McpServer({ name: "app", version: "1.0.0" }), {
+      appName: "App",
+      extensionId: "com.example/change-requests",
+      getPrincipal: () => "user_a",
+      onWarning: (m) => void warnings.push(m),
+      ...options,
+    });
+    return warnings;
+  };
+
+  it("warns once when a store keeps requests and no policyUri is set", () => {
+    const file = join(mkdtempSync(join(tmpdir(), "acr-")), "requests.db");
+    const warnings = install({ store: file });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("policyUri");
+  });
+
+  it("does not warn with a policyUri, or for a store that loses its requests", async () => {
+    const { MemoryStore } = await import("../src/store.js");
+    const file = join(mkdtempSync(join(tmpdir(), "acr-")), "requests.db");
+    expect(install({ store: file, policyUri: "https://example.com/policy" })).toEqual([]);
+    expect(install({})).toEqual([]);
+    expect(install({ store: ":memory:" })).toEqual([]);
+    expect(install({ store: new MemoryStore() })).toEqual([]);
+  });
+
+  it("counts a store that does not say as one that keeps requests", async () => {
+    const { MemoryStore } = await import("../src/store.js");
+    const custom = Object.assign(Object.create(MemoryStore.prototype) as InstanceType<typeof MemoryStore>, new MemoryStore());
+    Object.defineProperty(custom, "persistent", { value: undefined });
+    expect(install({ store: custom })).toHaveLength(1);
+  });
+});

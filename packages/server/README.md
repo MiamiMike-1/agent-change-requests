@@ -5,7 +5,7 @@ Server side of [Agent Change Requests](../../SEP-0000-agent-change-requests.md),
 It handles the parts every server needs the same way:
 
 - **Protocol methods:** `changeRequests/submit`, `/get`, `/list`, `/withdraw`, `/confirm`, and `/changes` as middleware for `McpServer`, advertised under `capabilities.extensions`, in one call.
-- **SQLite store:** `SqliteStore` on `node:sqlite` (Node 22.5 and later) or `better-sqlite3`, so requests outlive the session that filed them.
+- **SQLite store:** `SqliteStore` on `node:sqlite` (Node 22.5 and later; before 22.13 run Node with `--experimental-sqlite`) or `better-sqlite3`, so requests outlive the session that filed them.
 - **Status events:** `changeRequest.updated` with the status object, handed to your Events implementation on every status change.
 
 - **Request rules:** the fields and limits in SEP section 3, idempotency keys, and a daily cap per caller.

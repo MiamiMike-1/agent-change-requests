@@ -10,7 +10,10 @@ describe("SqliteStore.insertWithinCap inside the caller's own transaction", () =
   async function open() {
     const { DatabaseSync } = await import("node:sqlite");
     const db = new DatabaseSync(":memory:");
-    return { db, store: new SqliteStore(db) };
+    // Only exec and prepare, like node:sqlite in early Node 22, which can't say whether
+    // a transaction is open.
+    const bare = { exec: db.exec.bind(db), prepare: db.prepare.bind(db) };
+    return { db, store: new SqliteStore(bare) };
   }
   const since = "2026-01-01T00:00:00.000Z";
 
@@ -46,7 +49,14 @@ describe("SqliteStore.insertWithinCap inside the caller's own transaction", () =
     db.close();
   });
 
-  it("counts rows that another connection to the same file wrote", async () => {
+  it("takes a cap given as text", async () => {
+    const { db, store } = await open();
+    assert.equal(await store.insertWithinCap(sampleRecord(), since, "1" as unknown as number), true);
+    assert.equal(await store.insertWithinCap(sampleRecord({ requestId: "crq_2", idempotencyKey: "k2" }), since, "1" as unknown as number), false);
+    db.close();
+  });
+
+  it("counts rows that another connection to the same file wrote (one after another)", async () => {
     const { DatabaseSync } = await import("node:sqlite");
     const { mkdtempSync, rmSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
@@ -69,5 +79,32 @@ describe("SqliteStore.insertWithinCap inside the caller's own transaction", () =
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("SqliteStore on Node 22.5's node:sqlite", () => {
+  it("treats a row of nulls as no row", async () => {
+    const { DatabaseSync } = await import("node:sqlite");
+    const db = new DatabaseSync(":memory:");
+    // Node 22.5 returns a row with every column null when nothing matches.
+    const nullRows = {
+      exec: db.exec.bind(db),
+      prepare(sql: string) {
+        const statement = db.prepare(sql);
+        const columns = [...sql.matchAll(/SELECT (.*?) FROM/gi)][0]?.[1]?.split(",").map((c) => c.trim().split(/\s+/).pop()!) ?? [];
+        return {
+          run: (...params: unknown[]) => statement.run(...(params as never[])),
+          all: (...params: unknown[]) => statement.all(...(params as never[])),
+          get: (...params: unknown[]) =>
+            statement.get(...(params as never[])) ?? Object.fromEntries(columns.map((c) => [c, null])),
+        };
+      },
+    };
+    const store = new SqliteStore(nullRows);
+    assert.equal(await store.getReader("nobody"), null);
+    assert.equal(await store.get("crq_missing"), null);
+    assert.equal(await store.findByIdempotencyKey("user_a", "missing"), null);
+    await assert.rejects(store.update(sampleRecord({ requestId: "crq_missing" }), 1), /not found/);
+    db.close();
   });
 });

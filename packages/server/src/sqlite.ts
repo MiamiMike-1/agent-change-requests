@@ -70,6 +70,15 @@ interface Row {
   record: string;
 }
 
+/**
+ * node:sqlite in Node 22.5 returns a row of nulls, not undefined, when nothing matches.
+ * Every row these queries look up has a non-null first column, so that means "no row".
+ */
+function found<T extends object>(row: T | undefined | null): T | undefined {
+  if (!row) return undefined;
+  return Object.values(row).every((v) => v === null) ? undefined : row;
+}
+
 function ms(iso: string): number {
   const t = Date.parse(iso);
   if (Number.isNaN(t)) throw new Error(`Not an ISO 8601 time: ${iso}`);
@@ -94,7 +103,7 @@ export class SqliteStore implements ChangeRequestStore, ChangeFeedStore {
       | { DatabaseSync: new (path: string) => SqliteDatabase }
       | undefined;
     if (!sqlite) {
-      throw new Error("node:sqlite needs Node 22.5 or later. Pass a better-sqlite3 database to new SqliteStore() instead.");
+      throw new Error("node:sqlite needs Node 22.5 or later (22.5 to 22.12 also need --experimental-sqlite). Pass a better-sqlite3 database to new SqliteStore() instead.");
     }
     const db = new sqlite.DatabaseSync(path);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
@@ -114,6 +123,14 @@ export class SqliteStore implements ChangeRequestStore, ChangeFeedStore {
    * already read gets "database is locked" at once when another process is writing.
    */
   async insertWithinCap(record: ChangeRequestRecord, since: string, cap: number): Promise<boolean> {
+    // A cap read from an environment variable can arrive as text.
+    const limit = Number(cap);
+    // A plain read first, so a full cap is refused without asking for the write lock.
+    const row = this.db
+      .prepare("SELECT COUNT(*) AS n FROM change_requests WHERE principal = ? AND created_ms >= ?")
+      .get(record.principal, ms(since)) as { n: number | bigint };
+    if (Number(row.n) >= limit) return false;
+    // The guarded INSERT settles a race for the last slot.
     const result = this.db
       .prepare(
         `INSERT INTO change_requests
@@ -121,7 +138,7 @@ export class SqliteStore implements ChangeRequestStore, ChangeFeedStore {
          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
           WHERE (SELECT COUNT(*) FROM change_requests WHERE principal = ? AND created_ms >= ?) < ?`,
       )
-      .run(...this.rowValues(record), record.principal, ms(since), cap);
+      .run(...this.rowValues(record), record.principal, ms(since), limit);
     return Number(result.changes) === 1;
   }
 
@@ -152,7 +169,9 @@ export class SqliteStore implements ChangeRequestStore, ChangeFeedStore {
   }
 
   async update(record: ChangeRequestRecord, expectedRevision: number): Promise<boolean> {
-    const exists = this.db.prepare("SELECT 1 AS found FROM change_requests WHERE request_id = ?").get(record.requestId);
+    const exists = found(
+      this.db.prepare("SELECT 1 AS found FROM change_requests WHERE request_id = ?").get(record.requestId) as object | undefined,
+    );
     if (!exists) throw new Error("requestId not found");
     const result = this.db
       .prepare(
@@ -174,14 +193,16 @@ export class SqliteStore implements ChangeRequestStore, ChangeFeedStore {
   }
 
   async get(requestId: string): Promise<ChangeRequestRecord | null> {
-    const row = this.db.prepare("SELECT record FROM change_requests WHERE request_id = ?").get(requestId) as Row | undefined;
+    const row = found(this.db.prepare("SELECT record FROM change_requests WHERE request_id = ?").get(requestId) as Row | undefined);
     return row ? (JSON.parse(row.record) as ChangeRequestRecord) : null;
   }
 
   async findByIdempotencyKey(principal: string, idempotencyKey: string): Promise<ChangeRequestRecord | null> {
-    const row = this.db
-      .prepare("SELECT record FROM change_requests WHERE principal = ? AND idempotency_key = ?")
-      .get(principal, idempotencyKey) as Row | undefined;
+    const row = found(
+      this.db
+        .prepare("SELECT record FROM change_requests WHERE principal = ? AND idempotency_key = ?")
+        .get(principal, idempotencyKey) as Row | undefined,
+    );
     return row ? (JSON.parse(row.record) as ChangeRequestRecord) : null;
   }
 
@@ -299,9 +320,11 @@ export class SqliteStore implements ChangeRequestStore, ChangeFeedStore {
   }
 
   async getReader(principal: string): Promise<FeedReader | null> {
-    const row = this.db
-      .prepare("SELECT principal, seen_seq, muted FROM change_feed_readers WHERE principal = ?")
-      .get(principal) as { principal: string; seen_seq: number | bigint; muted: number | bigint } | undefined;
+    const row = found(
+      this.db
+        .prepare("SELECT principal, seen_seq, muted FROM change_feed_readers WHERE principal = ?")
+        .get(principal) as { principal: string; seen_seq: number | bigint; muted: number | bigint } | undefined,
+    );
     return row ? { principal: row.principal, seenSeq: Number(row.seen_seq), muted: Number(row.muted) === 1 } : null;
   }
 

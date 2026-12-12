@@ -8,7 +8,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { McpError } from "@modelcontextprotocol/sdk/types.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
-import { installChangeRequests, type ChangeRequestsOptions, type InstalledChangeRequests } from "./middleware.js";
+import { installChangeRequests, subscribeOnce, type ChangeRequestsOptions, type InstalledChangeRequests } from "./middleware.js";
 import { ChangeRequestService } from "./service.js";
 import type { ChangeRequestStore } from "./store.js";
 
@@ -89,6 +89,8 @@ export function changeRequestsFetchHandler(options: ChangeRequestsFetchOptions):
   const { store, serverInfo, instructions, configure, maxBodyBytes = 65_536, allow, ...rest } = options;
   const info = serverInfo ?? { name: options.appName, version: "1.0.0" };
   const service = new ChangeRequestService({ ...rest, store, currentVersion: rest.currentVersion ?? info.version });
+  // Subscribed now, so a status change made before the first request is published too.
+  if (rest.publishEvent) subscribeOnce(service, rest.publishEvent);
 
   const handler = async (incoming: Request): Promise<Response> => {
     // Nothing is kept between requests, so there is no event stream to open with GET and

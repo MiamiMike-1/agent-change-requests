@@ -332,7 +332,7 @@ describe("GitHubIssueSink", () => {
       calls.push({ url, init });
       return new Response(JSON.stringify(replies.shift()), { status: 200 });
     }) as unknown as typeof fetch;
-    const sink = new GitHubIssueSink({ repo: "o/r", token: "t", fetch: fakeFetch });
+    const sink = new GitHubIssueSink({ repo: "o/r", token: "t", apiBase: "https://api.github.example", fetch: fakeFetch });
 
     const sent = await sink.forward({
       requestId: "crq_1",
@@ -342,7 +342,7 @@ describe("GitHubIssueSink", () => {
       submittedAt: "2026-01-01T00:00:00Z",
     });
     expect(sent).toEqual({ ref: "o/r#7", url: "https://github.com/o/r/issues/7" });
-    expect(calls[0]!.url).toBe("https://api.github.com/repos/o/r/issues");
+    expect(calls[0]!.url).toBe("https://api.github.example/repos/o/r/issues");
     const body = JSON.parse(String(calls[0]!.init.body));
     expect(body.title).toBe("Hi @​team");
     expect(body.labels).toEqual(["agent-change-request"]);
@@ -713,9 +713,9 @@ describe("ChangeRequestsEndpointSink", () => {
       methods.push(method);
       return call(method, params);
     };
-    const sink = new ChangeRequestsEndpointSink({ call: counted });
-    const { service } = makeService();
     let clock = Date.parse("2027-01-01T00:00:00Z");
+    const sink = new ChangeRequestsEndpointSink({ call: counted, now: () => new Date(clock) });
+    const { service } = makeService();
     const relay = new UpstreamRelay({ service, sinks: { [EXT]: sink }, extensionId: EXT, now: () => new Date(clock) });
     const { requestId } = await service.submit("user_a", specRequest());
     await relay.forward(requestId);

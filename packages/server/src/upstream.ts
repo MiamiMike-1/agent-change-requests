@@ -39,6 +39,27 @@ export interface UpstreamRequest {
   submittedAt: string;
 }
 
+/**
+ * Thrown by a sink when the place refused this one request for good, for example because
+ * a field is invalid there or the kind is not accepted. forwardPending() reports it and goes
+ * on with the next request. Any other error from a sink is taken to mean the place cannot be
+ * reached for now, and that sink's other requests wait for the next run.
+ */
+export class UpstreamRejectedError extends Error {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = "UpstreamRejectedError";
+  }
+}
+
+/** Thrown by the relay when it has forwarded maxPerDay requests in the last 24 hours. */
+export class RelayCapError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "RelayCapError";
+  }
+}
+
 /** The maintainers' answer, as the sink reads it. */
 export type UpstreamState =
   | { state: "open" }
@@ -108,6 +129,7 @@ export function wrapSink(sink: UpstreamSink, overrides: Partial<Pick<UpstreamSin
   if (sink.confirm) wrapped.confirm = (ref, confirmation) => sink.confirm!(ref, confirmation);
   if (sink.revisionsSince) wrapped.revisionsSince = (since) => sink.revisionsSince!(since);
   if (sink.takeRevision) wrapped.takeRevision = () => sink.takeRevision!();
+  if (sink.takeRevisionSeen) wrapped.takeRevisionSeen = () => sink.takeRevisionSeen!();
   return wrapped;
 }
 
@@ -136,6 +158,12 @@ export interface UpstreamSink {
    * forgotten. When it is no newer than this server's, the relay skips revisionsSince.
    */
   takeRevision?(): string | undefined;
+  /**
+   * Optional. Like takeRevision, with when that revision was read. The relay prefers it: an
+   * answer that says the maintainers have not moved then only counts from when it was read,
+   * so an old one never stands in for a fresh check.
+   */
+  takeRevisionSeen?(): { revision: string; at: string } | undefined;
 }
 
 export interface UpstreamRelayOptions {
@@ -231,6 +259,41 @@ export function upstreamRequest(record: ChangeRequestRecord, serverName?: string
   return out;
 }
 
+/** One forward of one request, shared by every caller waiting on it. */
+interface ForwardAttempt {
+  work: Promise<UpstreamLink | null>;
+  /** "sink": sink.forward failed. "record": the sink took it, but the link was not stored. */
+  failed?: "sink" | "record";
+}
+
+/** How long forwardPending() leaves a request a sink refused before trying it again. */
+const REJECTED_RETRY_MS = 24 * 60 * 60 * 1000;
+/** Refusals in a row from one sink after which forwardPending() leaves it for the run. */
+const REFUSALS_BEFORE_PAUSE = 3;
+
+/**
+ * The time the maintainers say they shipped, when it can be believed: a valid time no
+ * later than now. One from before the request was forwarded (for example the outcome of
+ * an older request it duplicates) is moved up to the forward, so the stage never comes
+ * before the request was triaged here. Anything else is dropped, and the stage is dated
+ * when the relay saw the answer.
+ */
+function upstreamTime(at: string | undefined, forwardedAt: string, now: Date): string | undefined {
+  if (typeof at !== "string" || at.length > 40) return undefined;
+  // An ISO 8601 date and time whose day exists: Date.parse rolls February 30 into March.
+  // A time zone is required: without one, Date.parse reads the time in the host's own zone.
+  const m = /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/.exec(at);
+  if (!m) return undefined;
+  const day = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  if (day.getUTCMonth() !== Number(m[2]) - 1 || day.getUTCDate() !== Number(m[3])) return undefined;
+  const ms = Date.parse(at);
+  if (Number.isNaN(ms) || ms > now.getTime()) return undefined;
+  const floor = Date.parse(forwardedAt);
+  const raised = Number.isNaN(floor) ? ms : Math.max(ms, floor);
+  // The floor comes from this server's own clock, which may run ahead: never past now.
+  return new Date(Math.min(raised, now.getTime())).toISOString();
+}
+
 export class UpstreamRelay {
   private readonly service: ChangeRequestService;
   private readonly sinks: Map<string, UpstreamSink>;
@@ -238,7 +301,7 @@ export class UpstreamRelay {
   private readonly serverName: string | undefined;
   private readonly onError: (error: unknown, requestId: string) => void;
   private readonly now: () => Date;
-  private readonly inFlight = new Map<string, Promise<UpstreamLink | null>>();
+  private readonly inFlight = new Map<string, ForwardAttempt>();
   private readonly maxPerDay: number;
   private readonly implemented: Map<string, string | false>;
   private readonly onRevisions: ((notice: RevisionNotice) => void | Promise<void>) | undefined;
@@ -247,6 +310,30 @@ export class UpstreamRelay {
   private warnedNoRevisions = false;
   private warnedNoPrimary = false;
   private sentAt: number[] = [];
+  /** Requests a sink refused, with when. forwardPending() leaves them for a day. */
+  private readonly rejected = new Map<string, number>();
+
+  /** onError, which must not stop the run if it throws. */
+  private report(error: unknown, requestId: string): void {
+    try {
+      this.onError(error, requestId);
+    } catch {
+      // The operator's reporter failed. The run goes on.
+    }
+  }
+
+  /** Drops refusals older than a day, so the map does not keep requests that ended. */
+  private sweepRejected(nowMs: number): void {
+    for (const [id, at] of this.rejected) if (nowMs - at >= REJECTED_RETRY_MS) this.rejected.delete(id);
+  }
+
+  private isRejected(requestId: string, nowMs: number): boolean {
+    const at = this.rejected.get(requestId);
+    if (at === undefined) return false;
+    if (nowMs - at < REJECTED_RETRY_MS) return true;
+    this.rejected.delete(requestId);
+    return false;
+  }
 
   constructor(options: UpstreamRelayOptions) {
     this.service = options.service;
@@ -277,7 +364,10 @@ export class UpstreamRelay {
   attach(): () => void {
     return this.service.subscribe((event: ChangeEvent) => {
       if (event.type !== "submitted") return;
-      void this.forward(event.requestId).catch((error) => this.onError(error, event.requestId));
+      void this.forward(event.requestId).catch((error) => {
+        if (error instanceof UpstreamRejectedError) this.rejected.set(event.requestId, this.now().getTime());
+        this.report(error, event.requestId);
+      });
     });
   }
 
@@ -286,11 +376,20 @@ export class UpstreamRelay {
    * or null when the request does not match. Safe to call again: it forwards once.
    */
   async forward(requestId: string): Promise<UpstreamLink | null> {
+    return this.attempt(requestId).work;
+  }
+
+  /**
+   * The forward of requestId under way, or a new one. Every caller waiting on it shares the
+   * attempt, and with it where the attempt failed.
+   */
+  private attempt(requestId: string): ForwardAttempt {
     const pending = this.inFlight.get(requestId);
     if (pending) return pending;
-    const work = this.forwardOnce(requestId).finally(() => this.inFlight.delete(requestId));
-    this.inFlight.set(requestId, work);
-    return work;
+    const attempt = {} as ForwardAttempt;
+    attempt.work = this.forwardOnce(requestId, attempt).finally(() => this.inFlight.delete(requestId));
+    this.inFlight.set(requestId, attempt);
+    return attempt;
   }
 
   /**
@@ -326,7 +425,8 @@ export class UpstreamRelay {
             message: "The extension's maintainers shipped this change.",
             resolution,
           };
-          if (state.at) input.at = state.at;
+          const at = upstreamTime(state.at, link.forwardedAt ?? record.createdAt, this.now());
+          if (at) input.at = at;
           await this.service.transition(record.requestId, input);
           report.shipped.push(record.requestId);
         } else if (state.state === "declined") {
@@ -337,7 +437,7 @@ export class UpstreamRelay {
           report.declined.push(record.requestId);
         }
       } catch (error) {
-        this.onError(error, record.requestId);
+        this.report(error, record.requestId);
       }
     }
     report.revisions = await this.checkRevisions();
@@ -383,7 +483,7 @@ export class UpstreamRelay {
         // Said once: a hand-written wrapper around a sink drops the check without a sign.
         if (!this.warnedNoRevisions && (set !== undefined || extension === this.extensionId)) {
           this.warnedNoRevisions = true;
-          this.onError(
+          this.report(
             new Error(`The sink for ${extension} cannot list revisions, so new revisions are not checked. Wrap a sink with wrapSink to keep the check, or set implemented to false.`),
             `revisions:${extension}`,
           );
@@ -392,14 +492,26 @@ export class UpstreamRelay {
       }
       try {
         const now = this.now();
-        const seen = sink.takeRevision?.();
+        let seen: string | undefined;
+        let seenAt: number | undefined = now.getTime();
+        if (sink.takeRevisionSeen) {
+          const taken = sink.takeRevisionSeen();
+          seen = taken?.revision;
+          // Without a time it can be believed, an answer cannot stand in for the feed.
+          const at = taken ? Date.parse(taken.at) : Number.NaN;
+          seenAt = Number.isNaN(at) ? undefined : Math.min(at, now.getTime());
+        } else {
+          seen = sink.takeRevision?.();
+        }
         const state = await this.revisionState.get(extension);
         const due = options.force === true || !state || now.getTime() - Date.parse(state.at) >= this.revisionEveryMs;
         const ahead = seen !== undefined && compareVersions(seen, implemented) > 0;
         if (!due && !(ahead && seen !== state?.latest)) continue;
-        // An answer that says the maintainers have not moved is as good as the feed.
-        if (seen !== undefined && !ahead) {
-          await this.revisionState.set(extension, { at: now.toISOString() });
+        // An answer that says the maintainers have not moved is as good as the feed, from when
+        // it was read, unless the caller asked for the feed itself. One read a full interval ago
+        // or more says nothing about now.
+        if (seen !== undefined && !ahead && options.force !== true && seenAt !== undefined && now.getTime() - seenAt < this.revisionEveryMs) {
+          await this.revisionState.set(extension, { at: new Date(seenAt).toISOString() });
           continue;
         }
         const revisions = await sink.revisionsSince(implemented);
@@ -430,7 +542,7 @@ export class UpstreamRelay {
         }
         await this.revisionState.set(extension, check);
       } catch (error) {
-        this.onError(error, `revisions:${extension}`);
+        this.report(error, `revisions:${extension}`);
       }
     }
     return notices;
@@ -438,58 +550,115 @@ export class UpstreamRelay {
 
   /**
    * Forwards every open request that should have been relayed and was not, for example
-   * because the sink was down or a cap was reached. Run it with sync(). It stops at the
-   * first failure, so a cap that is still in force is not hit again and again.
+   * because the sink was down or a cap was reached. Run it with sync(). The daily cap stops
+   * the run. A sink that fails for any other reason is left alone for the rest of the run
+   * while other sinks go on, except when it throws UpstreamRejectedError: that request is
+   * reported through onError, left for a day, and the next one is tried, so one request the
+   * place refuses never holds back the others. A failure to record a forward that reached
+   * the sink stops the run, so a store that cannot write never files the same requests
+   * over and over.
    */
   async forwardPending(): Promise<string[]> {
     this.warnIfNoPrimarySink();
     const pending: ChangeRequestRecord[] = [];
+    const nowMs = this.now().getTime();
+    this.sweepRejected(nowMs);
     let cursor: string | undefined;
     do {
       const page = await this.service.listAll(cursor ? { cursor } : {});
       for (const r of page.items) {
         const extension = this.extensionFor(r);
-        if (!r.upstream && !isTerminal(r.status) && extension !== undefined && this.sinks.has(extension)) pending.push(r);
+        if (
+          !r.upstream && !isTerminal(r.status) && extension !== undefined && this.sinks.has(extension) &&
+          !this.isRejected(r.requestId, nowMs)
+        ) {
+          pending.push(r);
+        }
       }
       cursor = page.nextCursor;
     } while (cursor);
     const forwarded: string[] = [];
+    // Sinks that failed in this run. Keyed by the sink itself, since one sink can serve
+    // several identifiers.
+    const down = new Set<UpstreamSink>();
+    // Refusals in a row per sink. Several in a row look like the sink refusing everything,
+    // for example after the place changed its rules, so the sink is left for this run.
+    const refusals = new Map<UpstreamSink, number>();
     for (const record of pending.reverse()) {
+      const extension = this.extensionFor(record);
+      const sink = extension === undefined ? undefined : this.sinks.get(extension);
+      if (sink && down.has(sink)) continue;
+      // A refusal attach() saw while this run was busy counts too.
+      if (this.isRejected(record.requestId, this.now().getTime())) continue;
+      const attempt = this.attempt(record.requestId);
       try {
-        if (await this.forward(record.requestId)) forwarded.push(record.requestId);
+        if (await attempt.work) forwarded.push(record.requestId);
+        if (sink) refusals.delete(sink);
       } catch (error) {
-        this.onError(error, record.requestId);
-        break;
+        const fromSink = attempt.failed === "sink";
+        const unrecorded = attempt.failed === "record";
+        if (error instanceof UpstreamRejectedError) {
+          this.rejected.set(record.requestId, this.now().getTime());
+          const inARow = (sink ? refusals.get(sink) ?? 0 : 0) + 1;
+          if (sink) refusals.set(sink, inARow);
+          if (sink && inARow >= REFUSALS_BEFORE_PAUSE) down.add(sink);
+        } else if (fromSink && sink) {
+          // Only a failure of the sink itself means the place is down. A local read or write
+          // that failed says nothing about the sink's other requests.
+          down.add(sink);
+        }
+        this.report(error, record.requestId);
+        if (error instanceof RelayCapError || unrecorded) break;
       }
     }
     return forwarded;
   }
 
-  private async forwardOnce(requestId: string): Promise<UpstreamLink | null> {
+  private async forwardOnce(requestId: string, attempt: ForwardAttempt): Promise<UpstreamLink | null> {
     const record = await this.service.recordOf(requestId);
     if (record.upstream) return record.upstream;
     const extension = this.extensionFor(record);
     const sink = extension === undefined ? undefined : this.sinks.get(extension);
     if (extension !== undefined && extension === this.extensionId && !sink) this.warnIfNoPrimarySink();
     if (isTerminal(record.status) || extension === undefined || !sink) return null;
-    const nowMs = this.now().getTime();
-    this.sentAt = this.sentAt.filter((t) => nowMs - t < 24 * 60 * 60 * 1000);
-    if (this.maxPerDay > 0 && this.sentAt.length >= this.maxPerDay) {
-      throw new Error(`The relay forwards at most ${this.maxPerDay} requests a day.`);
-    }
-    this.sentAt.push(nowMs);
-
     // The name goes only to a maintainers' endpoint, which must keep it to the maintainers
     // (SEP section 3). Any other sink may publish what it is given.
     const copy = upstreamRequest(record, sink.scored === true ? this.serverName : undefined);
+    // A first look at the cap, so a full day writes no relay key for every new request.
+    this.checkCap(this.now().getTime());
     copy.key = await this.service.relayKeyFor(requestId);
-    const sent = await sink.forward(copy);
+    // The cap is checked and the slot taken together, with no await between, so forwards of
+    // different requests running at once cannot all pass the check. A local failure before
+    // this point costs no slot.
+    const nowMs = this.now().getTime();
+    this.checkCap(nowMs);
+    this.sentAt.push(nowMs);
+    let sent: { ref: string; url?: string };
+    try {
+      sent = await sink.forward(copy);
+    } catch (error) {
+      // A request the place refused was not filed, so it does not count against the cap.
+      // Any other failure keeps its slot: the place may have filed it and lost the answer,
+      // and a sink without idempotency would file it again on the next run.
+      if (error instanceof UpstreamRejectedError) {
+        const slot = this.sentAt.lastIndexOf(nowMs);
+        if (slot >= 0) this.sentAt.splice(slot, 1);
+      } else {
+        attempt.failed = "sink";
+      }
+      throw error;
+    }
     // A sink that does not say whether its place keeps a scorecard leaves the link without
     // an answer, and the scorecard then goes by the shape of the ref (see countedUpstream).
     const link: UpstreamLink = { extension, ref: sent.ref, forwardedAt: this.now().toISOString() };
     if (typeof sink.scored === "boolean") link.scored = sink.scored;
     if (sent.url) link.url = sent.url;
-    await this.service.setUpstream(requestId, link);
+    try {
+      await this.service.setUpstream(requestId, link);
+    } catch (error) {
+      attempt.failed = "record";
+      throw error;
+    }
 
     // Tell the requester where it went. Only a received request moves; if a builder
     // already triaged it, the link is still on the record for the builder side.
@@ -501,8 +670,9 @@ export class UpstreamRelay {
           message: `Relayed to the extension's maintainers${where}`.slice(0, 1000),
         });
       } catch (error) {
-        if (!(error instanceof ChangeRequestError)) throw error;
-        // Someone moved it in the meantime. The link is recorded either way.
+        // Someone moved it in the meantime, or the write failed. The link is recorded either
+        // way, so the forward counts; only an unexpected failure is reported.
+        if (!(error instanceof ChangeRequestError)) this.report(error, requestId);
       }
     }
     return link;
@@ -514,6 +684,14 @@ export class UpstreamRelay {
    * so new requests about the extension are not relayed (as before 0.22.0 they were, when
    * they named that identifier).
    */
+  /** Throws RelayCapError when maxPerDay forwards were made in the last 24 hours. */
+  private checkCap(nowMs: number): void {
+    this.sentAt = this.sentAt.filter((t) => nowMs - t < 24 * 60 * 60 * 1000);
+    if (this.maxPerDay > 0 && this.sentAt.length >= this.maxPerDay) {
+      throw new RelayCapError(`The relay forwards at most ${this.maxPerDay} requests a day.`);
+    }
+  }
+
   private warnIfNoPrimarySink(): void {
     if (this.warnedNoPrimary || this.extensionId === undefined || this.sinks.has(this.extensionId)) return;
     const other = [...this.sinks.keys()].find((key) => isChangeRequestsName(key));
@@ -559,6 +737,17 @@ export type UpstreamCall = (method: string, params: Record<string, unknown>) => 
 export interface ChangeRequestsEndpointSinkOptions {
   /** Reaches the endpoint the extension's maintainers named for relayed requests. */
   call: UpstreamCall;
+  /** The clock used to date the revisions the endpoint names on its answers. */
+  now?: () => Date;
+}
+
+/** Error reasons from the endpoint that mean it refused this request, not every request. */
+const REJECTED_REASONS = new Set(["invalid_params", "kind_unsupported", "tests_unsupported"]);
+
+/** True when an error from an UpstreamCall is the endpoint refusing this one request (SEP section 10). */
+function isRequestRejection(error: unknown): boolean {
+  const e = error as { code?: unknown; data?: { reason?: unknown } } | null;
+  return e?.code === -32602 && typeof e.data?.reason === "string" && REJECTED_REASONS.has(e.data.reason);
 }
 
 /**
@@ -604,30 +793,48 @@ export function relayLabel(name: string | undefined): string | undefined {
 export class ChangeRequestsEndpointSink implements UpstreamSink {
   readonly scored = true;
   private readonly send: UpstreamCall;
-  private seenRevision: string | undefined;
+  private readonly now: () => Date;
+  private seenRevision: { revision: string; at: number } | undefined;
 
   constructor(options: ChangeRequestsEndpointSinkOptions) {
     if (typeof options?.call !== "function") throw new Error("ChangeRequestsEndpointSink needs a call function.");
     this.send = options.call;
+    this.now = options.now ?? (() => new Date());
   }
 
-  /** Sends one request and keeps the revision the endpoint names on its answer (SEP section 1). */
-  private async call(method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+  /**
+   * Sends one request and keeps the revision the endpoint names on its answer (SEP section
+   * 1). The feed read itself passes remember false: its answer is not a separate sign.
+   */
+  private async call(method: string, params: Record<string, unknown>, remember = true): Promise<Record<string, unknown>> {
     const result = await this.send(method, params);
+    if (!remember) return result;
     const meta = result._meta;
     if (meta && typeof meta === "object") {
-      for (const value of Object.values(meta as Record<string, unknown>)) {
+      for (const [key, value] of Object.entries(meta as Record<string, unknown>)) {
+        // Only the change requests extension's revision: another extension's says nothing here.
+        if (!isChangeRequestsName(key)) continue;
         const revision = (value as { specVersion?: unknown } | null)?.specVersion;
-        if (typeof revision === "string" && revision.length <= 100) this.seenRevision = revision;
+        // The newest one read since the last take, so a sign that the maintainers moved
+        // ahead is kept until the relay sees it.
+        if (typeof revision === "string" && revision.length <= 100) {
+          if (!this.seenRevision || compareVersions(revision, this.seenRevision.revision) >= 0) {
+            this.seenRevision = { revision, at: this.now().getTime() };
+          }
+        }
       }
     }
     return result;
   }
 
   takeRevision(): string | undefined {
+    return this.takeRevisionSeen()?.revision;
+  }
+
+  takeRevisionSeen(): { revision: string; at: string } | undefined {
     const seen = this.seenRevision;
     this.seenRevision = undefined;
-    return seen;
+    return seen && { revision: seen.revision, at: new Date(seen.at).toISOString() };
   }
 
   async forward(request: UpstreamRequest): Promise<{ ref: string; url?: string }> {
@@ -642,7 +849,15 @@ export class ChangeRequestsEndpointSink implements UpstreamSink {
     if (request.target) params.target = request.target;
     if (request.failureMode !== undefined) params.failureMode = request.failureMode;
     if (request.impact) params.impact = request.impact;
-    const result = await this.call("changeRequests/submit", params);
+    let result: Record<string, unknown>;
+    try {
+      result = await this.call("changeRequests/submit", params);
+    } catch (error) {
+      if (isRequestRejection(error)) {
+        throw new UpstreamRejectedError(`The endpoint refused this request: ${error instanceof Error ? error.message : String(error)}`.slice(0, 500), { cause: error });
+      }
+      throw error;
+    }
     const { requestId, ticket } = result;
     if (typeof requestId !== "string" || typeof ticket !== "string" || /\s/.test(requestId)) {
       throw new Error("The endpoint returned no ticket. It must accept anonymous callers.");
@@ -661,6 +876,10 @@ export class ChangeRequestsEndpointSink implements UpstreamSink {
         const shipped: UpstreamState = { state: "shipped" };
         const uri = (status.resolution as { changelogUri?: unknown } | undefined)?.changelogUri;
         if (typeof uri === "string") shipped.url = uri;
+        // When the change went live there, so the stage here is not dated by when sync ran.
+        // UpstreamRelay.sync() checks the time before using it.
+        const live = (status.stages as { live?: unknown } | undefined)?.live;
+        if (typeof live === "string") shipped.at = live;
         return shipped;
       }
       case "declined":
@@ -703,7 +922,7 @@ export class ChangeRequestsEndpointSink implements UpstreamSink {
     let cursor: string | undefined;
     // A bound on pages, so a feed that never ends its cursor cannot hold sync() open.
     for (let page = 0; page < 20; page += 1) {
-      const result = await this.call("changeRequests/changes", { sinceVersion, limit: 50, ...(cursor ? { cursor } : {}) });
+      const result = await this.call("changeRequests/changes", { sinceVersion, limit: 50, ...(cursor ? { cursor } : {}) }, false);
       for (const entry of Array.isArray(result.changes) ? result.changes : []) {
         const e = entry as Record<string, unknown>;
         if (typeof e.version !== "string" || typeof e.summary !== "string") continue;
@@ -734,8 +953,12 @@ export interface GitHubIssueSinkOptions {
   token: string;
   /** Labels for new issues. Default ["agent-change-request"]. */
   labels?: string[];
-  /** For GitHub Enterprise. Default https://api.github.com. */
-  apiBase?: string;
+  /**
+   * The base URL of your GitHub host's REST API, such as https://api.github.example, or
+   * https://github.example/api/v3 for a GitHub Enterprise Server. Required: the request text and the token go there, so
+   * the operator names the host rather than a default choosing it.
+   */
+  apiBase: string;
   fetch?: typeof fetch;
 }
 
@@ -789,11 +1012,57 @@ interface IssueResponse {
   state: "open" | "closed";
   state_reason?: string | null;
   closed_at?: string | null;
+  closed_by?: { login?: string } | null;
+  user?: { login?: string } | null;
+  repository_url?: string;
+  /** Present when the issue is a pull request. */
+  pull_request?: { merged_at?: string | null } | null;
+}
+
+/** The host of a URL, lower case, or undefined. */
+function hostOf(url: string | undefined): string | undefined {
+  try {
+    return url ? new URL(url).host.toLowerCase() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** True when the issue answered is in repo, and not one moved elsewhere and followed there. */
+function inRepo(issue: IssueResponse, repo: string): boolean {
+  const where = issue.repository_url ?? "";
+  if (where) return where.toLowerCase().endsWith(`/repos/${repo.toLowerCase()}`);
+  try {
+    return new URL(issue.html_url).pathname.toLowerCase().startsWith(`/${repo.toLowerCase()}/`);
+  } catch {
+    return false;
+  }
+}
+
+/** True when the close of an issue the relay was pointed at can be believed. */
+function trustedClose(issue: IssueResponse, first: IssueResponse): boolean {
+  const closer = issue.closed_by?.login?.toLowerCase();
+  if (!closer) return false;
+  if (closer === first.closed_by?.login?.toLowerCase()) return true;
+  return closer !== issue.user?.login?.toLowerCase();
+}
+
+interface IssueComment {
+  body?: string | null;
+  user?: { login?: string } | null;
 }
 
 /**
  * Files each relayed request as a GitHub issue and reads its state back. Closed as
- * completed means shipped. Closed as not planned or duplicate means declined.
+ * completed means shipped, and closed as not planned means declined. Closed as a duplicate
+ * follows the issue named in a "Duplicate of #N" comment by the person who closed it (who
+ * needs triage rights to close an issue the relay opened), so the request gets
+ * that issue's outcome, and stays open while that issue is open. With no issue named, a
+ * duplicate is declined.
+ *
+ * Every error is taken to mean GitHub cannot be reached for now: this sink never throws
+ * UpstreamRejectedError, because GitHub's refusals (a bad label, a token without access)
+ * apply to every request alike.
  */
 export class GitHubIssueSink implements UpstreamSink {
   private readonly repo: string;
@@ -808,7 +1077,17 @@ export class GitHubIssueSink implements UpstreamSink {
     if (typeof this.repo !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(this.repo)) throw new Error("repo must be owner/name.");
     this.token = options.token;
     this.labels = options.labels ?? ["agent-change-request"];
-    this.apiBase = (options.apiBase ?? "https://api.github.com").replace(/\/+$/, "");
+    let base: URL | undefined;
+    try {
+      base = typeof options.apiBase === "string" ? new URL(options.apiBase) : undefined;
+    } catch {
+      base = undefined;
+    }
+    const local = base?.hostname === "localhost" || base?.hostname === "127.0.0.1" || base?.hostname === "[::1]";
+    if (!base || !(base.protocol === "https:" || (local && base.protocol === "http:"))) {
+      throw new Error("GitHubIssueSink needs apiBase: the https base URL of your GitHub host's REST API.");
+    }
+    this.apiBase = options.apiBase.replace(/\/+$/, "");
     this.fetchImpl = options.fetch ?? fetch;
   }
 
@@ -824,18 +1103,117 @@ export class GitHubIssueSink implements UpstreamSink {
   async poll(ref: string): Promise<UpstreamState> {
     const match = /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(ref);
     if (!match) throw new Error(`Not a GitHub issue ref: ${ref}`);
-    const issue = await this.call<IssueResponse>("GET", `/repos/${match[1]}/issues/${match[2]}`);
-    if (issue.state === "open") return { state: "open" };
-    if (issue.state_reason === "not_planned" || issue.state_reason === "duplicate") {
-      const reason = issue.state_reason === "duplicate" ? "it duplicates another issue" : "it is not planned";
-      return { state: "declined", reason: `${reason} (${issue.html_url})`, url: issue.html_url };
+    const repo = match[1]!;
+    const seen = new Set<string>();
+    let number = match[2]!;
+    let first: IssueResponse | undefined;
+    // A duplicate can point at another duplicate. A few hops at most, and never a loop.
+    for (let hop = 0; hop < 4 && !seen.has(number); hop += 1) {
+      seen.add(number);
+      const issue = await this.call<IssueResponse>("GET", `/repos/${repo}/issues/${number}`, undefined, hop > 0);
+      // The issue named is gone or never was, for example a typo: as if none was named.
+      if (!issue) return this.unresolvedDuplicate(first!);
+      // An issue moved to another repository answers from there. Only this repository's
+      // issues speak for the request.
+      if (hop > 0 && !inRepo(issue, repo)) return this.unresolvedDuplicate(first!);
+      first ??= issue;
+      if (issue.state === "open") return { state: "open" };
+      if (issue.pull_request) {
+        // A merged pull request is a fact whoever merged it: merging takes write access.
+        const mergedAt = await this.mergedAt(repo, number, issue);
+        if (mergedAt) return { state: "shipped", url: issue.html_url, at: mergedAt };
+      }
+      // The relay's own issue can be closed only by someone with triage rights. An issue it
+      // was pointed at can also be closed by whoever opened it, which proves nothing, unless
+      // that is the person who closed the relay's issue.
+      if (hop > 0 && !trustedClose(issue, first)) return this.unresolvedDuplicate(first);
+      if (issue.pull_request) {
+        // A pull request closed without merging shipped nothing.
+        return { state: "declined", reason: `the change was closed without merging (${issue.html_url})`, url: issue.html_url };
+      }
+      if (issue.state_reason === "not_planned") {
+        const reason = hop === 0 ? "it is not planned" : "it duplicates an issue that is not planned";
+        return { state: "declined", reason: `${reason} (${issue.html_url})`, url: issue.html_url };
+      }
+      if (issue.state_reason === "duplicate") {
+        const next = await this.duplicateOf(repo, number, issue.closed_by?.login, hostOf(first.html_url));
+        // Too many comments to be sure which link is current: wait rather than guess.
+        if (next === "unsure") return { state: "open" };
+        // None named, or one this sink cannot follow: the answer is all there is, as before.
+        if (!next) return this.unresolvedDuplicate(first);
+        number = next;
+        continue;
+      }
+      const shipped: UpstreamState = { state: "shipped", url: issue.html_url };
+      if (issue.closed_at) shipped.at = issue.closed_at;
+      return shipped;
     }
-    const shipped: UpstreamState = { state: "shipped", url: issue.html_url };
-    if (issue.closed_at) shipped.at = issue.closed_at;
-    return shipped;
+    // A loop, or a chain longer than this follows.
+    return this.unresolvedDuplicate(first!);
   }
 
-  private async call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  /** When a pull request merged, asking for the pull request when the issue does not say. */
+  private async mergedAt(repo: string, number: string, issue: IssueResponse): Promise<string | undefined> {
+    const said = issue.pull_request?.merged_at;
+    if (typeof said === "string") return said;
+    if (said === null) return undefined;
+    const pull = await this.call<{ merged_at?: string | null }>("GET", `/repos/${repo}/pulls/${number}`, undefined, true);
+    return typeof pull?.merged_at === "string" ? pull.merged_at : undefined;
+  }
+
+  /** A duplicate whose surviving issue cannot be followed: declined, as before 0.22.0. */
+  private unresolvedDuplicate(issue: IssueResponse): UpstreamState {
+    return { state: "declined", reason: `it duplicates another issue (${issue.html_url})`, url: issue.html_url };
+  }
+
+  /**
+   * The issue named in the latest "Duplicate of ..." comment by closedBy, the person who
+   * closed the issue as a duplicate. Anyone else's comment is ignored, so a passer-by, or a
+   * member of the organization without triage rights on the repository, cannot point a
+   * request at an issue that shipped. The latest reference wins even when it names another
+   * repository or host, which this sink cannot follow (undefined). "unsure" when there were
+   * too many comments to read them all.
+   */
+  private async duplicateOf(
+    repo: string,
+    number: string,
+    closedBy: string | undefined,
+    webHost: string | undefined,
+  ): Promise<string | "unsure" | undefined> {
+    if (!closedBy) return undefined;
+    let latest: RegExpExecArray | undefined;
+    let complete = false;
+    for (let page = 1; page <= 10; page += 1) {
+      const comments = await this.call<IssueComment[]>("GET", `/repos/${repo}/issues/${number}/comments?per_page=100&page=${page}`);
+      if (!Array.isArray(comments)) {
+        complete = true;
+        break;
+      }
+      for (const comment of comments) {
+        if (comment.user?.login?.toLowerCase() !== closedBy.toLowerCase()) continue;
+        // "Duplicate of #N", "Duplicate of owner/name#N", or a link to the issue.
+        const m = /^\s*duplicate of\s+(?:(?:([\w.-]+\/[\w.-]+))?#(\d+)|https?:\/\/([^/\s]+)\/([\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+))\b/im.exec(comment.body ?? "");
+        if (m) latest = m;
+      }
+      if (comments.length < 100) {
+        complete = true;
+        break;
+      }
+    }
+    if (!complete) return "unsure";
+    if (!latest) return undefined;
+    const host = latest[3];
+    if (host !== undefined && (webHost === undefined || host.toLowerCase() !== webHost)) return undefined;
+    const named = latest[1] ?? latest[4];
+    const n = latest[2] ?? latest[5];
+    if (!n || n === number || (named && named.toLowerCase() !== repo.toLowerCase())) return undefined;
+    return n;
+  }
+
+  /** With missingIsNull, a 404 or 410 answers null instead of throwing. */
+  private async call<T>(method: string, path: string, body?: unknown): Promise<T>;
+  private async call<T>(method: string, path: string, body: unknown, missingIsNull: boolean): Promise<T | null>;
+  private async call<T>(method: string, path: string, body?: unknown, missingIsNull = false): Promise<T | null> {
     const init: RequestInit = {
       method,
       headers: {
@@ -848,6 +1226,7 @@ export class GitHubIssueSink implements UpstreamSink {
     };
     if (body !== undefined) init.body = JSON.stringify(body);
     const res = await this.fetchImpl(`${this.apiBase}${path}`, init);
+    if (missingIsNull && (res.status === 404 || res.status === 410)) return null;
     if (!res.ok) throw new Error(`GitHub ${method} ${path} failed with ${res.status}.`);
     return (await res.json()) as T;
   }

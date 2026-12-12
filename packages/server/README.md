@@ -202,6 +202,8 @@ await relay.forwardPending();
 await relay.sync();
 ```
 
+`forwardPending()` stops only at the daily cap. A sink that is down is left alone for the rest of the run while other sinks go on. A request a sink refuses for good (it throws `UpstreamRejectedError`, as `ChangeRequestsEndpointSink` does when the endpoint answers `invalid_params`) goes to `onError` and is skipped, so it never holds back the requests after it.
+
 No account, token, or sign-up is involved. The relay submits to the maintainers' endpoint as an anonymous caller, keeps the ticket it gets back on the stored record (never in anything a caller reads), and `sync()` reads the answer with that ticket.
 
 **New revisions of the extension.** `sync()` also asks the maintainers' endpoint whether the extension has revisions newer than the one this server implements (SEP section 1). It uses the endpoint you already configured as the sink and sends only the revision string.
@@ -259,7 +261,7 @@ An anonymous endpoint will receive junk. Plan for it:
 
 - **Volume.** `anonymousDailyCap` bounds what is stored in a day, and anonymous callers count as one principal toward `demand`. One caller could use the whole cap, so put a per-address limit in front of it with `allow`. `rateLimiter` keeps its counts in memory, which limits little on hosts that start a fresh instance per request; use your platform's limiter there.
 - **Untrusted text.** Every field was written by a model you know nothing about. Never give request text to an agent that can act on it. Summarize and label with a model if you like, and keep a person on anything that changes code.
-- **Publishing.** To work from an issue tracker, mirror requests into it on your side with an `UpstreamRelay` on the endpoint's own service and a `GitHubIssueSink` (`repo` and a token only you hold) under your extension's identifier. Do not call `attach()` there, which would publish every submission as it arrives. Call `relay.forward(requestId)` for the requests you approve, so nothing reaches a public tracker unread. Closing the issue then answers the request.
+- **Publishing.** To work from an issue tracker, mirror requests into it on your side with an `UpstreamRelay` on the endpoint's own service and a `GitHubIssueSink` (`repo`, `apiBase` for your GitHub host, and a token only you hold) under your extension's identifier. Do not call `attach()` there, which would publish every submission as it arrives. Call `relay.forward(requestId)` for the requests you approve, so nothing reaches a public tracker unread. Closing the issue then answers the request.
 
 ## Postgres store
 

@@ -159,15 +159,15 @@ describe("reading a request back", () => {
 describe("anonymous retries", () => {
   it("returns the first result, ticket included, only to a retry of the same request", async () => {
     const { service } = makeService({ anonymous: true });
-    const mine = request({ idempotencyKey: "shared-key" });
+    const mine = request({ idempotencyKey: "shared-key-6f1e2d3c4b5a69788796a5b4c3d2e1f0" });
     const first = await service.submit(null, mine);
     expect(await service.submit(null, mine)).toMatchObject({ requestId: first.requestId, ticket: first.ticket, replayed: true });
     // Another anonymous caller who happens to use, or guesses, the same key gets no ticket.
-    const other = request({ idempotencyKey: "shared-key", title: "A different request entirely" });
+    const other = request({ idempotencyKey: "shared-key-6f1e2d3c4b5a69788796a5b4c3d2e1f0", title: "A different request entirely" });
     expect(await reason(service.submit(null, other))).toBe("invalid_params");
     expect((await service.listAll()).items).toHaveLength(1);
     // The same words about a different target, or with different tests, is a different request.
-    const base = { kind: "bug", title: "Same words", description: "Same description.", idempotencyKey: "k2" };
+    const base = { kind: "bug", title: "Same words", description: "Same description.", idempotencyKey: "k2-6f1e2d3c4b5a69788796a5b4c3d2e1f0" };
     const filed = await service.submit(null, { ...base, target: { type: "tool", name: "list_invoices" } });
     expect(await reason(service.submit(null, { ...base, target: { type: "tool", name: "pay_invoice" } }))).toBe("invalid_params");
     expect(await reason(service.submit(null, base))).toBe("invalid_params");
@@ -180,7 +180,7 @@ describe("anonymous retries", () => {
 
   it("replays a retry that leaves out about, even when this version would infer it differently", async () => {
     const { service, store } = makeService({ anonymous: true });
-    const filed = request({ idempotencyKey: "older", target: { type: "extension", name: "Agent Change Requests" } });
+    const filed = request({ idempotencyKey: "older-6f1e2d3c4b5a69788796a5b4c3d2e1f0", target: { type: "extension", name: "Agent Change Requests" } });
     const first = await service.submit(null, filed);
     // An earlier version stored this one as about the app; this one infers spec.
     const stored = await service.recordOf(first.requestId);
@@ -193,7 +193,7 @@ describe("anonymous retries", () => {
 
   it("still asks a retry to repeat an about the first caller chose against inference", async () => {
     const { service } = makeService({ anonymous: true });
-    const chosen = request({ idempotencyKey: "chosen", about: "app", target: { type: "extension", name: "com.example/change-requests" } });
+    const chosen = request({ idempotencyKey: "chosen-6f1e2d3c4b5a69788796a5b4c3d2e1f0", about: "app", target: { type: "extension", name: "com.example/change-requests" } });
     const first = await service.submit(null, chosen);
     const { about: _about, ...withoutAbout } = chosen as Record<string, unknown>;
     expect(await reason(service.submit(null, withoutAbout as typeof chosen))).toBe("invalid_params");
@@ -202,14 +202,14 @@ describe("anonymous retries", () => {
 
   it("checks a retry that loses a race to store the same key, too", async () => {
     const { service, store } = makeService({ anonymous: true });
-    const first = await service.submit(null, request({ idempotencyKey: "raced" }));
+    const first = await service.submit(null, request({ idempotencyKey: "raced-6f1e2d3c4b5a69788796a5b4c3d2e1f0" }));
     // The second caller's lookup finds nothing yet, then its insert meets the stored row.
     let lookups = 0;
     const find = store.findByIdempotencyKey.bind(store);
     store.findByIdempotencyKey = async (who, key) => (lookups++ === 0 ? null : find(who, key));
-    expect(await reason(service.submit(null, request({ idempotencyKey: "raced", title: "Someone else's request" })))).toBe("invalid_params");
+    expect(await reason(service.submit(null, request({ idempotencyKey: "raced-6f1e2d3c4b5a69788796a5b4c3d2e1f0", title: "Someone else's request" })))).toBe("invalid_params");
     lookups = 0;
-    expect(await service.submit(null, request({ idempotencyKey: "raced" }))).toMatchObject({ ticket: first.ticket, replayed: true });
+    expect(await service.submit(null, request({ idempotencyKey: "raced-6f1e2d3c4b5a69788796a5b4c3d2e1f0" }))).toMatchObject({ ticket: first.ticket, replayed: true });
   });
 });
 

@@ -6,6 +6,12 @@ import type { ChangeRecord, ChangeRequestRecord, FeedReader, Gap, ListQuery, Pag
  * "@agent-change-requests/server/testing" against your implementation.
  */
 export interface ChangeRequestStore {
+  /**
+   * Optional (0.28.0). False for a store that loses its requests when the process ends,
+   * such as MemoryStore or SQLite ":memory:". Left unset, a store counts as keeping them,
+   * and installChangeRequests() warns when no policyUri publishes retention terms.
+   */
+  readonly persistent?: boolean;
   /** Store a new record. Must fail if (principal, idempotencyKey) already exists. */
   insert(record: ChangeRequestRecord): Promise<void>;
   /**
@@ -185,6 +191,7 @@ function compareIds(a: string, b: string): number {
 
 /** An in-memory store, for tests and demos. Not for production. */
 export class MemoryStore implements ChangeRequestStore, ChangeFeedStore {
+  readonly persistent = false;
   private readonly records = new Map<string, ChangeRequestRecord>();
   private readonly gaps: Gap[] = [];
   private readonly changes: ChangeRecord[] = [];

@@ -632,7 +632,7 @@ describe("ChangeRequestsEndpointSink", () => {
     const { upstream, call } = await maintainers();
     const { service } = makeService();
     const relay = new UpstreamRelay({ service, sinks: { [EXT]: new ChangeRequestsEndpointSink({ call }) }, serverName: "Example" });
-    const original = await call("changeRequests/submit", { kind: "feature_request", title: "Earlier", description: "Filed first.", idempotencyKey: "k1" });
+    const original = await call("changeRequests/submit", { kind: "feature_request", title: "Earlier", description: "Filed first.", idempotencyKey: "k1-6f1e2d3c4b5a69788796a5b4c3d2e1f0" });
     const mine = await service.submit("user_a", specRequest({ title: "Mine" }));
     await relay.forward(mine.requestId);
     const relayed = (await upstream.listAll()).items.find((r) => r.title === "Mine")!;
@@ -712,10 +712,10 @@ describe("ChangeRequestsEndpointSink", () => {
     // on an older version may send one cut through an emoji or ending in a line break.
     const labelOf = async (title: string) => (await upstream.listAll()).items.find((r) => r.title === title)!.relayedBy;
     const odd = { kind: "feature_request", description: "Odd label." };
-    await upstream.submit(null, { ...odd, title: "Half", idempotencyKey: "h1", relayedBy: "x\ud83d" });
-    await upstream.submit(null, { ...odd, title: "Two lines", idempotencyKey: "h2", relayedBy: "Example\nMCP" });
-    await upstream.submit(null, { ...odd, title: "Long", idempotencyKey: "h3", relayedBy: "x".repeat(101) });
-    await upstream.submit(null, { ...odd, title: "Edges", idempotencyKey: "h4", relayedBy: "\nExample\t" });
+    await upstream.submit(null, { ...odd, title: "Half", idempotencyKey: "h1-6f1e2d3c4b5a69788796a5b4c3d2e1f0", relayedBy: "x\ud83d" });
+    await upstream.submit(null, { ...odd, title: "Two lines", idempotencyKey: "h2-6f1e2d3c4b5a69788796a5b4c3d2e1f0", relayedBy: "Example\nMCP" });
+    await upstream.submit(null, { ...odd, title: "Long", idempotencyKey: "h3-6f1e2d3c4b5a69788796a5b4c3d2e1f0", relayedBy: "x".repeat(101) });
+    await upstream.submit(null, { ...odd, title: "Edges", idempotencyKey: "h4-6f1e2d3c4b5a69788796a5b4c3d2e1f0", relayedBy: "\nExample\t" });
     expect([await labelOf("Half"), await labelOf("Two lines"), await labelOf("Long"), await labelOf("Edges")]).toEqual([undefined, undefined, undefined, "Example"]);
 
     // A blank name is no name, and the label is one trimmed line.
@@ -723,14 +723,14 @@ describe("ChangeRequestsEndpointSink", () => {
     const c = await service.submit("user_a", specRequest({ title: "Blank" }));
     await blank.forward(c.requestId);
     expect(sent[2]).not.toHaveProperty("relayedBy");
-    const direct = { kind: "feature_request", title: "Direct", description: "Filed here.", idempotencyKey: "d1" };
+    const direct = { kind: "feature_request", title: "Direct", description: "Filed here.", idempotencyKey: "d1-6f1e2d3c4b5a69788796a5b4c3d2e1f0" };
     await upstream.submit(null, { ...direct, relayedBy: "  Example MCP  " });
     expect((await upstream.listAll()).items.find((r) => r.title === "Direct")!.relayedBy).toBe("Example MCP");
     // The caller's own object is left as it was, even a frozen one.
-    const frozen = Object.freeze({ ...direct, idempotencyKey: "d5", title: "Frozen", relayedBy: " Example " });
+    const frozen = Object.freeze({ ...direct, idempotencyKey: "d5-6f1e2d3c4b5a69788796a5b4c3d2e1f0", title: "Frozen", relayedBy: " Example " });
     await upstream.submit(null, frozen);
     expect(frozen.relayedBy).toBe(" Example ");
-    await upstream.submit(null, { ...direct, idempotencyKey: "d3", title: "Blank label", relayedBy: "   " });
+    await upstream.submit(null, { ...direct, idempotencyKey: "d3-6f1e2d3c4b5a69788796a5b4c3d2e1f0", title: "Blank label", relayedBy: "   " });
     expect((await upstream.listAll()).items.find((r) => r.title === "Blank label")!.relayedBy).toBeUndefined();
   });
 

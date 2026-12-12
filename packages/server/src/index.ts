@@ -24,6 +24,7 @@ export {
   EXTENSION_TOOL_NAMES,
   SPEC_TOOL_NAMES,
   ANONYMOUS_PRINCIPAL,
+  MIN_SHARED_KEY_LENGTH,
   type ServiceOptions,
   type PublishChangeInput,
   type NoticeCounts,

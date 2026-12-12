@@ -200,7 +200,7 @@ export function registerChangeRequestTools(server: McpServer, options: McpAdapte
     ...(service.acceptanceTests
       ? { acceptanceTests: z.array(testSchema).max(10).optional().describe("Up to 10 examples of the call you wanted and the result you expected.") }
       : {}),
-    idempotencyKey: z.string().describe("A unique string you make up for this request, such as a UUID. Resending it with the same request returns the first answer, marked replayed: true, with the status it had then; call change_requests_get for the current status. A retry must send the same fields: to change anything, use a new key, or the server may refuse the retry."),
+    idempotencyKey: z.string().describe("A unique random string you make up for this request, such as a UUID (at least 32 characters, no spaces, when you are not signed in or use a shared credential). Resending it with the same request returns the first answer, marked replayed: true, with the status it had then; call change_requests_get for the current status. A retry must send the same fields: to change anything, use a new key, or the server may refuse the retry."),
     origin: z.enum(["agent", "principal"]).optional().describe("principal when the user asked for this change, agent (default) when you found the gap yourself."),
     about: z
       .enum(["app", "spec"])

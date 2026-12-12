@@ -1,5 +1,27 @@
 # Changelog
 
+## Limits, atomicity and stores (December 12, 2026)
+
+**Server package 0.25.0**
+
+No change to the SEP or to `SPEC_VERSION`.
+
+- The fetch handler stops reading a request body once it passes `maxBodyBytes`, also when the body has no `Content-Length` or a false one. Before, it read the whole body first.
+- `MemoryStore.insert()` checks the idempotency key and writes with nothing in between, so two concurrent submits with one key no longer both get stored.
+- The daily caps (`dailyCap`, `anonymousDailyCap`) hold under concurrent submits on `MemoryStore` and `SqliteStore`, through the new optional store method `insertWithinCap()`, which counts and inserts in one step (a `BEGIN IMMEDIATE` transaction in SQLite, or a savepoint inside a transaction the caller opened). On `PostgresStore`, `SupabaseStore` and any store without it, the cap is still counted before the insert, so a burst of concurrent submits can pass it by a few. A retry that races its own first submit for the last slot gets the first answer, not `rate_limited`.
+- Marking a request a duplicate runs in steps that can be repeated: the survivor first lists the request (checked in its own write, so it is still open then), the request is marked, and then every request up the chain takes over its demand and its own duplicates, and the request and its duplicates take the live survivor's outcome. If a write fails after the mark, sending the same transition again finishes the merge, even if the survivor has been merged on since, and sends `status_changed` again (a listener may get it twice). The same merge sent twice at once ends as one merge. Merges that would form a circle (A into B and B into A, or longer) are refused, so a survivor is always left.
+- List cursors name a position (the last record's time and id) instead of an offset, so a request that changes while a caller pages through no longer makes another one repeat or go missing. A new builder-side `order: "created"` lists oldest first by `createdAt`, an order a record cannot move in, and the relay, the scorecards and the confirmation reminder now scan in it, so a request updated during a scan is still read once.
+- `SupabaseStore.list()` fills a page that the API's row limit cut short, reading on from the last row it got, and says there is more, instead of ending the list early.
+- `changeRequests/list` and the `change_requests_list` tool check a caller's filters (`status`, `updatedSince`, `about`, `limit`, `cursor`) before they reach the store, and drop any other key. A `limit` out of range is still brought into range; one that is not a number is refused.
+
+**Upgrading from 0.24**
+
+- A cursor from 0.24 or earlier starts the list again from the top. Cursors are short-lived, so this only affects a caller paging through during the upgrade.
+- A store of your own: `list()` should honor `order` and page by position; the conformance suite now checks both, and that two concurrent inserts with one key let only one through. `insertWithinCap()` is optional; add it if your database can count and insert in one step.
+- A Supabase stand-in of your own (for tests) needs `lt()` next to `gt()`.
+- Cursors carry times in milliseconds, as the package writes them. On Postgres, rows written another way with finer times (for example `now()` in your own SQL) can page wrongly; keep `created_at` and `updated_at` to milliseconds.
+- `ChangeRequestService.list()` takes its query as `unknown` and validates it; pass the caller's params as they came.
+
 ## Scorecard counts that add up (December 12, 2026)
 
 **Server package 0.24.0, SEP revision 2026.12.12**

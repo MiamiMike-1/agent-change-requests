@@ -8,8 +8,8 @@
 import {
   DEFAULT_PAGE_SIZE,
   MAX_PAGE_SIZE,
-  decodeCursor,
-  encodeCursor,
+  decodeListCursor,
+  encodeListCursor,
   type ChangeFeedStore,
   type ChangeRequestStore,
 } from "./store.js";
@@ -102,6 +102,45 @@ export class SqliteStore implements ChangeRequestStore, ChangeFeedStore {
   }
 
   async insert(record: ChangeRequestRecord): Promise<void> {
+    this.insertRow(record);
+  }
+
+  /**
+   * Counts and inserts in one write transaction. BEGIN IMMEDIATE takes the write lock
+   * first, so another process using the same file waits instead of counting the same rows.
+   * Inside a transaction the caller already opened, it uses a savepoint instead.
+   */
+  async insertWithinCap(record: ChangeRequestRecord, since: string, cap: number): Promise<boolean> {
+    // No await below: in this process nothing else runs between the count and the insert.
+    // node:sqlite says isTransaction, better-sqlite3 says inTransaction.
+    const handle = this.db as { isTransaction?: boolean; inTransaction?: boolean };
+    const nested = handle.isTransaction === true || handle.inTransaction === true;
+    const begin = nested ? "SAVEPOINT acr_insert_within_cap" : "BEGIN IMMEDIATE";
+    const commit = nested ? "RELEASE acr_insert_within_cap" : "COMMIT";
+    const rollback = nested ? "ROLLBACK TO acr_insert_within_cap; RELEASE acr_insert_within_cap" : "ROLLBACK";
+    this.db.exec(begin);
+    try {
+      const row = this.db
+        .prepare("SELECT COUNT(*) AS n FROM change_requests WHERE principal = ? AND created_ms >= ?")
+        .get(record.principal, ms(since)) as { n: number | bigint };
+      if (Number(row.n) >= cap) {
+        this.db.exec(rollback);
+        return false;
+      }
+      this.insertRow(record);
+      this.db.exec(commit);
+      return true;
+    } catch (error) {
+      try {
+        this.db.exec(rollback);
+      } catch {
+        // Already rolled back.
+      }
+      throw error;
+    }
+  }
+
+  private insertRow(record: ChangeRequestRecord): void {
     this.db
       .prepare(
         `INSERT INTO change_requests
@@ -177,18 +216,24 @@ export class SqliteStore implements ChangeRequestStore, ChangeFeedStore {
       where.push("updated_ms >= ?");
       params.push(ms(query.updatedSince));
     }
+    const order = query.order ?? "updated";
+    const key = decodeListCursor(query.cursor, order);
+    const column = order === "created" ? "created_ms" : "updated_ms";
+    if (key) {
+      where.push(`(${column} ${order === "created" ? ">" : "<"} ? OR (${column} = ? AND request_id > ?))`);
+      params.push(key.t, key.t, key.i);
+    }
     const limit = Math.min(Math.max(query.limit ?? DEFAULT_PAGE_SIZE, 1), MAX_PAGE_SIZE);
-    const offset = decodeCursor(query.cursor);
     const rows = this.db
       .prepare(
         `SELECT record FROM change_requests
           ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
-          ORDER BY updated_ms DESC, request_id ASC
-          LIMIT ? OFFSET ?`,
+          ORDER BY ${column} ${order === "created" ? "ASC" : "DESC"}, request_id ASC
+          LIMIT ?`,
       )
-      .all(...params, limit + 1, offset) as Row[];
+      .all(...params, limit + 1) as Row[];
     const items = rows.slice(0, limit).map((r) => JSON.parse(r.record) as ChangeRequestRecord);
-    return rows.length > limit ? { items, nextCursor: encodeCursor(offset + limit) } : { items };
+    return rows.length > limit ? { items, nextCursor: encodeListCursor(order, items.at(-1)!) } : { items };
   }
 
   async countSubmittedSince(principal: string, since: string): Promise<number> {

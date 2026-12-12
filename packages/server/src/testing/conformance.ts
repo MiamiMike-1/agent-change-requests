@@ -76,6 +76,30 @@ export function runStoreConformance(t: TestApi, makeStore: () => ChangeRequestSt
       assert.equal((await store.findByIdempotencyKey("user_b", "key-1"))?.requestId, "crq_b");
     });
 
+    t.it("lets only one of two concurrent inserts with one key through", async () => {
+      const store = await makeStore();
+      const results = await Promise.allSettled([
+        store.insert(sampleRecord({ requestId: "crq_one" })),
+        store.insert(sampleRecord({ requestId: "crq_two" })),
+      ]);
+      assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
+    });
+
+    t.it("checks the cap and inserts in one step, when the store offers it", async () => {
+      const store = await makeStore();
+      if (typeof store.insertWithinCap !== "function") return;
+      const since = "2026-01-01T00:00:00.000Z";
+      const answers = await Promise.all(
+        [0, 1, 2, 3, 4].map((i) => store.insertWithinCap!(sampleRecord({ requestId: `crq_c${i}`, idempotencyKey: `kc${i}` }), since, 2)),
+      );
+      assert.equal(answers.filter(Boolean).length, 2);
+      assert.equal(await store.countSubmittedSince("user_a", since), 2);
+      // Requests before since do not count against it.
+      assert.equal(await store.insertWithinCap(sampleRecord({ requestId: "crq_late", idempotencyKey: "kl" }), "2027-01-01T00:00:00.000Z", 1), true);
+      // A used key still fails like insert.
+      await assert.rejects(store.insertWithinCap(sampleRecord({ requestId: "crq_dup", idempotencyKey: "kl" }), "2027-01-01T00:00:00.000Z", 5));
+    });
+
     t.it("updates a record in place when the revision matches", async () => {
       const store = await makeStore();
       await store.insert(sampleRecord());
@@ -130,6 +154,49 @@ export function runStoreConformance(t: TestApi, makeStore: () => ChangeRequestSt
 
       const everyone = await store.list(null, {});
       assert.equal(everyone.items.length, 5);
+    });
+
+    t.it("pages by position, so a record that changes between pages makes none repeat or go missing", async () => {
+      const store = await makeStore();
+      for (let i = 0; i < 5; i += 1) {
+        await store.insert(sampleRecord({ requestId: `crq_p${i}`, idempotencyKey: `kp${i}`, updatedAt: `2026-01-0${i + 1}T00:00:00.000Z` }));
+      }
+      const first = await store.list("user_a", { limit: 2 });
+      assert.deepEqual(first.items.map((r) => r.requestId), ["crq_p4", "crq_p3"]);
+      // A record on the first page changes and moves to the top.
+      const moved = (await store.get("crq_p3"))!;
+      assert.equal(await store.update({ ...moved, revision: moved.revision + 1, updatedAt: "2026-02-01T00:00:00.000Z" }, moved.revision), true);
+      const second = await store.list("user_a", { limit: 2, cursor: first.nextCursor });
+      assert.deepEqual(second.items.map((r) => r.requestId), ["crq_p2", "crq_p1"]);
+      const third = await store.list("user_a", { limit: 2, cursor: second.nextCursor });
+      assert.deepEqual(third.items.map((r) => r.requestId), ["crq_p0"]);
+      assert.equal(third.nextCursor, undefined);
+    });
+
+    t.it("scans in creation order, where a record that changes during the scan is still read once", async () => {
+      const store = await makeStore();
+      for (let i = 0; i < 5; i += 1) {
+        await store.insert(
+          sampleRecord({ requestId: `crq_s${i}`, idempotencyKey: `ks${i}`, createdAt: `2026-01-0${i + 1}T00:00:00.000Z`, updatedAt: `2026-01-0${i + 1}T00:00:00.000Z` }),
+        );
+      }
+      // Ties on createdAt are broken by requestId.
+      await store.insert(sampleRecord({ requestId: "crq_s1b", idempotencyKey: "ks1b", createdAt: "2026-01-02T00:00:00.000Z", updatedAt: "2026-01-02T00:00:00.000Z" }));
+      const seen: string[] = [];
+      let cursor: string | undefined;
+      let pages = 0;
+      do {
+        const page = await store.list(null, { order: "created", limit: 2, ...(cursor ? { cursor } : {}) });
+        seen.push(...page.items.map((r) => r.requestId));
+        if (pages === 0) {
+          // The oldest unread record changes: by updatedAt it would jump ahead of the scan.
+          const later = (await store.get("crq_s4"))!;
+          await store.update({ ...later, revision: later.revision + 1, updatedAt: "2026-03-01T00:00:00.000Z" }, later.revision);
+        }
+        cursor = page.nextCursor;
+        pages += 1;
+      } while (cursor && pages < 10);
+      assert.deepEqual(seen, ["crq_s0", "crq_s1", "crq_s1b", "crq_s2", "crq_s3", "crq_s4"]);
     });
 
     t.it("counts submissions and unread updates per principal", async () => {

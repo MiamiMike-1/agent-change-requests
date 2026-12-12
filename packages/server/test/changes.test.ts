@@ -196,6 +196,71 @@ describe("changes feed (SEP section 12)", () => {
     expect((await service.changes("user_a")).currentVersion).toBe("2.0.0");
   });
 
+  it("keeps the newest seq a caller may not see out of the cursor", async () => {
+    const { service } = makeService();
+    const a = await service.submit("user_a", request());
+    await service.publishChange({ version: "1.0.0", type: "added", summary: "one" });
+    await service.publishChange({ version: "1.0.1", type: "added", summary: "two" });
+    await service.publishChange({ version: "2.0.0", type: "fixed", summary: "for a only", availability: "requester", changeRequestIds: [a.requestId] });
+    const page = await service.changes(null, { limit: 1 });
+    const cursor = JSON.parse(Buffer.from(page.nextCursor!, "base64url").toString("utf8")) as { t: number };
+    expect(cursor.t).toBe(2);
+  });
+
+  it("honors a cursor only on the query that made it", async () => {
+    const { service } = makeService();
+    for (const v of ["1.0.0", "1.1.0", "1.2.0"]) await service.publishChange({ version: v, type: "added", summary: v });
+    const first = await service.changes("user_a", { sinceVersion: "1.0.0", limit: 1 });
+    expect(await reason(service.changes("user_a", { cursor: first.nextCursor!, limit: 1 }))).toBe("invalid_params");
+    expect(await reason(service.changes("user_b", { sinceVersion: "1.0.0", cursor: first.nextCursor!, limit: 1 }))).toBe("invalid_params");
+    expect((await service.changes("user_a", { sinceVersion: "1.0.0", cursor: first.nextCursor!, limit: 1 })).changes[0]!.version).toBe("1.1.0");
+  });
+
+  it("does not let a filtered run clear a deprecation it left out", async () => {
+    const { service } = makeService();
+    expect(await service.pendingChanges("user_a")).toBe(0);
+    await service.publishChange({ version: "1.0.0", type: "deprecated", summary: "Old flag." });
+    await service.publishChange({ version: "2.0.0", type: "added", summary: "New." });
+    await service.publishChange({ version: "2.1.0", type: "added", summary: "Newer." });
+    const first = await service.changes("user_a", { sinceVersion: "1.5.0", limit: 1 });
+    await service.changes("user_a", { sinceVersion: "1.5.0", cursor: first.nextCursor!, limit: 1 });
+    expect(await service.pendingChanges("user_a")).toBe(1);
+  });
+
+  it("lets entries the notice never counts pass, so a filter that skips one does not hold back a deprecation it returned", async () => {
+    const { service } = makeService();
+    expect(await service.pendingChanges("user_a")).toBe(0);
+    await service.publishChange({ version: "1.0.1", type: "fixed", summary: "Backport." });
+    await service.publishChange({ version: "2.0.0", type: "deprecated", summary: "Old flag goes." });
+    expect(await service.pendingChanges("user_a")).toBe(1);
+    await service.changes("user_a", { sinceVersion: "1.5.0" });
+    expect(await service.pendingChanges("user_a")).toBe(0);
+  });
+
+  it("keeps the pages of a run fixed while entries are published", async () => {
+    const { service } = makeService();
+    expect(await service.pendingChanges("user_a")).toBe(0);
+    await service.publishChange({ version: "1.0.0", type: "deprecated", summary: "a" });
+    await service.publishChange({ version: "1.1.0", type: "deprecated", summary: "b" });
+    const first = await service.changes("user_a", { limit: 1 });
+    await service.publishChange({ version: "1.2.0", type: "deprecated", summary: "c" });
+    const second = await service.changes("user_a", { cursor: first.nextCursor!, limit: 1 });
+    expect([...first.changes, ...second.changes].map((c) => c.summary)).toEqual(["b", "a"]);
+    expect(second.nextCursor).toBeUndefined();
+    expect(await service.pendingChanges("user_a")).toBe(1);
+  });
+
+  it("keeps a notice switch made while a read is running", async () => {
+    const { service } = makeService();
+    expect(await service.pendingChanges("user_a")).toBe(0);
+    await service.publishChange({ version: "1.0.0", type: "deprecated", summary: "a" });
+    await Promise.all([service.changes("user_a"), service.setChangeNotice("user_a", false)]);
+    await service.publishChange({ version: "1.1.0", type: "deprecated", summary: "b" });
+    expect(await service.pendingChanges("user_a")).toBe(0);
+    await service.setChangeNotice("user_a", true);
+    expect(await service.pendingChanges("user_a")).toBe(1);
+  });
+
   it("defaults currentVersion to the newest version in the feed", async () => {
     const { service } = makeService();
     expect((await service.changes(null)).currentVersion).toBe("0.0.0");

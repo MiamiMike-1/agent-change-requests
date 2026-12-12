@@ -292,4 +292,20 @@ export class PostgresStore implements ChangeRequestStore, ChangeFeedStore {
       [reader.principal, reader.seenSeq, reader.muted],
     );
   }
+
+  async advanceReader(principal: string, seenSeq: number): Promise<void> {
+    await this.query(
+      `insert into acr_change_feed_readers (principal, seen_seq, muted) values ($1, $2, false)
+       on conflict (principal) do update set seen_seq = greatest(acr_change_feed_readers.seen_seq, excluded.seen_seq)`,
+      [principal, seenSeq],
+    );
+  }
+
+  async setReaderMuted(principal: string, muted: boolean, seenSeq: number): Promise<void> {
+    await this.query(
+      `insert into acr_change_feed_readers (principal, seen_seq, muted) values ($1, $2, $3)
+       on conflict (principal) do update set muted = excluded.muted`,
+      [principal, seenSeq, muted],
+    );
+  }
 }

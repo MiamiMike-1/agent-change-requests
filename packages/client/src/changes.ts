@@ -218,11 +218,33 @@ export class ChangesFeed {
    * calls onChange for each, and saves currentVersion as lastVersion. It reads every
    * page with no filter, because a deprecation can be published under a version this
    * client already saw, and the server counts an entry as read only once it is delivered.
+   * Each page is recorded and surfaced as it arrives, so a later page that fails does not
+   * lose entries the server already counts as read; the error is then thrown, and
+   * lastVersion is saved only after the last page.
    */
   async check(): Promise<ChangesCheck> {
     const before = this.ledger.load();
+    const watched = this.targets();
+    const affects = (e: ChangeEntry) =>
+      !watched || !e.changed?.length || e.changed.some((t) => t.type === "server" || (t.name !== undefined && watched.includes(t.name)));
+    // Two entries with the same words about different targets, published apart, or with
+    // different removal dates, are two notices.
+    const key = (e: ChangeEntry) =>
+      JSON.stringify(
+        canonical({
+          version: e.version,
+          type: e.type,
+          summary: e.summary,
+          publishedAt: e.publishedAt ?? "",
+          removeAfter: e.removeAfter ?? "",
+          changed: e.changed ?? [],
+        }),
+      );
+    const known = new Set(before.notices.map(key));
     const changes: ChangeEntry[] = [];
+    const notable: ChangeEntry[] = [];
     let currentVersion = before.lastVersion ?? "";
+    let recordError: unknown;
     let cursor: string | undefined;
     do {
       const query: ChangesQuery = {};
@@ -231,33 +253,29 @@ export class ChangesFeed {
       changes.push(...page.changes);
       currentVersion = page.currentVersion;
       cursor = page.nextCursor;
+      const fresh = page.changes.filter((e) => {
+        if (!isNotable(e) || !affects(e) || known.has(key(e))) return false;
+        // An entry can come back on a later page when one is published between two reads.
+        known.add(key(e));
+        return true;
+      });
+      // The server has answered: tell the user even if the ledger cannot record it now.
+      if (fresh.length || (!cursor && currentVersion)) {
+        try {
+          const after = this.ledger.load();
+          // Newest first, as the feed lists them: this page goes after the earlier pages.
+          const recordedThisCheck = after.notices.filter((n) => notable.some((e) => key(e) === key(n))).length;
+          after.notices = [...after.notices.slice(0, recordedThisCheck), ...fresh, ...after.notices.slice(recordedThisCheck)];
+          if (!cursor && currentVersion) after.lastVersion = currentVersion;
+          this.ledger.save(after);
+        } catch (error) {
+          recordError ??= error;
+        }
+      }
+      notable.push(...fresh);
+      for (const entry of fresh) await this.options.onChange?.(entry);
     } while (cursor);
 
-    const watched = this.targets();
-    const affects = (e: ChangeEntry) =>
-      !watched || !e.changed?.length || e.changed.some((t) => t.type === "server" || (t.name !== undefined && watched.includes(t.name)));
-    // Two entries with the same words about different targets, or published apart, are two notices.
-    const key = (e: ChangeEntry) =>
-      JSON.stringify(canonical({ version: e.version, type: e.type, summary: e.summary, publishedAt: e.publishedAt ?? "", changed: e.changed ?? [] }));
-    const known = new Set(before.notices.map(key));
-    const notable = changes.filter((e) => {
-      if (!isNotable(e) || !affects(e) || known.has(key(e))) return false;
-      // An entry can come back on the next page when one is published between two reads.
-      known.add(key(e));
-      return true;
-    });
-
-    // The server has answered: tell the user even if the ledger cannot record it now.
-    let recordError: unknown;
-    try {
-      const after = this.ledger.load();
-      after.notices = [...notable, ...after.notices];
-      if (currentVersion) after.lastVersion = currentVersion;
-      this.ledger.save(after);
-    } catch (error) {
-      recordError = error;
-    }
-    for (const entry of notable) await this.options.onChange?.(entry);
     const out: ChangesCheck = { currentVersion, changes, notable };
     if (recordError !== undefined) out.notRecorded = recordError instanceof Error ? recordError : new Error(String(recordError));
     return out;

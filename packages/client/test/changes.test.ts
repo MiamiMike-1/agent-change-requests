@@ -58,6 +58,34 @@ describe("ChangesFeed", () => {
     expect((await feed.check()).notable).toHaveLength(1);
   });
 
+  it("keeps the notices of pages read before a later page fails", async () => {
+    const { feed, service, seen } = await setup({}, "1.1.0");
+    await service.publishChange({ version: "1.0.0", type: "deprecated", summary: "first" });
+    await service.publishChange({ version: "1.1.0", type: "deprecated", summary: "second" });
+    const read = feed.read.bind(feed);
+    let calls = 0;
+    feed.read = async (query = {}) => {
+      calls += 1;
+      if (calls === 2) throw new Error("connection lost");
+      return read({ ...query, limit: 1 });
+    };
+    await expect(feed.check()).rejects.toThrow("connection lost");
+    expect(seen.map((e) => e.summary)).toEqual(["second"]);
+    expect(feed.notices().map((e) => e.summary)).toEqual(["second"]);
+    calls = 2;
+    const again = await feed.check();
+    expect(again.notable.map((e) => e.summary)).toEqual(["first"]);
+    expect(feed.notices().map((e) => e.summary)).toEqual(["first", "second"]);
+  });
+
+  it("treats deprecations that differ only in their removal date as two notices", async () => {
+    const { feed, service } = await setup({}, "1.1.0");
+    const at = "2026-01-01T00:00:00.000Z";
+    await service.publishChange({ version: "1.1.0", type: "deprecated", summary: "export_csv goes.", removeAfter: "2027-02-01", publishedAt: at });
+    await service.publishChange({ version: "1.1.0", type: "deprecated", summary: "export_csv goes.", removeAfter: "2027-03-01", publishedAt: at });
+    expect((await feed.check()).notable).toHaveLength(2);
+  });
+
   it("surfaces only entries about the targets the client uses", async () => {
     const { feed, service, seen } = await setup({ targets: ["list_invoices"] });
     await service.publishChange({ version: "2.0.0", type: "removed", summary: "export_csv is gone.", changed: [{ type: "tool", name: "export_csv" }] });

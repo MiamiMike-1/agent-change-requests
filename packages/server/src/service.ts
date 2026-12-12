@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { ChangeRequestError } from "./errors.js";
 import { canTransition, isTerminal } from "./lifecycle.js";
 import { computeScorecard, computeServerScorecard, type Scorecard, type ScorecardOptions, type ServerScorecard, type ServerScorecardOptions } from "./scorecard.js";
@@ -530,12 +530,12 @@ export class ChangeRequestService {
     const reader = await this.feed.getReader(principal);
     if (!reader) {
       const newest = (await this.feed.listChanges())[0]?.seq ?? 0;
-      await this.feed.putReader({ principal, seenSeq: newest, muted: false });
+      await this.advanceReader(principal, newest);
       return 0;
     }
     if (reader.muted) return 0;
     const unread = await this.feed.listChanges(reader.seenSeq);
-    return unread.filter((c) => this.visibleTo(c, principal) && (c.breaking || c.type === "deprecated")).length;
+    return unread.filter((c) => this.visibleTo(c, principal) && countsForNotice(c)).length;
   }
 
   /**
@@ -627,9 +627,33 @@ export class ChangeRequestService {
   async setChangeNotice(principal: string | null | undefined, enabled: boolean): Promise<void> {
     if (!this.feed) throw new ChangeRequestError("invalid_params", "This server has no changes feed.");
     const who = this.requireInbox(principal);
+    const existing = await this.feed.getReader(who);
     // First contact: everything already published counts as read, as in pendingChanges.
-    const reader = (await this.feed.getReader(who)) ?? { principal: who, seenSeq: (await this.feed.listChanges())[0]?.seq ?? 0, muted: false };
-    await this.feed.putReader({ ...reader, muted: !enabled });
+    const start = existing?.seenSeq ?? (await this.feed.listChanges())[0]?.seq ?? 0;
+    if (this.feed.setReaderMuted) {
+      // Writes only the switch, so a feed read running at the same time keeps its place.
+      await this.feed.setReaderMuted(who, !enabled, start);
+      return;
+    }
+    const latest = (await this.feed.getReader(who)) ?? { principal: who, seenSeq: start, muted: false };
+    await this.feed.putReader({ ...latest, muted: !enabled });
+  }
+
+  /**
+   * Moves a principal's place in the feed forward to seenSeq, never back, creating it
+   * (with the notice on) when missing. Leaves the notice switch as it is.
+   */
+  private async advanceReader(who: string, seenSeq: number): Promise<void> {
+    const feed = this.feed!;
+    if (feed.advanceReader) {
+      await feed.advanceReader(who, seenSeq);
+      return;
+    }
+    // A store without the one-step write: read just before writing, so a read that got
+    // further, or a notice switch made meanwhile, is not undone.
+    const latest = await feed.getReader(who);
+    if (!latest) await feed.putReader({ principal: who, seenSeq, muted: false });
+    else if (seenSeq > latest.seenSeq) await feed.putReader({ ...latest, seenSeq });
   }
 
   /**
@@ -637,7 +661,8 @@ export class ChangeRequestService {
    * first. Needs no authenticated principal. A principal sees changes for everyone plus
    * those released to it alone, and only its own changeRequestIds. For the changes
    * notice, an entry counts as read once a read has returned it: a single page from the
-   * top, or the last page of a run of pages that started at the top, marks what it covered.
+   * top, or the last page of a run of pages that started at the top with the same query,
+   * marks what it covered. Entries that never count toward the notice do not hold it back.
    */
   async changes(principal: string | null | undefined, query: ChangesQuery = {}): Promise<ChangesPage> {
     if (!this.feed) throw new ChangeRequestError("invalid_params", "This server has no changes feed.");
@@ -667,45 +692,49 @@ export class ChangeRequestService {
       .sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt) || b.seq - a.seq);
 
     const limit = Math.min(Math.max(query.limit ?? DEFAULT_PAGE_SIZE, 1), MAX_PAGE_SIZE);
-    const { offset, top } = decodeFeedCursor(query.cursor);
-    // The newest entry when the run of pages began, so entries published while a caller
-    // pages through are left for its next read.
-    const runTop = top ?? all[0]?.seq ?? 0;
-    const delivered = matching.slice(offset, offset + limit);
+    // A cursor belongs to one caller and one query, so earlier pages count as returned only
+    // on a run made with the same filter and page size.
+    const runKey = feedRunKey(who, query.sinceVersion, query.since, limit);
+    const { offset, top, key } = decodeFeedCursor(query.cursor);
+    if (key !== undefined && key !== runKey) {
+      throw new ChangeRequestError(
+        "invalid_params",
+        "This cursor belongs to another query. Pass the same sinceVersion, since and limit as the first page, or start again without a cursor.",
+      );
+    }
+    // The newest entry this caller could see when the run of pages began. Pages hold only
+    // entries up to it, so an entry published while a caller pages through neither shifts
+    // the pages nor counts as read: it is left for the next read.
+    const runTop = top ?? visible.reduce((m, c) => Math.max(m, c.seq), 0);
+    const inRun = matching.filter((c) => c.seq <= runTop);
+    const delivered = inRun.slice(offset, offset + limit);
     const page: ChangesPage = {
       // Worked out from what this caller may see, so a version released only to another
       // requester is not revealed, and a client using it as a cutoff misses nothing.
       currentVersion: this.currentVersion(visible),
       changes: delivered.map((c) => this.toEntry(c, who)),
     };
-    const more = offset + limit < matching.length;
-    if (more) page.nextCursor = encodeFeedCursor(offset + limit, runTop);
+    const more = offset + limit < inRun.length;
+    if (more) page.nextCursor = encodeFeedCursor(offset + limit, runTop, runKey);
 
     if (who) {
-      // Only what this read delivered counts as read: the reader moves past entries it was
-      // given, and past entries it may not see, up to the first one a filter or a page
-      // boundary held back.
       const existing = await this.feed.getReader(who);
       // First contact: everything already published counts as read, as in pendingChanges.
-      const reader = existing ?? { principal: who, seenSeq: all[0]?.seq ?? 0, muted: false };
-      if (!existing) await this.feed.putReader(reader);
+      const start = existing?.seenSeq ?? all[0]?.seq ?? 0;
       // Returned to this caller: this page, or, on the last page of a run that began at
-      // the top (offset 0 with no cursor), every entry the run's filter matched.
+      // the top, every entry the run held.
       const wholeRun = !more && (offset === 0 || top !== undefined);
-      const given = new Set((wholeRun ? matching : delivered).map((c) => c.seq));
-      let seen = reader.seenSeq;
+      const given = new Set((wholeRun ? inRun : delivered).map((c) => c.seq));
+      // The reader moves past what this read returned, and past entries that never count
+      // toward the notice for this caller, up to the first counted entry it held back.
+      let seen = start;
       for (const c of [...all].sort((a, b) => a.seq - b.seq)) {
-        if (c.seq <= reader.seenSeq) continue;
+        if (c.seq <= start) continue;
         if (c.seq > runTop) break;
-        if (this.visibleTo(c, who) && !given.has(c.seq)) break;
+        if (this.visibleTo(c, who) && countsForNotice(c) && !given.has(c.seq)) break;
         seen = c.seq;
       }
-      if (seen > reader.seenSeq) {
-        // Read again just before the write, so a read running at the same time that got
-        // further is not undone, and a notice switch made meanwhile is kept.
-        const latest = (await this.feed.getReader(who)) ?? reader;
-        if (seen > latest.seenSeq) await this.feed.putReader({ ...latest, seenSeq: seen });
-      }
+      if (!existing || seen > start) await this.advanceReader(who, seen);
     }
     return page;
   }
@@ -1453,16 +1482,31 @@ function outcomeOf(record: ChangeRequestRecord): OriginalOutcome {
 }
 
 /** Changes feed cursors: the offset, and the newest seq when the run of pages began. */
-function encodeFeedCursor(offset: number, top: number): string {
-  return Buffer.from(JSON.stringify({ o: offset, t: top }), "utf8").toString("base64url");
+/** Breaking and deprecated entries: the ones the changes notice counts (SEP section 12). */
+function countsForNotice(c: ChangeRecord): boolean {
+  return c.breaking === true || c.type === "deprecated";
 }
 
-function decodeFeedCursor(cursor: string | undefined): { offset: number; top?: number } {
+/** Names one caller's query, so a feed cursor is honored only on the query that made it. */
+function feedRunKey(who: string | null, sinceVersion: string | undefined, since: string | undefined, limit: number): string {
+  return createHash("sha256")
+    .update(JSON.stringify([who ?? "", sinceVersion ?? null, since ?? null, limit]))
+    .digest("base64url")
+    .slice(0, 16);
+}
+
+function encodeFeedCursor(offset: number, top: number, key: string): string {
+  return Buffer.from(JSON.stringify({ o: offset, t: top, k: key }), "utf8").toString("base64url");
+}
+
+function decodeFeedCursor(cursor: string | undefined): { offset: number; top?: number; key?: string } {
   const offset = decodeCursor(cursor);
   if (!cursor) return { offset };
   try {
-    const parsed = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")) as { t?: unknown };
-    return typeof parsed.t === "number" && Number.isInteger(parsed.t) && parsed.t >= 0 ? { offset, top: parsed.t } : { offset };
+    const parsed = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")) as { t?: unknown; k?: unknown };
+    const { t, k } = parsed;
+    // The run's top is used only together with the query it belongs to.
+    return typeof t === "number" && Number.isInteger(t) && t >= 0 && typeof k === "string" ? { offset, top: t, key: k } : { offset };
   } catch {
     return { offset };
   }

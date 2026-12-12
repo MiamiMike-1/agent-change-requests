@@ -4,7 +4,7 @@
     {
       "version": "2026.12.12.1",
       "type": "changed",
-      "summary": "Changes feed (Section 12): currentVersion must not reveal a version that only changes hidden from the caller carry, and an entry counts as read for the changes notice only once the feed has returned it to the principal, not when a filter or page left it out. No method or field changes.",
+      "summary": "Changes feed (Section 12): currentVersion must not reveal a version that only changes hidden from the caller carry, and an entry counts as read for the changes notice only once the feed has returned it to the principal (on one page, or across the pages of one run with the same parameters), not when a filter or page left it out. Entries published before a principal's first contact count as read. No method or field changes.",
       "changed": [
         {
           "type": "extension",

@@ -299,6 +299,11 @@ export class ChangeRequestService {
     return this.store;
   }
 
+  /** This service itself, also when read through a wrapper, so a wrapper shares its status-event listener. */
+  get eventSource(): ChangeRequestService {
+    return this;
+  }
+
   /** Whether this service answers changes() (SEP section 12). */
   get changesEnabled(): boolean {
     return this.feed !== undefined;

@@ -362,7 +362,7 @@ describe("retention terms warning, repeated installs", () => {
 });
 
 describe("status events", () => {
-  it("publishes nothing for a shared credential, and stops when the server closes", async () => {
+  it("publishes nothing for a shared credential, keeps publishing after a server closes, and keeps one publisher", async () => {
     const { ChangeRequestService } = await import("../src/service.js");
     const { MemoryStore } = await import("../src/store.js");
     const service = new ChangeRequestService({ store: new MemoryStore(), isSharedCredential: (p) => p === "team_key" });
@@ -378,11 +378,19 @@ describe("status events", () => {
     await service.transition(mine.requestId, { status: "declined", message: "No." });
     await new Promise((r) => setTimeout(r, 0));
     expect(events.map((e) => e.principal)).toEqual(["user_a"]);
+    // Closing the server does not stop events: a change made between requests still goes out.
     await client.close();
     await server.close();
     const later = await service.submit("user_a", request());
     await service.transition(later.requestId, { status: "declined", message: "No." });
     await new Promise((r) => setTimeout(r, 0));
-    expect(events).toHaveLength(1);
+    expect(events).toHaveLength(2);
+    // A later install replaces the publisher rather than adding a second one.
+    const other: unknown[] = [];
+    installChangeRequests(new McpServer({ name: "app", version: "1.0.0" }), { appName: "App", extensionId: "com.example/change-requests", getPrincipal: () => "user_a", service, publishEvent: (e) => void other.push(e) });
+    const last = await service.submit("user_a", request());
+    await service.transition(last.requestId, { status: "declined", message: "No." });
+    await new Promise((r) => setTimeout(r, 0));
+    expect([events.length, other.length]).toEqual([2, 1]);
   });
 });

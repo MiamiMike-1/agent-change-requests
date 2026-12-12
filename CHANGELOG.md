@@ -6,7 +6,7 @@
 
 No change to the SEP or to `SPEC_VERSION`.
 
-- With `publishEvent`, `installChangeRequests()` subscribes once per service and publisher, however many servers install it. Before, the fetch handler, which builds a server for every request, added a listener on every POST, so one status change was published once per request served and listeners grew without bound. The listener is removed when the last server that installed it closes.
+- With `publishEvent`, `installChangeRequests()` subscribes once per service and keeps that listener for the service's life; a later install replaces the publisher it calls. Before, the fetch handler, which builds a server for every request, added a listener on every POST, so one status change was published once per request served and listeners grew without bound. A service now has one publisher: a host that installed one service with two different `publishEvent` functions gets only the latest.
 - Status events are no longer published for credentials marked shared by `isSharedCredential`, as for anonymous requests: a host routing events by principal would have shown one user's request to everyone using that credential, although `get` and `list` are closed to it.
 
 ## Anonymous keys and retention terms (December 12, 2026)

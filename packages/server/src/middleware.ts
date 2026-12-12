@@ -144,6 +144,9 @@ export interface ChangeRequestsOptions extends Omit<ServiceOptions, "store"> {
   /**
    * Hand status events to the server's Events extension. Setting this advertises
    * events: true, and the server must then list changeRequestUpdatedEventType in events/list.
+   * A service has one publisher: installing it again with publishEvent replaces the
+   * earlier one, so a server built per request publishes each change once. No event is
+   * published for anonymous requests or credentials marked by isSharedCredential.
    */
   publishEvent?: (event: StatusEvent) => void | Promise<void>;
   /** Register the change_requests_* tools for clients without the extension. Default true. */
@@ -182,7 +185,8 @@ const requestSchema = <M extends string>(method: M) => z.object({ method: z.lite
 const warnedStores = new WeakSet<object>();
 
 type Publisher = NonNullable<ChangeRequestsOptions["publishEvent"]>;
-const publishers = new WeakMap<ChangeRequestService, Map<Publisher, { servers: number; unsubscribe: () => void }>>();
+/** The one status-event listener of each service, and the publisher it calls. */
+const publishers = new WeakMap<ChangeRequestService, { publish: Publisher }>();
 
 /** Gives a setup warning. A failing onWarning, sync or async, never breaks the install. */
 function warn(onWarning: ((message: string) => unknown) | undefined, code: string, message: string): void {
@@ -349,45 +353,31 @@ export function installChangeRequests(server: McpServer, options: ChangeRequests
 
   if (options.publishEvent) {
     const publish = options.publishEvent;
-    // One listener per service and publisher, however many servers install it: the fetch
-    // handler builds a server for every request. It is removed when the last server that
-    // installed it closes.
-    let forService = publishers.get(service);
-    if (!forService) publishers.set(service, (forService = new Map()));
-    const shared = forService;
-    let entry = shared.get(publish);
-    if (!entry) {
-      const unsubscribe = service.subscribe(async (event) => {
+    // One listener per service, kept for the service's life, however many servers install
+    // it or close: the fetch handler builds a server for every request, and status changes
+    // made between requests must still be published. It calls the publisher of the latest
+    // install. A wrapper around the service (the anonymous scorecard route's) shares it.
+    const source = service.eventSource;
+    const existing = publishers.get(source);
+    if (existing) {
+      existing.publish = publish;
+    } else {
+      const entry = { publish };
+      publishers.set(source, entry);
+      source.subscribe(async (event) => {
         if (event.type !== "status_changed" && event.type !== "withdrawn") return;
         // Anonymous requests have no principal to deliver to, and a shared credential's
         // users must not see each other's requests (SEP section 7), as with the inbox.
-        if (!service.hasInbox(event.principal)) return;
-        await publish({
+        if (!source.hasInbox(event.principal)) return;
+        await entry.publish({
           type: CHANGE_REQUEST_UPDATED,
           principal: event.principal,
           requestId: event.requestId,
-          payload: await service.statusOf(event.requestId),
+          payload: await source.statusOf(event.requestId),
           at: event.at,
         });
       });
-      entry = { servers: 0, unsubscribe };
-      shared.set(publish, entry);
     }
-    const subscription = entry;
-    subscription.servers += 1;
-    let released = false;
-    const previousClose = low.onclose;
-    low.onclose = () => {
-      if (!released) {
-        released = true;
-        subscription.servers -= 1;
-        if (subscription.servers === 0) {
-          subscription.unsubscribe();
-          shared.delete(publish);
-        }
-      }
-      previousClose?.();
-    };
   }
 
   // ---- Tools for clients without the extension ----------------------------

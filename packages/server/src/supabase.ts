@@ -9,7 +9,7 @@
  * and no policies, so a client made with the anon or publishable key reads nothing and
  * every write fails.
  */
-import { DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, decodeCursor, encodeCursor, type ChangeFeedStore, type ChangeRequestStore } from "./store.js";
+import { DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, decodeListCursor, encodeListCursor, type ChangeFeedStore, type ChangeRequestStore } from "./store.js";
 import type { ChangeRecord, ChangeRequestRecord, FeedReader, Gap, ListQuery, Page } from "./types.js";
 
 /** What every call resolves to. Supabase reports failures here and does not throw. */
@@ -26,6 +26,7 @@ export interface SupabaseQuery extends PromiseLike<SupabaseResult> {
   in(column: string, values: readonly unknown[]): SupabaseQuery;
   gte(column: string, value: unknown): SupabaseQuery;
   gt(column: string, value: unknown): SupabaseQuery;
+  lt(column: string, value: unknown): SupabaseQuery;
   order(column: string, options?: { ascending?: boolean }): SupabaseQuery;
   range(from: number, to: number): SupabaseQuery;
   limit(count: number): SupabaseQuery;
@@ -88,6 +89,23 @@ async function all(page: (from: number, to: number) => SupabaseQuery, what: stri
     out.push(...batch);
     if (batch.length === 0 || out.length >= Number(result.count ?? 0)) return out;
   }
+}
+
+/**
+ * Up to n rows of a query. The API may return fewer rows per call than asked for (its row
+ * limit), so this keeps asking, and uses the exact count to tell a short answer from the end.
+ */
+async function upTo(make: () => SupabaseQuery, n: number, what: string): Promise<Record<string, unknown>[]> {
+  const out: Record<string, unknown>[] = [];
+  while (out.length < n) {
+    // range is inclusive at both ends.
+    const result = await make().range(out.length, n - 1);
+    if (result.error) throw new Error(`${what}: ${result.error.message}`);
+    const batch = (Array.isArray(result.data) ? result.data : []) as Record<string, unknown>[];
+    out.push(...batch);
+    if (batch.length === 0 || out.length >= Number(result.count ?? 0)) break;
+  }
+  return out.slice(0, n);
 }
 
 export class SupabaseStore implements ChangeRequestStore, ChangeFeedStore {
@@ -169,20 +187,36 @@ export class SupabaseStore implements ChangeRequestStore, ChangeFeedStore {
 
   async list(principal: string | null, query: ListQuery): Promise<Page<ChangeRequestRecord>> {
     if (query.status && query.status.length === 0) return { items: [] };
-    let q = this.client.from("acr_change_requests").select("record");
-    if (principal !== null) q = q.eq("principal", principal);
-    if (query.status) q = q.in("status", query.status);
-    if (query.about) q = q.eq("about", query.about);
-    if (query.updatedSince) q = q.gte("updated_at", iso(query.updatedSince));
+    const order = query.order ?? "updated";
+    const key = decodeListCursor(query.cursor, order);
+    const column = order === "created" ? "created_at" : "updated_at";
+    const ascending = order === "created";
+    const base = () => {
+      let q = this.client.from("acr_change_requests").select("record", { count: "exact" });
+      if (principal !== null) q = q.eq("principal", principal);
+      if (query.status) q = q.in("status", query.status);
+      if (query.about) q = q.eq("about", query.about);
+      if (query.updatedSince) q = q.gte("updated_at", iso(query.updatedSince));
+      return q;
+    };
     const limit = Math.min(Math.max(query.limit ?? DEFAULT_PAGE_SIZE, 1), MAX_PAGE_SIZE);
-    const offset = decodeCursor(query.cursor);
-    // range is inclusive at both ends, so this asks for one row more than the page.
-    const found = await rows(
-      q.order("updated_at", { ascending: false }).order("request_id", { ascending: true }).range(offset, offset + limit),
-      "list",
-    );
+    // One row more than the page, to know whether there is a next one.
+    const want = limit + 1;
+    let found: Record<string, unknown>[];
+    if (!key) {
+      found = await upTo(() => base().order(column, { ascending }).order("request_id", { ascending: true }), want, "list");
+    } else {
+      // The API has no OR across columns here, so the rows after the position are read in
+      // two parts: those at the position's time with a later requestId, then the rest.
+      const t = new Date(key.t).toISOString();
+      found = await upTo(() => base().eq(column, t).gt("request_id", key.i).order("request_id", { ascending: true }), want, "list");
+      if (found.length < want) {
+        const rest = () => (ascending ? base().gt(column, t) : base().lt(column, t));
+        found.push(...(await upTo(() => rest().order(column, { ascending }).order("request_id", { ascending: true }), want - found.length, "list")));
+      }
+    }
     const items = found.slice(0, limit).map((r) => parse<ChangeRequestRecord>(r.record));
-    return found.length > limit ? { items, nextCursor: encodeCursor(offset + limit) } : { items };
+    return found.length > limit ? { items, nextCursor: encodeListCursor(order, items.at(-1)!) } : { items };
   }
 
   async countSubmittedSince(principal: string, since: string): Promise<number> {

@@ -351,6 +351,13 @@ export interface ListQuery {
   about?: About;
   limit?: number;
   cursor?: string;
+  /**
+   * Builder side only. "updated" (the default): newest updatedAt first, ties by requestId.
+   * "created": oldest createdAt first, ties by requestId. A scan of every record should use
+   * "created", which a record cannot move in while the scan runs, so none is missed or
+   * read twice. A cursor is only good for the order it was made with.
+   */
+  order?: "updated" | "created";
 }
 
 export interface Page<T> {

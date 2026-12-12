@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
 import { describe, expect, it } from "vitest";
 import { SupabaseStore, type SupabaseLike, type SupabaseQuery, type SupabaseResult } from "../src/supabase.js";
-import { runFeedStoreConformance, runStoreConformance } from "../src/testing/conformance.js";
+import { runFeedStoreConformance, runStoreConformance, sampleRecord } from "../src/testing/conformance.js";
 
 const schema = readFileSync(new URL("../migrations/postgres.sql", import.meta.url), "utf8");
 
@@ -89,6 +89,7 @@ function fakeSupabase(db: PGlite, maxRows = 1000): SupabaseLike {
           in: (c, vs) => (filter((n) => `${c} = any($${n})`, [...vs]), query),
           gte: (c, v) => (filter((n) => `${c} >= $${n}`, v), query),
           gt: (c, v) => (filter((n) => `${c} > $${n}`, v), query),
+          lt: (c, v) => (filter((n) => `${c} < $${n}`, v), query),
           order: (c, options) => (orders.push(`${c} ${options?.ascending === false ? "desc" : "asc"}`), query),
           range: (a, b) => ((from = a), (to = b), query),
           limit: (n) => ((to = from + n - 1), query),
@@ -129,6 +130,21 @@ describe("SupabaseStore", () => {
     expect(gaps[0]?.at).toBe("2026-01-02T03:04:05.000Z");
     expect((await store.listChanges()).map((c) => c.seq)).toEqual([8, 7, 6, 5, 4, 3, 2, 1]);
     expect((await store.listChanges(6)).map((c) => c.seq)).toEqual([8, 7]);
+  });
+
+  it("fills a list page that the API's row limit cut short, and still says there is more", async () => {
+    const { store } = await makeDb(3);
+    for (let i = 0; i < 9; i += 1) {
+      await store.insert(sampleRecord({ requestId: `crq_${i}`, idempotencyKey: `k${i}`, updatedAt: `2026-01-0${i + 1}T00:00:00.000Z` }));
+    }
+    const first = await store.list("user_a", { limit: 4 });
+    expect(first.items.map((r) => r.requestId)).toEqual(["crq_8", "crq_7", "crq_6", "crq_5"]);
+    expect(first.nextCursor).toBeDefined();
+    const second = await store.list("user_a", { limit: 4, cursor: first.nextCursor });
+    expect(second.items.map((r) => r.requestId)).toEqual(["crq_4", "crq_3", "crq_2", "crq_1"]);
+    const third = await store.list("user_a", { limit: 4, cursor: second.nextCursor });
+    expect(third.items.map((r) => r.requestId)).toEqual(["crq_0"]);
+    expect(third.nextCursor).toBeUndefined();
   });
 
   it("stores records as JSON objects and throws what the API reports", async () => {

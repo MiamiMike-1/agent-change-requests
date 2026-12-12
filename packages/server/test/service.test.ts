@@ -83,6 +83,17 @@ describe("submit", () => {
     await service.submit("user_b", request());
   });
 
+  it("holds the cap for concurrent submits on a store that checks and inserts in one step", async () => {
+    const { service, store } = makeService({ dailyCap: 2 });
+    const results = await Promise.allSettled(
+      [0, 1, 2, 3, 4].map((i) => service.submit("user_a", request({ idempotencyKey: `burst-${i}`, title: `Burst ${i}` }))),
+    );
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(2);
+    const refused = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+    expect(refused.every((r) => (r.reason as ChangeRequestError).reason === "rate_limited")).toBe(true);
+    expect(await store.countSubmittedSince("user_a", "2026-01-01T00:00:00.000Z")).toBe(2);
+  });
+
   it("marks requests about the change request tools as about the spec", async () => {
     const { service, store } = makeService();
     const spec = await service.submit("user_a", request({ target: { type: "tool", name: "change_requests_list" } }));
@@ -276,6 +287,76 @@ describe("lifecycle", () => {
     const dup = await service.get("user_b", b.requestId);
     expect(dup.duplicateOf).toBe(a.requestId);
     expect(dup.title).not.toContain("user_a");
+  });
+});
+
+describe("inbox filters", () => {
+  it("checks a caller's list filters before they reach the store", async () => {
+    const { service } = makeService();
+    await service.submit("user_a", request());
+    for (const bad of [
+      { status: "received" },
+      { status: ["nope"] },
+      { updatedSince: "yesterday" },
+      { about: "other" },
+      { limit: 0 },
+      { limit: 2.5 },
+      { cursor: 5 },
+    ]) {
+      await expect(service.list("user_a", bad), JSON.stringify(bad)).rejects.toMatchObject({ reason: "invalid_params" });
+    }
+    expect((await service.list("user_a", { status: ["received", "received"], limit: 5 })).items).toHaveLength(1);
+    // Keys the SEP does not define are dropped, not passed to the store.
+    await service.submit("user_b", request({ idempotencyKey: "other" }));
+    expect((await service.list("user_a", { principal: "user_b", order: "created", future: 1 })).items).toHaveLength(1);
+  });
+});
+
+describe("merging duplicates without a transaction", () => {
+  it("repairs a merge whose last write failed when the same transition is sent again", async () => {
+    const { service, store } = makeService();
+    const a = await service.submit("user_a", request({ idempotencyKey: "a" }));
+    const b = await service.submit("user_b", request({ idempotencyKey: "b" }));
+    // The survivor's last write (its demand) fails once.
+    const update = store.update.bind(store);
+    let writes = 0;
+    store.update = async (record, expected) => {
+      if (record.requestId === a.requestId && ++writes === 2) throw new Error("store down");
+      return update(record, expected);
+    };
+    await expect(service.transition(b.requestId, { status: "duplicate", duplicateOf: a.requestId })).rejects.toThrow("store down");
+    expect((await store.get(b.requestId))?.status).toBe("duplicate");
+    expect((await store.get(a.requestId))?.demandFrom).toEqual(["user_a"]);
+
+    await service.transition(b.requestId, { status: "duplicate", duplicateOf: a.requestId });
+    const survivor = await store.get(a.requestId);
+    expect(survivor?.demandFrom).toEqual(["user_a", "user_b"]);
+    expect(survivor?.duplicates).toEqual([b.requestId]);
+    // And the duplicate still hears of the survivor's outcome.
+    await service.transition(a.requestId, { status: "triaged" });
+    expect((await store.get(b.requestId))?.original?.status).toBe("triaged");
+  });
+
+  it("refuses a reciprocal merge instead of leaving no survivor", async () => {
+    const { service, store } = makeService();
+    const a = await service.submit("user_a", request({ idempotencyKey: "a" }));
+    const b = await service.submit("user_b", request({ idempotencyKey: "b" }));
+    const results = await Promise.allSettled([
+      service.transition(a.requestId, { status: "duplicate", duplicateOf: b.requestId }),
+      service.transition(b.requestId, { status: "duplicate", duplicateOf: a.requestId }),
+    ]);
+    const statuses = [(await store.get(a.requestId))?.status, (await store.get(b.requestId))?.status];
+    expect(statuses.filter((x) => x === "duplicate").length).toBeLessThanOrEqual(1);
+    expect(results.some((r) => r.status === "rejected")).toBe(true);
+  });
+
+  it("leaves the survivor as it was when the mark is refused", async () => {
+    const { service, store } = makeService();
+    const a = await service.submit("user_a", request({ idempotencyKey: "a" }));
+    const b = await service.submit("user_b", request({ idempotencyKey: "b" }));
+    await store.update({ ...(await store.get(b.requestId))!, status: "declined", revision: 99 }, (await store.get(b.requestId))!.revision);
+    await expect(service.transition(b.requestId, { status: "duplicate", duplicateOf: a.requestId })).rejects.toThrow();
+    expect((await store.get(a.requestId))?.duplicates).toBeUndefined();
   });
 });
 

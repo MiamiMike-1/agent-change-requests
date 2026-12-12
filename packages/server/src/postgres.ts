@@ -3,7 +3,7 @@
  * tables in migrations/postgres.sql. It is driver-agnostic: pass a function that runs
  * one parameterized query and returns its rows.
  */
-import { DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, decodeCursor, encodeCursor, type ChangeFeedStore, type ChangeRequestStore } from "./store.js";
+import { DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, decodeListCursor, encodeListCursor, type ChangeFeedStore, type ChangeRequestStore } from "./store.js";
 import type { ChangeRecord, ChangeRequestRecord, FeedReader, Gap, ListQuery, Page } from "./types.js";
 
 /**
@@ -113,18 +113,25 @@ export class PostgresStore implements ChangeRequestStore, ChangeFeedStore {
     }
     if (query.about) add((n) => `about = $${n}`, query.about);
     if (query.updatedSince) add((n) => `updated_at >= $${n}::timestamptz`, iso(query.updatedSince));
+    const order = query.order ?? "updated";
+    const key = decodeListCursor(query.cursor, order);
+    const column = order === "created" ? "created_at" : "updated_at";
+    if (key) {
+      params.push(new Date(key.t).toISOString(), key.i);
+      const t = `$${params.length - 1}::timestamptz`;
+      where.push(`(${column} ${order === "created" ? ">" : "<"} ${t} or (${column} = ${t} and request_id > $${params.length}))`);
+    }
     const limit = Math.min(Math.max(query.limit ?? DEFAULT_PAGE_SIZE, 1), MAX_PAGE_SIZE);
-    const offset = decodeCursor(query.cursor);
-    params.push(limit + 1, offset);
+    params.push(limit + 1);
     const rows = await this.query(
       `select record from acr_change_requests
         ${where.length ? `where ${where.join(" and ")}` : ""}
-        order by updated_at desc, request_id asc
-        limit $${params.length - 1} offset $${params.length}`,
+        order by ${column} ${order === "created" ? "asc" : "desc"}, request_id asc
+        limit $${params.length}`,
       params,
     );
     const items = rows.slice(0, limit).map((r) => parse<ChangeRequestRecord>(r.record));
-    return rows.length > limit ? { items, nextCursor: encodeCursor(offset + limit) } : { items };
+    return rows.length > limit ? { items, nextCursor: encodeListCursor(order, items.at(-1)!) } : { items };
   }
 
   async countSubmittedSince(principal: string, since: string): Promise<number> {

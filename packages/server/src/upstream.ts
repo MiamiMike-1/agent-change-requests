@@ -407,7 +407,7 @@ export class UpstreamRelay {
     let cursor: string | undefined;
     const open: ChangeRequestRecord[] = [];
     do {
-      const page = await this.service.listAll(cursor ? { cursor } : {});
+      const page = await this.service.listAll({ order: "created", ...(cursor ? { cursor } : {}) });
       for (const r of page.items) {
         if (r.upstream && !isTerminal(r.status)) open.push(r);
         if (r.upstream && r.upstream.scored === undefined) await this.classifyLink(r);
@@ -609,7 +609,7 @@ export class UpstreamRelay {
     this.sweepRejected(nowMs);
     let cursor: string | undefined;
     do {
-      const page = await this.service.listAll(cursor ? { cursor } : {});
+      const page = await this.service.listAll({ order: "created", ...(cursor ? { cursor } : {}) });
       for (const r of page.items) {
         const extension = this.extensionFor(r);
         if (
@@ -628,7 +628,8 @@ export class UpstreamRelay {
     // Refusals in a row per sink. Several in a row look like the sink refusing everything,
     // for example after the place changed its rules, so the sink is left for this run.
     const refusals = new Map<UpstreamSink, number>();
-    for (const record of pending.reverse()) {
+    // Oldest first: the scan is in creation order.
+    for (const record of pending) {
       const extension = this.extensionFor(record);
       const sink = extension === undefined ? undefined : this.sinks.get(extension);
       if (sink && down.has(sink)) continue;

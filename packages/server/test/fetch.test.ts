@@ -121,6 +121,31 @@ describe("changeRequestsFetchHandler", () => {
     expect(checked).toBe(0);
   });
 
+  it("stops reading a body with no Content-Length once it passes the limit", async () => {
+    const { handler } = endpoint({ maxBodyBytes: 200 });
+    let pulled = 0;
+    let cancelled = false;
+    const endless = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled += 1;
+        controller.enqueue(new Uint8Array(100).fill(120));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const request = new Request("https://maintainers.example.com/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: endless,
+      duplex: "half",
+    } as RequestInit);
+    expect(request.headers.get("content-length")).toBeNull();
+    expect((await handler(request)).status).toBe(413);
+    expect(pulled).toBeLessThan(10);
+    expect(cancelled).toBe(true);
+  });
+
   it("refuses oversized bodies and callers over the limit", async () => {
     const { handler } = endpoint({ maxBodyBytes: 200, allow: rateLimiter({ limit: 2, now: () => 0 }) });
     const ping = { jsonrpc: "2.0", id: 1, method: "ping" };

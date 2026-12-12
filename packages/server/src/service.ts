@@ -3,7 +3,7 @@ import { ChangeRequestError } from "./errors.js";
 import { canTransition, isTerminal } from "./lifecycle.js";
 import { computeScorecard, computeServerScorecard, type Scorecard, type ScorecardOptions, type ServerScorecard, type ServerScorecardOptions } from "./scorecard.js";
 import { decodeCursor, encodeCursor, isChangeFeedStore, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, type ChangeFeedStore, type ChangeRequestStore } from "./store.js";
-import { LIMITS, pickImpact, pickTarget, stableJson, validateChange, validateConfirmTests, validateSubmit } from "./validate.js";
+import { LIMITS, pickImpact, pickTarget, stableJson, validateChange, validateConfirmTests, validateListQuery, validateSubmit } from "./validate.js";
 import { compareVersions as defaultCompareVersions, type CompareVersions } from "./versions.js";
 import {
   EVIDENCE,
@@ -286,19 +286,20 @@ export class ChangeRequestService {
 
     const now = this.now();
     const cap = anonymous ? this.anonymousDailyCap : this.dailyCap;
-    if (cap > 0) {
-      const since = new Date(now.getTime() - DAY_MS).toISOString();
-      const count = await this.store.countSubmittedSince(who, since);
-      if (count >= cap) {
-        const oldest = await this.store.oldestSubmittedSince(who, since);
-        const retryAfterMs = oldest ? Math.max(Date.parse(oldest) + DAY_MS - now.getTime(), 0) : DAY_MS;
-        throw new ChangeRequestError(
-          "rate_limited",
-          `At most ${cap} change requests a day${anonymous ? " from anonymous callers" : ""}. Try again later.`,
-          { retryAfterMs },
-        );
-      }
-    }
+    const since = new Date(now.getTime() - DAY_MS).toISOString();
+    const capped = async (): Promise<never> => {
+      const oldest = await this.store.oldestSubmittedSince(who, since);
+      const retryAfterMs = oldest ? Math.max(Date.parse(oldest) + DAY_MS - now.getTime(), 0) : DAY_MS;
+      throw new ChangeRequestError(
+        "rate_limited",
+        `At most ${cap} change requests a day${anonymous ? " from anonymous callers" : ""}. Try again later.`,
+        { retryAfterMs },
+      );
+    };
+    // A store that can check and insert in one step does both at the insert below. Any
+    // other store is checked here, so concurrent submits can pass the cap by a few.
+    const atomicCap = cap > 0 && typeof this.store.insertWithinCap === "function";
+    if (cap > 0 && !atomicCap && (await this.store.countSubmittedSince(who, since)) >= cap) await capped();
 
     const at = now.toISOString();
     const requestId = this.newId();
@@ -337,14 +338,17 @@ export class ChangeRequestService {
       record.ticket = ticket;
     }
 
+    let inserted = true;
     try {
-      await this.store.insert(record);
+      if (atomicCap) inserted = await this.store.insertWithinCap!(record, since, cap);
+      else await this.store.insert(record);
     } catch (error) {
       // A concurrent submit with the same key won the race: return its answer.
       const raced = await this.store.findByIdempotencyKey(who, params.idempotencyKey);
       if (raced) return this.replay(raced, params, anonymous);
       throw error;
     }
+    if (!inserted) await capped();
     await this.emit({ type: "submitted", requestId, principal: who, status: "received", at });
     return { ...record.firstResult };
   }
@@ -391,9 +395,9 @@ export class ChangeRequestService {
   }
 
   /** The caller's inbox. Reading a page clears the updates of the requests on it. */
-  async list(principal: string | null | undefined, query: ListQuery = {}): Promise<Page<StatusObject>> {
+  async list(principal: string | null | undefined, query: unknown = {}): Promise<Page<StatusObject>> {
     const who = this.requireInbox(principal);
-    const page = await this.store.list(who, query);
+    const page = await this.store.list(who, validateListQuery(query));
     await this.markSeen(page.items);
     const result: Page<StatusObject> = { items: page.items.map((r) => this.toStatus(r)) };
     if (page.nextCursor) result.nextCursor = page.nextCursor;
@@ -533,7 +537,7 @@ export class ChangeRequestService {
     const due: ChangeRequestRecord[] = [];
     let cursor: string | undefined;
     do {
-      const page = await this.store.list(principal, { status: ["shipped"], limit: 100, ...(cursor ? { cursor } : {}) });
+      const page = await this.store.list(principal, { status: ["shipped"], limit: 100, order: "created", ...(cursor ? { cursor } : {}) });
       for (const r of page.items) {
         if (!r.pickedUp || r.unread || r.confirmReminderOff || r.confirmations.length > 0) continue;
         const live = Date.parse(r.stages.live ?? r.stages.published ?? r.updatedAt);
@@ -659,7 +663,7 @@ export class ChangeRequestService {
     const records: ChangeRequestRecord[] = [];
     let cursor: string | undefined;
     do {
-      const page = await this.store.list(who, cursor ? { cursor } : {});
+      const page = await this.store.list(who, { order: "created", ...(cursor ? { cursor } : {}) });
       records.push(...page.items);
       cursor = page.nextCursor;
     } while (cursor);
@@ -675,7 +679,7 @@ export class ChangeRequestService {
     const records: ChangeRequestRecord[] = [];
     let cursor: string | undefined;
     do {
-      const page = await this.store.list(null, cursor ? { cursor } : {});
+      const page = await this.store.list(null, { order: "created", ...(cursor ? { cursor } : {}) });
       records.push(...page.items);
       cursor = page.nextCursor;
     } while (cursor);
@@ -794,36 +798,53 @@ export class ChangeRequestService {
       survivor = await this.resolveSurvivor(input.duplicateOf, requestId);
     }
 
-    const record = await this.mutate(requestId, (r) => {
-      if (isTerminal(r.status)) {
-        throw new ChangeRequestError("terminal_status", `This request is already ${r.status}.`);
-      }
-      if (!canTransition(r.status, input.status)) {
-        throw new ChangeRequestError("invalid_transition", `Cannot move from ${r.status} to ${input.status}.`);
-      }
-      r.status = input.status;
-      if (input.message !== undefined) r.message = input.message;
-      else delete r.message;
-      if (input.resolution) r.resolution = input.resolution;
-      if (input.version) r.version = input.version;
-      if (survivor) {
-        r.duplicateOf = survivor.requestId;
-        r.original = outcomeOf(survivor);
-      }
-      if (input.status === "shipped" && !r.stages.live) r.stages.live = stageAt;
-      r.unread = true;
-      r.updatedAt = now;
-    });
-
     if (survivor) {
+      // A merge touches two records and stores have no transaction across them, so it
+      // runs in three steps that can each be retried: the survivor first claims this
+      // request, then this request is marked, then the survivor takes over its demand.
+      // A failure after the mark is repaired by sending the same transition again.
+      const current = await this.store.get(requestId);
+      if (!current) throw new ChangeRequestError("not_found", "No such request.");
+      const repair = current.status === "duplicate" && current.duplicateOf === survivor.requestId;
+      const claimed = await this.claimDuplicate(survivor.requestId, [requestId, ...(current.duplicates ?? [])]);
+      let record: ChangeRequestRecord;
+      if (repair) {
+        record = current;
+      } else {
+        try {
+          record = await this.mutate(requestId, (r) => {
+            this.checkTransition(r, input.status);
+            // A reciprocal merge (this request's survivor was merged into this request
+            // meanwhile) would leave no survivor: refuse it.
+            if (r.duplicates?.includes(survivor!.requestId)) {
+              throw new ChangeRequestError("invalid_transition", "duplicateOf names a request merged into this one.");
+            }
+            this.applyTransition(r, input, stageAt, now);
+            r.duplicateOf = survivor!.requestId;
+            r.original = outcomeOf(survivor!);
+          });
+        } catch (error) {
+          await this.unclaimDuplicate(survivor.requestId, claimed);
+          throw error;
+        }
+      }
       // Demand counts distinct principals, never submissions. The survivor also takes over
       // this request's own duplicates, so a later change to it reaches all of them.
-      const merged = [requestId, ...(record.duplicates ?? [])];
       await this.mutate(survivor.requestId, (s) => {
         for (const p of record.demandFrom) if (!s.demandFrom.includes(p)) s.demandFrom.push(p);
-        s.duplicates = [...new Set([...(s.duplicates ?? []), ...merged])];
+        s.duplicates = [...new Set([...(s.duplicates ?? []), requestId, ...(record.duplicates ?? [])])];
       });
+      if (repair) return record;
+      await this.updateDuplicates(record, now);
+      await this.emit({ type: "status_changed", requestId, principal: record.principal, status: record.status, at: now });
+      return record;
     }
+
+    const record = await this.mutate(requestId, (r) => {
+      this.checkTransition(r, input.status);
+      this.applyTransition(r, input, stageAt, now);
+    });
+
     await this.updateDuplicates(record, now);
     await this.emit({ type: "status_changed", requestId, principal: record.principal, status: record.status, at: now });
     return record;
@@ -1019,6 +1040,62 @@ export class ChangeRequestService {
       if (await this.store.update(record, expected)) return record;
     }
     throw new Error("The request kept changing while it was being updated. Try again.");
+  }
+
+  private checkTransition(r: ChangeRequestRecord, to: Status): void {
+    if (isTerminal(r.status)) {
+      throw new ChangeRequestError("terminal_status", `This request is already ${r.status}.`);
+    }
+    if (!canTransition(r.status, to)) {
+      throw new ChangeRequestError("invalid_transition", `Cannot move from ${r.status} to ${to}.`);
+    }
+  }
+
+  private applyTransition(r: ChangeRequestRecord, input: TransitionInput, stageAt: string, now: string): void {
+    r.status = input.status;
+    if (input.message !== undefined) r.message = input.message;
+    else delete r.message;
+    if (input.resolution) r.resolution = input.resolution;
+    if (input.version) r.version = input.version;
+    if (input.status === "shipped" && !r.stages.live) r.stages.live = stageAt;
+    r.unread = true;
+    r.updatedAt = now;
+  }
+
+  /**
+   * The first step of a merge: the survivor lists the requests merged into it, checked
+   * inside its own write so it cannot have been merged away or closed meanwhile. A listed
+   * request that is not (yet) a duplicate is left alone by updateDuplicates.
+   */
+  private async claimDuplicate(survivorId: string, ids: string[]): Promise<string[]> {
+    let added: string[] = [];
+    await this.mutate(survivorId, (s) => {
+      if (s.status === "duplicate" || s.status === "declined" || s.status === "withdrawn") {
+        throw new ChangeRequestError("terminal_status", `duplicateOf names a ${s.status} request.`);
+      }
+      added = ids.filter((id) => !s.duplicates?.includes(id));
+      if (added.length) s.duplicates = [...(s.duplicates ?? []), ...added];
+    });
+    return added;
+  }
+
+  /**
+   * Undoes the part of a claim this merge added, when the mark was refused. Best effort:
+   * a request listed on a survivor it was never merged into gets that survivor's outcome
+   * only if it is itself a duplicate, so the leftover matters only for requests that were
+   * already merged into the refused one.
+   */
+  private async unclaimDuplicate(survivorId: string, added: string[]): Promise<void> {
+    if (!added.length) return;
+    try {
+      await this.mutate(survivorId, (s) => {
+        if (!s.duplicates?.some((id) => added.includes(id))) return;
+        s.duplicates = s.duplicates.filter((id) => !added.includes(id));
+        if (s.duplicates.length === 0) delete s.duplicates;
+      });
+    } catch {
+      // Left listed.
+    }
   }
 
   /**

@@ -98,8 +98,10 @@ export function changeRequestsFetchHandler(options: ChangeRequestsFetchOptions):
     if (allow && !(await allow(incoming))) return refuse(429, "Too many requests. Try again later.");
     const declared = Number(incoming.headers.get("content-length") ?? 0);
     if (declared > maxBodyBytes) return refuse(413, "Request body too large.");
-    const body = await incoming.arrayBuffer();
-    if (body.byteLength > maxBodyBytes) return refuse(413, "Request body too large.");
+    // Read up to the limit and stop there: a body sent without Content-Length, or with a
+    // false one, is not read in full before it is refused.
+    const body = await readLimited(incoming.body, maxBodyBytes);
+    if (body === undefined) return refuse(413, "Request body too large.");
     const request = new Request(incoming.url, { method: "POST", headers: incoming.headers, body });
     const server = new McpServer(info, instructions ? { instructions } : undefined);
     const installed = installChangeRequests(server, { ...rest, service });
@@ -164,8 +166,13 @@ function isJsonMediaType(header: string | null): boolean {
 const SCORECARD_METHOD = "changeRequests/scorecard";
 
 /** Reads at most limit bytes of a copy of the body, leaving the original unread. Undefined when larger. */
-async function peekBody(request: Request, limit: number): Promise<Uint8Array | undefined> {
-  const reader = request.clone().body?.getReader();
+async function peekBody(request: Request, limit: number): Promise<Uint8Array<ArrayBuffer> | undefined> {
+  return readLimited(request.clone().body, limit);
+}
+
+/** The whole body, or undefined as soon as it passes limit bytes (the rest is not read). */
+async function readLimited(stream: ReadableStream<Uint8Array> | null, limit: number): Promise<Uint8Array<ArrayBuffer> | undefined> {
+  const reader = stream?.getReader();
   if (!reader) return new Uint8Array();
   const chunks: Uint8Array[] = [];
   let size = 0;

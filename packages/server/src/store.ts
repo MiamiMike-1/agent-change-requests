@@ -21,6 +21,13 @@ export interface ChangeRequestStore {
    * or every principal's records when principal is null (for the builder side).
    */
   list(principal: string | null, query: ListQuery): Promise<Page<ChangeRequestRecord>>;
+  /**
+   * Optional. Inserts the record only if this principal submitted fewer than cap requests
+   * at or after since, checking and inserting as one step, and returns whether it did. It
+   * fails like insert on a used (principal, idempotencyKey). Without it the service counts
+   * first and inserts after, so concurrent submits can pass the cap by a few.
+   */
+  insertWithinCap?(record: ChangeRequestRecord, since: string, cap: number): Promise<boolean>;
   /** How many requests this principal submitted at or after the given time. */
   countSubmittedSince(principal: string, since: string): Promise<number>;
   /** createdAt of this principal's oldest request at or after the given time, if any. */
@@ -67,6 +74,50 @@ export function isChangeFeedStore(value: unknown): value is ChangeFeedStore {
 export const DEFAULT_PAGE_SIZE = 50;
 export const MAX_PAGE_SIZE = 50;
 
+/** Where a page ended: the last record's time in the list's order, and its requestId. */
+export interface ListKey {
+  /** updatedAt (order "updated") or createdAt (order "created"), in epoch milliseconds. */
+  t: number;
+  i: string;
+}
+
+/**
+ * The cursor after this record. Pages carry a position, not an offset, so a record that
+ * changes while a caller pages through does not make another one repeat or go missing.
+ */
+export function encodeListCursor(order: "updated" | "created", record: ChangeRequestRecord): string {
+  const t = Date.parse(order === "created" ? record.createdAt : record.updatedAt);
+  return Buffer.from(JSON.stringify({ k: order === "created" ? "c" : "u", t, i: record.requestId }), "utf8").toString("base64url");
+}
+
+/**
+ * The position a list cursor names, or undefined to start from the top: no cursor, one
+ * made for the other order, or one this version cannot read (such as the offset cursors
+ * of versions before 0.25.0).
+ */
+export function decodeListCursor(cursor: string | undefined, order: "updated" | "created"): ListKey | undefined {
+  if (!cursor) return undefined;
+  try {
+    const parsed = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")) as { k?: unknown; t?: unknown; i?: unknown };
+    if (parsed.k !== (order === "created" ? "c" : "u")) return undefined;
+    if (typeof parsed.t !== "number" || !Number.isFinite(parsed.t) || typeof parsed.i !== "string" || parsed.i.length === 0) return undefined;
+    return { t: parsed.t, i: parsed.i };
+  } catch {
+    return undefined;
+  }
+}
+
+/** True when a record comes after the position in the list's order. */
+export function afterKey(order: "updated" | "created", record: ChangeRequestRecord, key: ListKey): boolean {
+  if (order === "created") {
+    const t = Date.parse(record.createdAt);
+    return t > key.t || (t === key.t && record.requestId > key.i);
+  }
+  const t = Date.parse(record.updatedAt);
+  return t < key.t || (t === key.t && record.requestId > key.i);
+}
+
+/** Offset cursors, for lists that are not ordered by a record's time (the changes feed). */
 export function encodeCursor(offset: number): string {
   return Buffer.from(JSON.stringify({ o: offset }), "utf8").toString("base64url");
 }
@@ -79,6 +130,11 @@ export function decodeCursor(cursor: string | undefined): number {
   } catch {
     return 0;
   }
+}
+
+/** Compares ids by code unit, as SQL databases with a C collation and afterKey do. */
+function compareIds(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 /** An in-memory store, for tests and demos. Not for production. */
@@ -111,11 +167,23 @@ export class MemoryStore implements ChangeRequestStore, ChangeFeedStore {
   }
 
   async insert(record: ChangeRequestRecord): Promise<void> {
+    // Check and write with no await in between, so two concurrent inserts with one key
+    // cannot both pass the check.
     if (this.records.has(record.requestId)) throw new Error("requestId already exists");
-    if (await this.findByIdempotencyKey(record.principal, record.idempotencyKey)) {
+    if (this.findKey(record.principal, record.idempotencyKey)) {
       throw new Error("idempotencyKey already exists for this principal");
     }
     this.records.set(record.requestId, structuredClone(record));
+  }
+
+  async insertWithinCap(record: ChangeRequestRecord, since: string, cap: number): Promise<boolean> {
+    // No await between the count and the insert, so concurrent submits cannot both pass.
+    const t = Date.parse(since);
+    let count = 0;
+    for (const r of this.records.values()) if (r.principal === record.principal && Date.parse(r.createdAt) >= t) count += 1;
+    if (count >= cap) return false;
+    await this.insert(record);
+    return true;
   }
 
   async update(record: ChangeRequestRecord, expectedRevision: number): Promise<boolean> {
@@ -132,25 +200,35 @@ export class MemoryStore implements ChangeRequestStore, ChangeFeedStore {
   }
 
   async findByIdempotencyKey(principal: string, idempotencyKey: string): Promise<ChangeRequestRecord | null> {
+    const found = this.findKey(principal, idempotencyKey);
+    return found ? structuredClone(found) : null;
+  }
+
+  private findKey(principal: string, idempotencyKey: string): ChangeRequestRecord | undefined {
     for (const r of this.records.values()) {
-      if (r.principal === principal && r.idempotencyKey === idempotencyKey) return structuredClone(r);
+      if (r.principal === principal && r.idempotencyKey === idempotencyKey) return r;
     }
-    return null;
+    return undefined;
   }
 
   async list(principal: string | null, query: ListQuery): Promise<Page<ChangeRequestRecord>> {
     const since = query.updatedSince ? Date.parse(query.updatedSince) : undefined;
+    const order = query.order ?? "updated";
+    const key = decodeListCursor(query.cursor, order);
     const matching = [...this.records.values()]
       .filter((r) => principal === null || r.principal === principal)
       .filter((r) => !query.status || query.status.includes(r.status))
       .filter((r) => !query.about || r.about === query.about)
       .filter((r) => since === undefined || Date.parse(r.updatedAt) >= since)
-      .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || a.requestId.localeCompare(b.requestId));
+      .filter((r) => key === undefined || afterKey(order, r, key))
+      .sort((a, b) =>
+        order === "created"
+          ? Date.parse(a.createdAt) - Date.parse(b.createdAt) || compareIds(a.requestId, b.requestId)
+          : Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || compareIds(a.requestId, b.requestId),
+      );
     const limit = Math.min(Math.max(query.limit ?? DEFAULT_PAGE_SIZE, 1), MAX_PAGE_SIZE);
-    const offset = decodeCursor(query.cursor);
-    const items = matching.slice(offset, offset + limit).map((r) => structuredClone(r));
-    const next = offset + limit;
-    return next < matching.length ? { items, nextCursor: encodeCursor(next) } : { items };
+    const items = matching.slice(0, limit).map((r) => structuredClone(r));
+    return matching.length > limit ? { items, nextCursor: encodeListCursor(order, items.at(-1)!) } : { items };
   }
 
   async countSubmittedSince(principal: string, since: string): Promise<number> {

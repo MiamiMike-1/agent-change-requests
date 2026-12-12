@@ -1,13 +1,17 @@
 export * from "./types.js";
 export * from "./errors.js";
 export { canTransition, isTerminal } from "./lifecycle.js";
-export { LIMITS, validateChange, validateSubmit } from "./validate.js";
+export { LIMITS, validateChange, validateListQuery, validateSubmit } from "./validate.js";
 export {
   MemoryStore,
   DEFAULT_PAGE_SIZE,
   MAX_PAGE_SIZE,
   encodeCursor,
   decodeCursor,
+  encodeListCursor,
+  decodeListCursor,
+  afterKey,
+  type ListKey,
   isChangeFeedStore,
   type ChangeRequestStore,
   type ChangeFeedStore,

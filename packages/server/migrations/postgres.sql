@@ -74,6 +74,25 @@ update acr_change_requests
 create index if not exists acr_change_requests_duplicate_of
   on acr_change_requests (duplicate_of) where duplicate_of is not null;
 
+-- Keeps duplicate_of in step with the record whoever writes it, so a server still on 0.25
+-- during a rolling deploy cannot leave a merge out of the index.
+create or replace function acr_change_requests_set_duplicate_of() returns trigger
+language plpgsql
+as $$
+declare
+  v_record jsonb := new.record;
+begin
+  if jsonb_typeof(v_record) = 'string' then v_record := (v_record #>> '{}')::jsonb; end if;
+  new.duplicate_of := case when new.status = 'duplicate' then v_record ->> 'duplicateOf' end;
+  return new;
+end;
+$$;
+
+drop trigger if exists acr_change_requests_duplicate_of on acr_change_requests;
+create trigger acr_change_requests_duplicate_of
+  before insert or update on acr_change_requests
+  for each row execute function acr_change_requests_set_duplicate_of();
+
 -- Marks a request a duplicate of survivor as one step. Both rows are locked (in request_id
 -- order, so two calls never deadlock), then the survivor must exist and not be duplicate,
 -- declined or withdrawn, and the request must still be at the expected revision. Returns

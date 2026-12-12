@@ -2,7 +2,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { ChangeRequestError } from "./errors.js";
 import { canTransition, isTerminal } from "./lifecycle.js";
 import { computeScorecard, computeServerScorecard, type Scorecard, type ScorecardOptions, type ServerScorecard, type ServerScorecardOptions } from "./scorecard.js";
-import { decodeCursor, encodeCursor, isChangeFeedStore, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, type ChangeFeedStore, type ChangeRequestStore, type DuplicateLink, type LinkResult } from "./store.js";
+import { decodeCursor, encodeCursor, isChangeFeedStore, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, type ChangeFeedStore, type ChangeRequestStore, type DuplicateLink, type LinkResult, CLOSED_TO_MERGES } from "./store.js";
 import { LIMITS, pickImpact, pickTarget, stableJson, validateChange, validateConfirmTests, validateListQuery, validateSubmit } from "./validate.js";
 import { compareVersions as defaultCompareVersions, type CompareVersions } from "./versions.js";
 import {
@@ -430,8 +430,8 @@ export class ChangeRequestService {
       r.updatedAt = at;
       r.unread = false;
     });
-    await this.notifyDuplicates(record.requestId, at);
     await this.emit({ type: "withdrawn", requestId, principal: who, status: "withdrawn", at });
+    await this.notifyDuplicates(record.requestId, at);
     return await this.toStatus(record);
   }
 
@@ -816,8 +816,8 @@ export class ChangeRequestService {
       this.applyTransition(r, input, stageAt, now);
     });
 
-    await this.notifyDuplicates(record.requestId, now);
     await this.emit({ type: "status_changed", requestId, principal: record.principal, status: record.status, at: now });
+    await this.notifyDuplicates(record.requestId, now);
     return record;
   }
 
@@ -1057,7 +1057,9 @@ export class ChangeRequestService {
         if (!was || !asked || was.requestId !== asked.requestId) {
           throw new ChangeRequestError("terminal_status", "This request is already duplicate.");
         }
-        // Finishes the inbox updates of a first try that stopped partway.
+        // Sent again, and the inbox updates finished, in case a first try stopped partway:
+        // a listener may get the event twice, never not at all.
+        await this.emit({ type: "status_changed", requestId, principal: current.principal, status: current.status, at: now });
         await this.notifyDuplicates(requestId, now);
         return current;
       }
@@ -1077,12 +1079,15 @@ export class ChangeRequestService {
         ? await this.store.linkDuplicate(marked, expected, survivor.requestId)
         : await this.linkWithoutLock(marked, current);
       if (result === "linked") {
+        await this.emit({ type: "status_changed", requestId, principal: marked.principal, status: marked.status, at: now });
         // Requests already merged into this one now lead to a new outcome.
         await this.notifyDuplicates(requestId, now);
-        await this.emit({ type: "status_changed", requestId, principal: marked.principal, status: marked.status, at: now });
         return marked;
       }
-      if (result === "not_found") throw new ChangeRequestError("not_found", "duplicateOf names no request.");
+      if (result === "not_found") {
+        if (!(await this.store.get(requestId))) throw new ChangeRequestError("not_found", "No such request.");
+        throw new ChangeRequestError("not_found", "duplicateOf names no request.");
+      }
       // stale, or the survivor was merged or closed meanwhile: read both again.
     }
     throw new Error("The requests kept changing while they were being merged. Try again.");
@@ -1095,11 +1100,18 @@ export class ChangeRequestService {
    */
   private async linkWithoutLock(marked: ChangeRequestRecord, current: ChangeRequestRecord): Promise<LinkResult> {
     if (!(await this.store.update(marked, current.revision))) return "stale";
-    if (await this.liveSurvivor(marked.duplicateOf!, marked.requestId)) return "linked";
-    const undo = structuredClone(current);
-    undo.revision = marked.revision + 1;
-    await this.store.update(undo, marked.revision);
-    throw new ChangeRequestError("invalid_transition", "duplicateOf leads back to this request.");
+    const end = await this.liveSurvivor(marked.duplicateOf!, marked.requestId);
+    if (end && !(CLOSED_TO_MERGES as readonly string[]).includes(end.status)) return "linked";
+    // Take the mark back, on whatever revision the request has now.
+    await this.mutate(marked.requestId, (r) => {
+      if (r.status !== "duplicate" || r.duplicateOf !== marked.duplicateOf) return;
+      for (const field of ["status", "message", "resolution", "version", "duplicateOf", "original", "duplicates", "unread", "updatedAt", "stages"] as const) {
+        if (current[field] === undefined) delete r[field];
+        else (r as unknown as Record<string, unknown>)[field] = structuredClone(current[field]);
+      }
+    });
+    if (end) return "survivor_closed";
+    throw new ChangeRequestError("invalid_transition", "duplicateOf leads back to this request, or to one that no longer exists.");
   }
 
   /**
@@ -1148,22 +1160,39 @@ export class ChangeRequestService {
    * at MAX_TREE requests in all, and never follows a loop.
    */
   private async mergedInto(roots: string[]): Promise<Map<string, DuplicateLink[]>> {
-    const byRoot = new Map<string, DuplicateLink[]>(roots.map((id) => [id, []]));
-    const rootOf = new Map<string, string>(roots.map((id) => [id, id]));
-    let frontier = [...new Set(roots)];
-    let total = 0;
-    while (frontier.length > 0 && total < MAX_TREE) {
+    // Fetch every link below the roots, one hop at a time for all of them at once.
+    const children = new Map<string, DuplicateLink[]>();
+    const fetched = new Set<string>(roots);
+    let frontier = [...fetched];
+    const budget = MAX_TREE * Math.max(roots.length, 1);
+    while (frontier.length > 0 && fetched.size < budget) {
       const next: string[] = [];
       for (const link of await this.findDuplicatesOf(frontier)) {
-        if (rootOf.has(link.requestId)) continue;
-        const root = rootOf.get(link.duplicateOf);
-        if (root === undefined) continue;
-        rootOf.set(link.requestId, root);
-        byRoot.get(root)!.push(link);
-        next.push(link.requestId);
-        if (++total >= MAX_TREE) break;
+        const list = children.get(link.duplicateOf) ?? [];
+        list.push(link);
+        children.set(link.duplicateOf, list);
+        if (!fetched.has(link.requestId)) {
+          fetched.add(link.requestId);
+          next.push(link.requestId);
+        }
       }
       frontier = next;
+    }
+    // Then each root's own tree, so a root merged into another root counts toward both.
+    const byRoot = new Map<string, DuplicateLink[]>();
+    for (const root of roots) {
+      const found: DuplicateLink[] = [];
+      const seen = new Set<string>([root]);
+      const stack = [root];
+      while (stack.length > 0 && found.length < MAX_TREE) {
+        for (const link of children.get(stack.pop()!) ?? []) {
+          if (seen.has(link.requestId)) continue;
+          seen.add(link.requestId);
+          found.push(link);
+          stack.push(link.requestId);
+        }
+      }
+      byRoot.set(root, found);
     }
     return byRoot;
   }
@@ -1192,11 +1221,17 @@ export class ChangeRequestService {
   /**
    * Gives every request merged into this one, directly or through a chain, an inbox
    * update, so each duplicate's requester learns that the original's outcome changed
-   * (SEP section 6). The outcome itself is read from the original, so a write missed
-   * here can delay a notice but never show a wrong status.
+   * (SEP section 6). Best effort: the outcome itself is read from the original, so a write
+   * missed here loses the unread flag but never shows a wrong status. Sending the same
+   * merge again tries the notices again.
    */
   private async notifyDuplicates(requestId: string, at: string): Promise<void> {
-    const merged = (await this.mergedInto([requestId])).get(requestId) ?? [];
+    let merged: DuplicateLink[];
+    try {
+      merged = (await this.mergedInto([requestId])).get(requestId) ?? [];
+    } catch {
+      return;
+    }
     for (const link of merged) {
       try {
         await this.mutate(link.requestId, (d) => {
@@ -1204,16 +1239,18 @@ export class ChangeRequestService {
           d.unread = true;
           d.updatedAt = at;
         });
-      } catch (error) {
-        if (!(error instanceof ChangeRequestError && error.reason === "not_found")) throw error;
+      } catch {
+        // Like an event, a missed notice must never fail the status change that caused it.
+        // The duplicate still reads the right outcome; its requester sees it on the next read.
       }
     }
   }
 
   /**
    * Merges left broken by versions before 0.26.0, for the operator to repair by hand:
-   * duplicates whose chain comes back to itself (circles, listed once each) and duplicates
-   * whose chain leads to a request that does not exist. Pages through every request.
+   * duplicates whose chain comes back to itself (circles, listed once each), and the other
+   * duplicates whose chain ends nowhere, at a request that does not exist or in one of
+   * those circles. None of them has an original to show. Pages through every request.
    */
   async findBrokenMerges(): Promise<{ circles: string[][]; dangling: string[] }> {
     const next = new Map<string, string | undefined>();
@@ -1231,6 +1268,7 @@ export class ChangeRequestService {
     const dangling: string[] = [];
     const inCircle = new Set<string>();
     for (const start of next.keys()) {
+      if (inCircle.has(start)) continue;
       const path: string[] = [];
       const onPath = new Map<string, number>();
       let id: string | undefined = start;
@@ -1243,7 +1281,7 @@ export class ChangeRequestService {
         const circle = path.slice(onPath.get(id));
         circle.forEach((c) => inCircle.add(c));
         circles.push(circle);
-      } else if (id === undefined || !exists.has(id)) {
+      } else if (id === undefined || !exists.has(id) || inCircle.has(id)) {
         dangling.push(start);
       }
     }

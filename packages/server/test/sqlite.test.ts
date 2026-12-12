@@ -21,6 +21,7 @@ describe("SqliteStore.insertWithinCap inside the caller's own transaction", () =
     assert.equal((await store.get("crq_sample"))?.requestId, "crq_sample");
     db.exec("ROLLBACK");
     assert.equal(await store.get("crq_sample"), null);
+    db.close();
   });
 
   it("keeps the row when the caller commits", async () => {
@@ -29,6 +30,7 @@ describe("SqliteStore.insertWithinCap inside the caller's own transaction", () =
     assert.equal(await store.insertWithinCap(sampleRecord(), since, 5), true);
     db.exec("COMMIT");
     assert.equal((await store.get("crq_sample"))?.requestId, "crq_sample");
+    db.close();
   });
 
   it("refuses over the cap without ending the caller's transaction", async () => {
@@ -41,9 +43,10 @@ describe("SqliteStore.insertWithinCap inside the caller's own transaction", () =
     db.exec("COMMIT");
     assert.equal(await store.get("crq_sample"), null);
     assert.equal((await store.get("crq_other"))?.requestId, "crq_other");
+    db.close();
   });
 
-  it("counts rows across two connections to the same file", async () => {
+  it("counts rows that another connection to the same file wrote", async () => {
     const { DatabaseSync } = await import("node:sqlite");
     const { mkdtempSync, rmSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
@@ -51,14 +54,18 @@ describe("SqliteStore.insertWithinCap inside the caller's own transaction", () =
     const dir = mkdtempSync(join(tmpdir(), "acr-cap-"));
     try {
       const file = join(dir, "cap.db");
-      const a = SqliteStore.open(file);
-      const b = new SqliteStore(new DatabaseSync(file));
+      const dbA = new DatabaseSync(file);
+      const dbB = new DatabaseSync(file);
+      const a = new SqliteStore(dbA);
+      const b = new SqliteStore(dbB);
       const answers = [];
       for (let i = 0; i < 6; i++) {
         const store = i % 2 === 0 ? a : b;
         answers.push(await store.insertWithinCap(sampleRecord({ requestId: `crq_f${i}`, idempotencyKey: `kf${i}` }), since, 3));
       }
       assert.deepEqual(answers, [true, true, true, false, false, false]);
+      dbA.close();
+      dbB.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

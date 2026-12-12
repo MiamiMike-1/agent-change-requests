@@ -106,10 +106,12 @@ export class SqliteStore implements ChangeRequestStore, ChangeFeedStore {
   }
 
   /**
-   * Counts and inserts in one statement. A statement that writes takes the write lock
-   * before it reads, so another process using the same file waits instead of counting
-   * the same rows. It opens no transaction of its own, so it works the same inside a
-   * transaction the caller already opened, and the caller's ROLLBACK still removes the row.
+   * Counts and inserts in one statement. Outside a transaction, a statement that writes
+   * takes the write lock before it reads, so another process using the same file waits
+   * (busy_timeout) instead of counting the same rows. It opens no transaction of its own,
+   * so inside one the caller opened, the caller's COMMIT or ROLLBACK decides, and the
+   * caller's lock applies: open it with BEGIN IMMEDIATE, because a plain BEGIN that has
+   * already read gets "database is locked" at once when another process is writing.
    */
   async insertWithinCap(record: ChangeRequestRecord, since: string, cap: number): Promise<boolean> {
     const result = this.db

@@ -6,7 +6,7 @@
 
 No change to the SEP or to `SPEC_VERSION`.
 
-- `SqliteStore.insertWithinCap()` is now one `INSERT ... SELECT ... WHERE` statement that counts and inserts together, with no transaction of its own. In 0.25.0 it opened `BEGIN IMMEDIATE` and switched to a savepoint only when the database said a transaction was open. Early Node 22 releases of `node:sqlite` don't say so, so a submit made inside a transaction you had opened failed with "cannot start a transaction within a transaction". Now it works the same inside or outside your transaction, your `ROLLBACK` still removes the request, and a statement that writes still takes the write lock before it counts, so two processes sharing a file can't both take the last slot.
+- `SqliteStore.insertWithinCap()` is now one `INSERT ... SELECT ... WHERE` statement that counts and inserts together, with no transaction of its own. In 0.25.0 it opened `BEGIN IMMEDIATE` and switched to a savepoint only when the database said a transaction was open. Early Node 22 releases of `node:sqlite` don't say so, so a submit made inside a transaction you had opened failed with "cannot start a transaction within a transaction". Now it works inside your transaction too, and your `ROLLBACK` still removes the request. Outside a transaction, a statement that writes takes the write lock before it counts, so two processes sharing a file can't both take the last slot. Inside yours, your transaction's lock applies: open it with `BEGIN IMMEDIATE`, because a plain `BEGIN` that has already read fails with "database is locked" when another process is writing, instead of waiting.
 
 ## Limits, atomicity and stores (December 12, 2026)
 

@@ -1186,8 +1186,13 @@ export class ChangeRequestService {
     if (!outcome) return;
     for (const id of record.duplicates ?? []) {
       try {
+        // Only a request whose chain leads here: a listing left from a merge that never
+        // finished must not give another survivor's duplicate this outcome.
+        const listed = await this.store.get(id);
+        if (!listed || listed.status !== "duplicate" || !listed.duplicateOf) continue;
+        if (!(await this.chainReaches(listed.duplicateOf, record.requestId))) continue;
         await this.mutate(id, (d) => {
-          if (d.status !== "duplicate") return;
+          if (d.status !== "duplicate" || d.duplicateOf !== listed.duplicateOf) return;
           d.original = outcome;
           d.unread = true;
           d.updatedAt = at;
@@ -1196,6 +1201,18 @@ export class ChangeRequestService {
         if (!(error instanceof ChangeRequestError && error.reason === "not_found")) throw error;
       }
     }
+  }
+
+  /** True when following duplicateOf from startId reaches targetId. */
+  private async chainReaches(startId: string, targetId: string): Promise<boolean> {
+    const seen = new Set<string>();
+    for (let id: string | undefined = startId; id && !seen.has(id) && seen.size < 10; ) {
+      if (id === targetId) return true;
+      seen.add(id);
+      const r = await this.store.get(id);
+      id = r?.status === "duplicate" ? r.duplicateOf : undefined;
+    }
+    return false;
   }
 
   /** Follows duplicateOf to the open (or shipped) request that will carry the demand. */

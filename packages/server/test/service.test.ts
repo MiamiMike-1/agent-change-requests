@@ -388,6 +388,20 @@ describe("merging duplicates without a transaction", () => {
     expect((await store.get(b.requestId))?.original?.status).toBe("triaged");
   });
 
+  it("does not give a survivor's outcome to a request left listed by a merge that never finished", async () => {
+    const { service, store } = makeService();
+    const a = await service.submit("user_a", request({ idempotencyKey: "a" }));
+    const b = await service.submit("user_b", request({ idempotencyKey: "b" }));
+    const c = await service.submit("user_c", request({ idempotencyKey: "c" }));
+    // A is left on B's list, as if A into B failed and the cleanup failed too.
+    const listed = (await store.get(b.requestId))!;
+    await store.update({ ...listed, duplicates: [a.requestId], revision: listed.revision + 1 }, listed.revision);
+    await service.transition(a.requestId, { status: "duplicate", duplicateOf: c.requestId });
+    await service.transition(b.requestId, { status: "declined", message: "No." });
+    expect((await store.get(a.requestId))?.original?.status).toBe("received");
+    expect((await store.get(a.requestId))?.duplicateOf).toBe(c.requestId);
+  });
+
   it("leaves a survivor when merges run at once in a circle", async () => {
     const { service, store } = makeService();
     const ids = [];

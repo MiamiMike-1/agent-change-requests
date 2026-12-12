@@ -1083,6 +1083,12 @@ export class ChangeRequestService {
         }
       });
       await this.unclaimDuplicate(survivor.requestId, requestId);
+      // Another call may have finished this merge before it was undone.
+      for (let id: string | undefined = survivor.requestId, n = 0; id && n < MAX_CHAIN; n += 1) {
+        await this.pruneDemand(id, [requestId]);
+        const next: ChangeRequestRecord | null = await this.store.get(id);
+        id = next?.status === "duplicate" && next.duplicateOf !== survivor.requestId ? next.duplicateOf : undefined;
+      }
       throw new ChangeRequestError("invalid_transition", "duplicateOf leads back to this request.");
     }
     return this.finishMerge(marked, now);
@@ -1094,7 +1100,16 @@ export class ChangeRequestService {
    * lists it and its own duplicates, so a later change to the live survivor reaches them.
    * Then the request, and its duplicates, take the live survivor's outcome.
    */
-  private async finishMerge(record: ChangeRequestRecord, now: string): Promise<ChangeRequestRecord> {
+  private async finishMerge(marked: ChangeRequestRecord, now: string): Promise<ChangeRequestRecord> {
+    // Finish only a merge that still stands and leads to a live survivor: another call may
+    // have undone it, or be about to, because it closed a circle.
+    const record = await this.store.get(marked.requestId);
+    if (!record || record.status !== "duplicate" || !record.duplicateOf || record.duplicateOf !== marked.duplicateOf) {
+      throw new ChangeRequestError("invalid_transition", "The merge was undone: duplicateOf led back to this request.");
+    }
+    if (!(await this.liveSurvivor(record.duplicateOf))) {
+      throw new ChangeRequestError("invalid_transition", "duplicateOf leads back to this request.");
+    }
     const ids = [record.requestId, ...(record.duplicates ?? [])];
     const seen = new Set<string>([record.requestId]);
     let live: ChangeRequestRecord | undefined;
@@ -1111,6 +1126,12 @@ export class ChangeRequestService {
       }
       live = s;
       break;
+    }
+    // Checked again after the demand went up: a merge undone meanwhile takes it back out.
+    const still = await this.store.get(record.requestId);
+    if (!still || still.status !== "duplicate" || still.duplicateOf !== record.duplicateOf || !(await this.liveSurvivor(record.duplicateOf))) {
+      for (const id of seen) if (id !== record.requestId) await this.pruneDemand(id, ids);
+      throw new ChangeRequestError("invalid_transition", "The merge was undone: duplicateOf led back to this request.");
     }
     let result = record;
     if (live) {
@@ -1200,6 +1221,34 @@ export class ChangeRequestService {
       } catch (error) {
         if (!(error instanceof ChangeRequestError && error.reason === "not_found")) throw error;
       }
+    }
+  }
+
+  /**
+   * Takes out of a survivor's demand the principals of listed requests that are not, or
+   * no longer, its duplicates, unless the survivor's own requester or one of its real
+   * duplicates has the same principal. Best effort.
+   */
+  private async pruneDemand(id: string, also: string[] = []): Promise<void> {
+    try {
+      const s = await this.store.get(id);
+      const listed = [...new Set([...(s?.duplicates ?? []), ...also])].filter((d) => d !== id);
+      if (!s || !listed.length) return;
+      const keep = new Set<string>([s.principal]);
+      const drop = new Set<string>();
+      for (const d of listed) {
+        const r = await this.store.get(d);
+        if (!r) continue;
+        const real = r.status === "duplicate" && r.duplicateOf !== undefined && (await this.chainReaches(r.duplicateOf, id));
+        (real ? keep : drop).add(r.principal);
+      }
+      const gone = [...drop].filter((p) => !keep.has(p));
+      if (!gone.length) return;
+      await this.mutate(id, (x) => {
+        x.demandFrom = x.demandFrom.filter((p) => !gone.includes(p));
+      });
+    } catch {
+      // Left as it was.
     }
   }
 

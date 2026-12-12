@@ -423,6 +423,23 @@ describe("merging duplicates without a transaction", () => {
     expect((await store.get(a.requestId))?.status).toBe("received");
   });
 
+  it("does not finish a repeated merge that a circle undid", async () => {
+    const { service, store } = makeService();
+    const a = await service.submit("user_a", request({ idempotencyKey: "a" }));
+    const b = await service.submit("user_b", request({ idempotencyKey: "b" }));
+    await Promise.allSettled([
+      service.transition(a.requestId, { status: "duplicate", duplicateOf: b.requestId }),
+      service.transition(a.requestId, { status: "duplicate", duplicateOf: b.requestId }),
+      service.transition(b.requestId, { status: "duplicate", duplicateOf: a.requestId }),
+    ]);
+    const ra = (await store.get(a.requestId))!;
+    const rb = (await store.get(b.requestId))!;
+    // Whatever survived, demand only came from a request that really is a duplicate.
+    if (ra.status !== "duplicate") expect(rb.demandFrom.includes("user_a")).toBe(false);
+    if (rb.status !== "duplicate") expect(ra.demandFrom.includes("user_b")).toBe(false);
+    expect([ra.status, rb.status].filter((x) => x === "duplicate").length).toBeLessThanOrEqual(1);
+  });
+
   it("leaves a survivor when merges run at once in a circle", async () => {
     const { service, store } = makeService();
     const ids = [];

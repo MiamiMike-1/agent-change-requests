@@ -1,14 +1,24 @@
 # Changelog
 
-## Easier to find (December 11, 2026)
+## Easier to find (December 12, 2026)
 
-**Server package 0.21.2, client package 0.8.1**
+**Server package 0.22.1, client package 0.8.1**
 
 No code changes. Package metadata only, so people searching npm for MCP extensions find these packages.
 
 - `description` in both packages names Agent Change Requests as a community MCP extension and gives its identifier, `org.agentchangerequests/change-requests`.
 - New `keywords` in both packages: `mcp`, `model-context-protocol`, `mcp-extension`, `community-extension`, `change-requests`, `agents`, `ai-agents`, `feature-requests`, plus `mcp-server` or `mcp-client`.
 - Both package READMEs open by naming it a community MCP extension, with its identifier.
+
+## Relaying after the identifier move, fixed (December 11, 2026)
+
+**Server package 0.22.0**
+
+Fixes from a Codex review of 0.21.0. No change to the SEP or to `SPEC_VERSION`.
+
+- An anonymous retry that leaves out `about` matches the stored `about` when this version or one before 0.21.0 would have inferred it. An `about` the first caller chose against inference must still be sent again. Before, a request stored by an earlier version that inferred `about` differently (for example one naming "Agent Change Requests") got `invalid_params` on retry instead of its ticket.
+- `UpstreamRelay`: with `extensionId` set, a new request about the change requests extension goes only to the sink under `extensionId`, whatever identifier it names. Before, when `extensionId` had no sink, a request naming an old identifier with a sink was relayed while the same request under the new identifier stayed on the server. A sink under another identifier now only follows requests already forwarded under it. If yours is registered only under an old identifier, register it under `extensionId` too; the relay tells `onError` once (as `sinks:<extensionId>`) when it finds that setup, and an `onError` that throws does not stop it.
+- The `sinks` and `extensionId` docs say so.
 
 ## The scorecard before sign-in, hardened (December 11, 2026)
 

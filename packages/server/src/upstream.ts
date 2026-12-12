@@ -143,15 +143,19 @@ export interface UpstreamRelayOptions {
   /**
    * Where each extension's maintainers accept requests, keyed by extension identifier,
    * for example { "com.example/change-requests": sink }. A request with
-   * target type extension goes to the sink for its target.name. Extensions with no
-   * entry are not relayed.
+   * target type extension goes to the sink for its target.name, except a request about
+   * the change requests extension when extensionId is set: that one goes to the sink
+   * under extensionId, whatever identifier it names. Extensions with no entry are not
+   * relayed.
    */
   sinks: Record<string, UpstreamSink>;
   /**
    * The identifier this server uses for the change requests extension. When set, a
    * request marked about "spec" goes to that extension's sink even when it names no
    * extension target (for example one that targets a change_requests tool), or names
-   * the change requests extension under another vendor's prefix.
+   * the change requests extension under another vendor's prefix. New requests about the
+   * extension go only to that sink; a sink under another identifier for it only follows
+   * requests already forwarded under that identifier.
    */
   extensionId?: string;
   /**
@@ -241,6 +245,7 @@ export class UpstreamRelay {
   private readonly revisionEveryMs: number;
   private readonly revisionState: RevisionState;
   private warnedNoRevisions = false;
+  private warnedNoPrimary = false;
   private sentAt: number[] = [];
 
   constructor(options: UpstreamRelayOptions) {
@@ -437,6 +442,7 @@ export class UpstreamRelay {
    * first failure, so a cap that is still in force is not hit again and again.
    */
   async forwardPending(): Promise<string[]> {
+    this.warnIfNoPrimarySink();
     const pending: ChangeRequestRecord[] = [];
     let cursor: string | undefined;
     do {
@@ -464,6 +470,7 @@ export class UpstreamRelay {
     if (record.upstream) return record.upstream;
     const extension = this.extensionFor(record);
     const sink = extension === undefined ? undefined : this.sinks.get(extension);
+    if (extension !== undefined && extension === this.extensionId && !sink) this.warnIfNoPrimarySink();
     if (isTerminal(record.status) || extension === undefined || !sink) return null;
     const nowMs = this.now().getTime();
     this.sentAt = this.sentAt.filter((t) => nowMs - t < 24 * 60 * 60 * 1000);
@@ -501,6 +508,27 @@ export class UpstreamRelay {
     return link;
   }
 
+  /**
+   * Said once: extensionId has no sink, but a sink is registered for the change requests
+   * extension under another identifier. That sink only follows links recorded under it,
+   * so new requests about the extension are not relayed (as before 0.22.0 they were, when
+   * they named that identifier).
+   */
+  private warnIfNoPrimarySink(): void {
+    if (this.warnedNoPrimary || this.extensionId === undefined || this.sinks.has(this.extensionId)) return;
+    const other = [...this.sinks.keys()].find((key) => isChangeRequestsName(key));
+    if (other === undefined) return;
+    this.warnedNoPrimary = true;
+    try {
+      this.onError(
+        new Error(`No sink is registered under extensionId ${this.extensionId}, so new requests about the extension are not relayed. The sink under ${other} only follows requests already forwarded under it: register it under ${this.extensionId} too.`),
+        `sinks:${this.extensionId}`,
+      );
+    } catch {
+      // A warning must never stop relay work.
+    }
+  }
+
   /** The extension a request is about, if any. */
   private extensionFor(record: ChangeRequestRecord): string | undefined {
     const named = record.target?.type === "extension" ? record.target.name : undefined;
@@ -512,9 +540,11 @@ export class UpstreamRelay {
     // recorded under one key and dropping an old identifier strands nothing. Servers that
     // implemented the extension before it had one identifier advertise their own vendor
     // prefix, which is why other prefixes land here too.
+    // With extensionId set, the name a request uses never picks the sink: a sink kept under
+    // an old identifier only follows the links already recorded under it (sync).
     if (record.about !== "spec") return undefined;
-    if (this.extensionId !== undefined && this.sinks.has(this.extensionId)) return this.extensionId;
-    return named !== undefined && this.sinks.has(named) ? named : this.extensionId;
+    if (this.extensionId !== undefined) return this.extensionId;
+    return named;
   }
 }
 

@@ -460,6 +460,25 @@ describe("merging duplicates", () => {
     expect(await service.pendingUpdates("user_b")).toBe(0);
   });
 
+  it("leaves an update for the next read when the request changes during an inbox read", async () => {
+    const { service, store } = makeService();
+    const a = await service.submit("user_a", request({ idempotencyKey: "a" }));
+    const b = await service.submit("user_b", request({ idempotencyKey: "b" }));
+    await service.transition(b.requestId, { status: "triaged" });
+    await service.transition(a.requestId, { status: "shipped", resolution: shippedResolution });
+    // b is merged after its links were read, before its update is cleared.
+    const duplicatesOf = store.duplicatesOf.bind(store);
+    store.duplicatesOf = async (ids) => {
+      store.duplicatesOf = duplicatesOf;
+      await service.transition(b.requestId, { status: "duplicate", duplicateOf: a.requestId });
+      return duplicatesOf(ids);
+    };
+    expect((await service.get("user_b", b.requestId)).status).toBe("triaged");
+    expect(await service.pendingUpdates("user_b")).toBe(1);
+    expect((await service.get("user_b", b.requestId)).original?.status).toBe("shipped");
+    expect(await service.pendingUpdates("user_b")).toBe(0);
+  });
+
   it("sends status_changed again when the same merge is sent again", async () => {
     const { service, events } = makeService();
     const a = await service.submit("user_a", request({ idempotencyKey: "a" }));
@@ -527,12 +546,18 @@ describe("merging duplicates", () => {
     await mark(ids[1]!, ids[0]!);
     await mark(ids[2]!, "crq_missing");
     await mark(ids[3]!, ids[2]!);
-    // And one whose chain runs into the circle.
+    // And one whose chain runs into the circle, found before the circle is.
     const e = (await service.submit("user_e", request({ idempotencyKey: "e" }))).requestId;
     await mark(e, ids[0]!);
+    const tail = (await service.submit("user_t", request({ idempotencyKey: "t" }))).requestId;
+    const late = (await service.submit("user_l", request({ idempotencyKey: "l" }))).requestId;
+    const lateB = (await service.submit("user_m", request({ idempotencyKey: "m" }))).requestId;
+    await mark(tail, late);
+    await mark(late, lateB);
+    await mark(lateB, late);
     const broken = await service.findBrokenMerges();
-    expect(broken.circles.map((c) => [...c].sort())).toEqual([[ids[0], ids[1]].sort()]);
-    expect([...broken.dangling].sort()).toEqual([ids[2], ids[3], e].sort());
+    expect(broken.circles.map((c) => [...c].sort()).sort()).toEqual([[ids[0], ids[1]].sort(), [late, lateB].sort()].sort());
+    expect([...broken.dangling].sort()).toEqual([ids[2], ids[3], e, tail].sort());
     // A duplicate in a circle has no original to show, and its merge is not repeated forever.
     expect((await service.statusOf(ids[0]!)).original).toBeUndefined();
   });

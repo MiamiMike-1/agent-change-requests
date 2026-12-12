@@ -1296,6 +1296,8 @@ export class ChangeRequestService {
         const circle = path.slice(onPath.get(id));
         circle.forEach((c) => inCircle.add(c));
         circles.push(circle);
+        // The requests that lead into it have no original either.
+        dangling.push(...path.slice(0, onPath.get(id)));
       } else if (id === undefined || !exists.has(id) || inCircle.has(id)) {
         dangling.push(start);
       }
@@ -1303,14 +1305,19 @@ export class ChangeRequestService {
     return { circles, dangling };
   }
 
+  /**
+   * Clears the update of each record, but only at the revision that was read: if the
+   * request changed meanwhile (merged, say), the caller gets what it was shown, and the
+   * newer update stays for its next read.
+   */
   private async markSeen(records: ChangeRequestRecord[]): Promise<void> {
     for (const seen of records) {
       if (!seen.unread && !(seen.status === "shipped" && !seen.pickedUp)) continue;
-      const fresh = await this.mutate(seen.requestId, (r) => {
-        r.unread = false;
-        if (r.status === "shipped") r.pickedUp = true;
-      });
-      Object.assign(seen, fresh);
+      const fresh = structuredClone(seen);
+      fresh.unread = false;
+      if (fresh.status === "shipped") fresh.pickedUp = true;
+      fresh.revision = seen.revision + 1;
+      if (await this.store.update(fresh, seen.revision)) Object.assign(seen, fresh);
     }
   }
 

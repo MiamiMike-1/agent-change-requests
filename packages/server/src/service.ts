@@ -294,6 +294,11 @@ export class ChangeRequestService {
     return this.store.persistent !== false;
   }
 
+  /** The store object, so a setup warning about it is given once however often the service is installed. */
+  get storeIdentity(): object {
+    return this.store;
+  }
+
   /** Whether this service answers changes() (SEP section 12). */
   get changesEnabled(): boolean {
     return this.feed !== undefined;
@@ -306,10 +311,11 @@ export class ChangeRequestService {
     // Anonymous callers and shared credentials cannot be told apart, so a key is all that
     // separates one caller's request from another's (SEP section 3).
     const indistinct = anonymous || this.isShared(who);
-    if (indistinct && params.idempotencyKey.length < MIN_SHARED_KEY_LENGTH) {
+    // Counted in Unicode code points; whitespace is refused so a short key cannot be padded.
+    if (indistinct && ([...params.idempotencyKey].length < MIN_SHARED_KEY_LENGTH || /\s/u.test(params.idempotencyKey))) {
       throw new ChangeRequestError(
         "invalid_params",
-        `Without a principal of your own, idempotencyKey must be at least ${MIN_SHARED_KEY_LENGTH} characters and random, such as a UUID, so no one else can guess it.`,
+        `Without a principal of your own (anonymous, or a shared credential), idempotencyKey must be at least ${MIN_SHARED_KEY_LENGTH} characters, random and without spaces, such as a UUID, so no one else can guess it.`,
       );
     }
 

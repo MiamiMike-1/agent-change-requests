@@ -89,3 +89,12 @@ describe("idempotency keys from callers that cannot be told apart (SEP section 3
     expect((await service.submit("user_a", request({ idempotencyKey: "req-1" }))).replayed).toBeUndefined();
   });
 });
+
+describe("idempotency key padding", () => {
+  it("refuses whitespace and counts code points", async () => {
+    const { service } = makeService({ anonymous: true });
+    expect(await reason(service.submit(null, request({ idempotencyKey: "req-1" + " ".repeat(27) })))).toBe("invalid_params");
+    expect(await reason(service.submit(null, request({ idempotencyKey: "😀".repeat(16) })))).toBe("invalid_params");
+    expect((await service.submit(null, request({ idempotencyKey: "😀".repeat(32) }))).ticket).toBeDefined();
+  });
+});

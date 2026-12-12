@@ -338,3 +338,25 @@ describe("retention terms warning, other paths", () => {
     expect(warnings).toHaveLength(1);
   });
 });
+
+describe("retention terms warning, repeated installs", () => {
+  it("warns once per store, ignores a blank policyUri, and survives a failing onWarning", async () => {
+    const { ChangeRequestService } = await import("../src/service.js");
+    const { SqliteStore } = await import("../src/sqlite.js");
+    const file = join(mkdtempSync(join(tmpdir(), "acr-")), "requests.db");
+    const service = new ChangeRequestService({ store: SqliteStore.open(file) });
+    const warnings: string[] = [];
+    const base = { appName: "App", extensionId: "com.example/change-requests", getPrincipal: () => "user_a", service };
+    for (let i = 0; i < 3; i += 1) {
+      installChangeRequests(new McpServer({ name: "app", version: "1.0.0" }), { ...base, policyUri: "  ", onWarning: (m) => void warnings.push(m) });
+    }
+    expect(warnings).toHaveLength(1);
+    const other = new ChangeRequestService({ store: SqliteStore.open(join(mkdtempSync(join(tmpdir(), "acr-")), "b.db")) });
+    expect(() =>
+      installChangeRequests(new McpServer({ name: "app", version: "1.0.0" }), { ...base, service: other, onWarning: () => { throw new Error("boom"); } }),
+    ).not.toThrow();
+    const third = new ChangeRequestService({ store: SqliteStore.open(join(mkdtempSync(join(tmpdir(), "acr-")), "c.db")) });
+    installChangeRequests(new McpServer({ name: "app", version: "1.0.0" }), { ...base, service: third, onWarning: async () => { throw new Error("later"); } });
+    await new Promise((r) => setTimeout(r, 0));
+  });
+});

@@ -138,7 +138,7 @@ export interface ChangeRequestsOptions extends Omit<ServiceOptions, "store"> {
    * process.emitWarning where there is one. Pass () => {} to silence them, for example
    * when your store drops request content at resolution.
    */
-  onWarning?: (message: string) => void;
+  onWarning?: (message: string) => unknown;
   /** A page listing shipped changes. Recommended when the changes feed is on (SEP section 12). */
   changelogUri?: string;
   /**
@@ -179,13 +179,23 @@ export interface InstalledChangeRequests {
 const paramsSchema = z.record(z.string(), z.unknown()).optional();
 const requestSchema = <M extends string>(method: M) => z.object({ method: z.literal(method), params: paramsSchema });
 
-function warn(onWarning: ((message: string) => void) | undefined, code: string, message: string): void {
-  if (onWarning) {
-    onWarning(message);
-    return;
+const warnedStores = new WeakSet<object>();
+
+/** Gives a setup warning. A failing onWarning, sync or async, never breaks the install. */
+function warn(onWarning: ((message: string) => unknown) | undefined, code: string, message: string): void {
+  try {
+    if (onWarning) {
+      const result = onWarning(message);
+      if (result && typeof (result as PromiseLike<unknown>).then === "function") {
+        void Promise.resolve(result).catch(() => {});
+      }
+      return;
+    }
+    const proc = (globalThis as { process?: { emitWarning?: (message: string, options: { code: string }) => void } }).process;
+    proc?.emitWarning?.(message, { code });
+  } catch {
+    // A warning is advice: setup goes on.
   }
-  const proc = (globalThis as { process?: { emitWarning?: (message: string, options: { code: string }) => void } }).process;
-  proc?.emitWarning?.(message, { code });
 }
 
 function toMcpError(error: unknown): unknown {
@@ -215,7 +225,7 @@ export function installChangeRequests(server: McpServer, options: ChangeRequests
   const low = server.server;
   // The server's own version is the feed's currentVersion unless the app says otherwise.
   const serverVersion = (low as unknown as { _serverInfo?: { version?: string } })._serverInfo?.version;
-  const store = options.service
+  const builtStore = options.service
     ? undefined
     : options.store === undefined || typeof options.store === "string"
       ? SqliteStore.open(options.store ?? ":memory:")
@@ -225,9 +235,12 @@ export function installChangeRequests(server: McpServer, options: ChangeRequests
     new ChangeRequestService({
       ...(serverVersion ? { currentVersion: serverVersion } : {}),
       ...options,
-      store: store!,
+      store: builtStore!,
     });
-  if (service.keepsContent && !options.policyUri) {
+  const store = service.storeIdentity;
+  if (service.keepsContent && !options.policyUri?.trim() && !warnedStores.has(store)) {
+    // Once per store: the fetch handler and per-request servers install on every request.
+    warnedStores.add(store);
     warn(
       options.onWarning,
       "ACR_NO_RETENTION_TERMS",
@@ -243,7 +256,7 @@ export function installChangeRequests(server: McpServer, options: ChangeRequests
     changes: service.changesEnabled,
     specVersion: SPEC_VERSION,
   };
-  if (options.policyUri) settings.policyUri = options.policyUri;
+  if (options.policyUri?.trim()) settings.policyUri = options.policyUri.trim();
   if (options.changelogUri) settings.changelogUri = options.changelogUri;
 
   const ids = advertisedIds(options);

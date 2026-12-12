@@ -9,7 +9,7 @@ Draft of December 12, 2026 · Mike Lingle
 | Title | Agent Change Requests Extension |
 | Author | Mike Lingle (@MiamiMike-1 on GitHub, @miamimike_ on X) |
 | Status | Community extension, published outside MCP's governance. It is written in the Extensions Track format so it can be proposed as an official extension (SEP) later, but it is not submitted as one |
-| Revision | 2026.12.12.1 (the value servers advertise as `specVersion`, Section 1) |
+| Revision | 2026.12.12.2 (the value servers advertise as `specVersion`, Section 1) |
 | Identifier | `org.agentchangerequests/change-requests` |
 | Targets | MCP specification 2026-07-28 and later |
 | Builds on | SEP-3415 Events Extension (optional, for push delivery) |
@@ -182,7 +182,7 @@ A client MUST NOT call the methods below unless the server advertises the extens
 | `failureMode` | Optional | How the surface failed. One of the base modes below, or a vendor-prefixed mode. |
 | `impact` | Optional | `blocked` is a boolean. `frequency` is `once` or `recurring`. `severity` is `low`, `medium`, or `high`. `detectability` is `immediate`, `eventual`, or `hidden`. |
 | `acceptanceTests` | Optional | At most 10. Allowed only when the server advertises `acceptanceTests`. |
-| `idempotencyKey` | Required | A client-generated unique string. |
+| `idempotencyKey` | Required | A client-generated unique string. A caller without a principal of its own (anonymous, or a shared credential) uses a random value of at least 32 characters, such as a UUID. |
 
 The server responds with the request's identifier and initial status:
 
@@ -202,7 +202,7 @@ The server responds with the request's identifier and initial status:
 
 Normative requirements:
 
-- A server MUST return the original result when it receives a repeated `idempotencyKey` from the same caller. It SHOULD add `"replayed": true` to that result. The status in it is the one the request had when it was first submitted, and a caller that retried after a timeout would otherwise take it for the current one. A caller that sees `replayed` reads the current status with `changeRequests/get`. Where callers cannot be told apart, as with anonymous callers, a key alone does not show that a retry comes from the same caller: such a server MUST return the original result, which may carry a ticket, only when the repeated request also matches the first, and SHOULD reject a different request under a used key.
+- A server MUST return the original result when it receives a repeated `idempotencyKey` from the same caller. It SHOULD add `"replayed": true` to that result. The status in it is the one the request had when it was first submitted, and a caller that retried after a timeout would otherwise take it for the current one. A caller that sees `replayed` reads the current status with `changeRequests/get`. Where callers cannot be told apart, as with anonymous callers, a key alone does not show that a retry comes from the same caller: such a server MUST return the original result, which may carry a ticket, only when the repeated request also matches the first, and SHOULD reject a different request under a used key. Because a request's fields can become public, for example when it is mirrored to a tracker, such a server MUST also refuse, with `invalid_params`, an `idempotencyKey` shorter than 32 characters (counted as Unicode code points) from those callers, so that a guessed key such as `req-1` cannot return another caller's result. Length is the only check this requires; a server MAY also refuse keys it can tell are not random. The same rules apply to credentials the server treats as shared (Section 7).
 - A server MAY merge a request into an existing one, when it is submitted or later (Section 5). It MUST then set `duplicateOf` to the surviving `requestId` and SHOULD return that request's `demand` count.
 - A server MUST return `ticket` when the caller is anonymous. The ticket is a bearer credential for that one request: it reads the request with `changeRequests/get` and reports whether the shipped change worked with `changeRequests/confirm` (Section 11). It does nothing else.
 - A server MUST reject a request whose `kind` it did not advertise.
@@ -558,7 +558,7 @@ A community extension needs no reference implementation in an official SDK. MCP'
 
 **What exists today.** The plan has three parts, and each now has a working prototype (MIT):
 
-1. **Server middleware.** [`@agent-change-requests/server`](packages/server) 0.27.0. One call, `installChangeRequests(server, options)`, adds the extension to any `McpServer`:
+1. **Server middleware.** [`@agent-change-requests/server`](packages/server) 0.28.0. One call, `installChangeRequests(server, options)`, adds the extension to any `McpServer`:
    - It advertises the Section 1 settings object under `capabilities.extensions`, under `extensionId` and any `extensionAliases` a server keeps while its clients move, in the `initialize` result and in its answer to `server/discover`. SDK 1.x has no `server/discover` of its own yet, so the middleware registers one, unless the server already answers it, that returns the SDK's protocol versions, every capability the server registered, its name and MCP's caching hints. It answers before `initialize` for a client on a protocol version the SDK speaks; a client on a newer one is told the versions it does speak and falls back to `initialize`.
    - It answers `changeRequests/submit`, `/get`, `/list`, `/withdraw`, `/confirm`, `/changes`, and `/scorecard`, with the error reasons in Section 10.
    - It stores requests in SQLite, with idempotency keys and a daily cap per principal, checked in one step with the insert so concurrent submits cannot pass it (on the Postgres and Supabase stores the cap is checked first, so a burst can pass it by a few). Marking a request a duplicate links it to the end of its original's chain in one locked step, so merges running at once cannot leave a circle with no survivor; demand and the outcome a duplicate's requester sees are read through those links. A Postgres store, a store that goes through a Supabase client, a store interface, and a conformance suite cover other databases.

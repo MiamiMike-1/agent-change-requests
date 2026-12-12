@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { ChangeRequestService, type ServiceOptions } from "../src/service.js";
 import { MemoryStore } from "../src/store.js";
 
@@ -34,7 +35,7 @@ export function request(overrides: Record<string, unknown> = {}) {
     title: "list_things cannot filter by owner",
     description: "Finding one owner's things means paging through all of them.",
     target: { type: "tool", name: "list_things" },
-    idempotencyKey: `key-${Math.random()}`,
+    idempotencyKey: `key-${randomUUID()}`,
     ...overrides,
   };
 }

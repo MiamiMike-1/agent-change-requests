@@ -36,6 +36,12 @@ import {
   isChangeRequestsName,
 } from "./types.js";
 
+/**
+ * Shortest idempotencyKey accepted from callers that cannot be told apart (anonymous
+ * callers and shared credentials): a random UUID has 36 characters (SEP section 3).
+ */
+export const MIN_SHARED_KEY_LENGTH = 32;
+
 /** The tool names this package registers. */
 export const EXTENSION_TOOL_NAMES = [
   "change_requests_submit",
@@ -280,6 +286,19 @@ export class ChangeRequestService {
 
   // ---- Caller side -------------------------------------------------------
 
+  /**
+   * False only when the store says it loses its requests when the process ends
+   * (ChangeRequestStore.persistent). installChangeRequests() uses it to ask for policyUri.
+   */
+  get keepsContent(): boolean {
+    return this.store.persistent !== false;
+  }
+
+  /** The store object, so a setup warning about it is given once however often the service is installed. */
+  get storeIdentity(): object {
+    return this.store;
+  }
+
   /** Whether this service answers changes() (SEP section 12). */
   get changesEnabled(): boolean {
     return this.feed !== undefined;
@@ -289,9 +308,19 @@ export class ChangeRequestService {
     const anonymous = !principal && this.anonymous;
     const who = anonymous ? ANONYMOUS_PRINCIPAL : this.requirePrincipal(principal);
     const params = validateSubmit(input, { kinds: this.kinds, acceptanceTests: this.acceptanceTests });
+    // Anonymous callers and shared credentials cannot be told apart, so a key is all that
+    // separates one caller's request from another's (SEP section 3).
+    const indistinct = anonymous || this.isShared(who);
+    // Counted in Unicode code points; whitespace is refused so a short key cannot be padded.
+    if (indistinct && ([...params.idempotencyKey].length < MIN_SHARED_KEY_LENGTH || /\s/u.test(params.idempotencyKey))) {
+      throw new ChangeRequestError(
+        "invalid_params",
+        `Without a principal of your own (anonymous, or a shared credential), idempotencyKey must be at least ${MIN_SHARED_KEY_LENGTH} characters, random and without spaces, such as a UUID, so no one else can guess it.`,
+      );
+    }
 
     const existing = await this.store.findByIdempotencyKey(who, params.idempotencyKey);
-    if (existing) return this.replay(existing, params, anonymous);
+    if (existing) return this.replay(existing, params, indistinct);
 
     const now = this.now();
     const cap = anonymous ? this.anonymousDailyCap : this.dailyCap;
@@ -354,13 +383,13 @@ export class ChangeRequestService {
     } catch (error) {
       // A concurrent submit with the same key won the race: return its answer.
       const raced = await this.store.findByIdempotencyKey(who, params.idempotencyKey);
-      if (raced) return this.replay(raced, params, anonymous);
+      if (raced) return this.replay(raced, params, indistinct);
       throw error;
     }
     if (!inserted) {
       // The same key may have taken the last slot a moment ago: answer as for a retry.
       const raced = await this.store.findByIdempotencyKey(who, params.idempotencyKey);
-      if (raced) return this.replay(raced, params, anonymous);
+      if (raced) return this.replay(raced, params, indistinct);
       await capped();
     }
     await this.emit({ type: "submitted", requestId, principal: who, status: "received", at });
@@ -377,8 +406,8 @@ export class ChangeRequestService {
    * what versions before 0.21.0 inferred, so a request stored then still gets its ticket.
    * An about the first caller sent that neither would infer must be sent again.
    */
-  private replay(existing: ChangeRequestRecord, params: SubmitInput, anonymous: boolean): SubmitResult {
-    if (anonymous) {
+  private replay(existing: ChangeRequestRecord, params: SubmitInput, indistinct: boolean): SubmitResult {
+    if (indistinct) {
       const sent = stableJson([
         params.kind, params.title, params.description, params.origin ?? "agent", params.about ?? this.retryAbout(params.target, existing.about),
         params.target ? pickTarget(params.target) : null, params.context ?? null, params.failureMode ?? null,

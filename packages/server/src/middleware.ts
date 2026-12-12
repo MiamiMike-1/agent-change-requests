@@ -127,7 +127,18 @@ export interface ChangeRequestsOptions extends Omit<ServiceOptions, "store"> {
   store?: string | ChangeRequestStore;
   /** An existing service to use instead of building one from store. */
   service?: ChangeRequestService;
+  /**
+   * Where your retention terms are published (SEP section 1). The SEP requires them when
+   * request content is kept beyond resolution, so with a store that keeps requests and no
+   * policyUri, the install warns once through onWarning.
+   */
   policyUri?: string;
+  /**
+   * Gets setup warnings, such as a missing policyUri. Defaults to Node's
+   * process.emitWarning where there is one. Pass () => {} to silence them, for example
+   * when your store drops request content at resolution.
+   */
+  onWarning?: (message: string) => unknown;
   /** A page listing shipped changes. Recommended when the changes feed is on (SEP section 12). */
   changelogUri?: string;
   /**
@@ -168,6 +179,25 @@ export interface InstalledChangeRequests {
 const paramsSchema = z.record(z.string(), z.unknown()).optional();
 const requestSchema = <M extends string>(method: M) => z.object({ method: z.literal(method), params: paramsSchema });
 
+const warnedStores = new WeakSet<object>();
+
+/** Gives a setup warning. A failing onWarning, sync or async, never breaks the install. */
+function warn(onWarning: ((message: string) => unknown) | undefined, code: string, message: string): void {
+  try {
+    if (onWarning) {
+      const result = onWarning(message);
+      if (result && typeof (result as PromiseLike<unknown>).then === "function") {
+        void Promise.resolve(result).catch(() => {});
+      }
+      return;
+    }
+    const proc = (globalThis as { process?: { emitWarning?: (message: string, options: { code: string }) => void } }).process;
+    proc?.emitWarning?.(message, { code });
+  } catch {
+    // A warning is advice: setup goes on.
+  }
+}
+
 function toMcpError(error: unknown): unknown {
   if (isChangeRequestError(error)) return new McpError(error.code, error.message, error.data);
   return error;
@@ -195,16 +225,28 @@ export function installChangeRequests(server: McpServer, options: ChangeRequests
   const low = server.server;
   // The server's own version is the feed's currentVersion unless the app says otherwise.
   const serverVersion = (low as unknown as { _serverInfo?: { version?: string } })._serverInfo?.version;
+  const builtStore = options.service
+    ? undefined
+    : options.store === undefined || typeof options.store === "string"
+      ? SqliteStore.open(options.store ?? ":memory:")
+      : options.store;
   const service =
     options.service ??
     new ChangeRequestService({
       ...(serverVersion ? { currentVersion: serverVersion } : {}),
       ...options,
-      store:
-        options.store === undefined || typeof options.store === "string"
-          ? SqliteStore.open(options.store ?? ":memory:")
-          : options.store,
+      store: builtStore!,
     });
+  const store = service.storeIdentity;
+  if (service.keepsContent && !options.policyUri?.trim() && !warnedStores.has(store)) {
+    // Once per store: the fetch handler and per-request servers install on every request.
+    warnedStores.add(store);
+    warn(
+      options.onWarning,
+      "ACR_NO_RETENTION_TERMS",
+      "Agent Change Requests: this store keeps request content, and no policyUri publishes your retention terms (SEP section 1, Security Implications). Set policyUri, or pass onWarning: () => {} if the store drops content at resolution.",
+    );
+  }
 
   const settings: ServerExtensionSettings = {
     kinds: [...service.kinds],
@@ -214,7 +256,7 @@ export function installChangeRequests(server: McpServer, options: ChangeRequests
     changes: service.changesEnabled,
     specVersion: SPEC_VERSION,
   };
-  if (options.policyUri) settings.policyUri = options.policyUri;
+  if (options.policyUri?.trim()) settings.policyUri = options.policyUri.trim();
   if (options.changelogUri) settings.changelogUri = options.changelogUri;
 
   const ids = advertisedIds(options);

@@ -43,6 +43,7 @@ const { service } = installChangeRequests(server, {
   appName: "My App",
   extensionId: "com.example/change-requests",
   store: "change-requests.db",                // a SQLite file, or any ChangeRequestStore
+  policyUri: "https://example.com/change-requests-policy", // your retention terms
   getPrincipal: (call) => {
     const userId = call.authInfo?.extra?.userId; // the signed-in user, never authInfo.clientId
     return typeof userId === "string" ? userId : null;
@@ -53,7 +54,7 @@ const { service } = installChangeRequests(server, {
 server.registerTool("list_things", { description: "List things." }, async () => ({ content: [{ type: "text", text: "[]" }] }));
 ```
 
-Call `installChangeRequests` before `server.connect()`. It:
+Call `installChangeRequests` before `server.connect()`. With a store that keeps requests (a SQLite file, Postgres, Supabase, or your own store unless it sets `persistent: false`; for an in-memory database passed to `new SqliteStore(db)`, set `store.persistent = false`) and no `policyUri`, it warns once, because SEP Security Implications require published retention terms when request content outlives resolution. Warnings go to `onWarning`, or to `process.emitWarning` (code `ACR_NO_RETENTION_TERMS`) by default; pass `onWarning: () => {}` if your store drops content at resolution. It:
 
 - advertises the SEP section 1 settings object under `capabilities.extensions[extensionId]` in the `initialize` result and in its `server/discover` answer (SDK 1.x has no `server/discover` yet, so the middleware answers it, with the SDK's protocol versions and a `ttlMs` you can set with `discoverTtlMs`, unless the server already does when `installChangeRequests` runs, by its own or a fallback handler; a handler the host registers later replaces it, so include the extension's settings in that one; turn the middleware's off with `discover: false`),
 - answers the `changeRequests/*` methods (`/changes` too, when the store keeps the feed), with errors as JSON-RPC `-32602` and `data.reason` from SEP section 10, and the update count in each result's `_meta`,

@@ -548,7 +548,7 @@ describe("inbox and replays across sessions", () => {
   it("polls a ticket again once a replay recovers it", async () => {
     const ledger = new MemoryLedger();
     const { cr } = await setup({ anonymous: true, getPrincipal: () => null }, {}, ledger);
-    const filed = await cr.submit({ ...gap, idempotencyKey: "key-8" });
+    const filed = await cr.submit({ ...gap, idempotencyKey: "key-8-6f1e2d3c4b5a69788796a5b4c3d2e1f0" });
     if (!filed.submitted) throw new Error("not filed");
     const data = ledger.load();
     const good = data.requests[filed.result.requestId]!.ticket;
@@ -558,18 +558,18 @@ describe("inbox and replays across sessions", () => {
     const fixed = ledger.load();
     fixed.requests[filed.result.requestId]!.ticket = good;
     ledger.save(fixed);
-    await cr.submit({ ...gap, idempotencyKey: "key-8" });
+    await cr.submit({ ...gap, idempotencyKey: "key-8-6f1e2d3c4b5a69788796a5b4c3d2e1f0" });
     expect(ledger.load().requests[filed.result.requestId]!.unreadable).toBe(false);
   });
 
   it("calls onShipped from a replay of a request another session already confirmed", async () => {
     const one = await setup();
-    const filed = await one.cr.submit({ ...gap, idempotencyKey: "key-9" });
+    const filed = await one.cr.submit({ ...gap, idempotencyKey: "key-9-6f1e2d3c4b5a69788796a5b4c3d2e1f0" });
     if (!filed.submitted) throw new Error("not filed");
     await one.service.transition(filed.result.requestId, { status: "shipped", resolution: { availability: "all", workaroundObsolete: true } });
     await one.cr.confirm({ requestId: filed.result.requestId, outcome: "pass", evidence: "replay" });
     const two = await setup({ service: one.service });
-    await two.cr.submit({ ...gap, idempotencyKey: "key-9" });
+    await two.cr.submit({ ...gap, idempotencyKey: "key-9-6f1e2d3c4b5a69788796a5b4c3d2e1f0" });
     expect(two.shipped).toEqual([filed.result.requestId]);
   });
 

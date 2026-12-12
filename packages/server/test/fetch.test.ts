@@ -34,7 +34,7 @@ describe("changeRequestsFetchHandler", () => {
       jsonrpc: "2.0",
       id: 1,
       method: "changeRequests/submit",
-      params: { kind: "friction", title: "t", description: "d", idempotencyKey: "k1", target: { type: "extension", name: EXT } },
+      params: { kind: "friction", title: "t", description: "d", idempotencyKey: "k1-6f1e2d3c4b5a69788796a5b4c3d2e1f0", target: { type: "extension", name: EXT } },
     });
     expect(submit.status).toBe(200);
     const { result } = (await submit.json()) as { result: { requestId: string; ticket: string } };
@@ -98,7 +98,7 @@ describe("changeRequestsFetchHandler", () => {
       jsonrpc: "2.0",
       id: 1,
       method: "changeRequests/submit",
-      params: { kind: "friction", title: "t", description: "d", idempotencyKey: "k9", target: { type: "extension", name: EXT } },
+      params: { kind: "friction", title: "t", description: "d", idempotencyKey: "k9-6f1e2d3c4b5a69788796a5b4c3d2e1f0", target: { type: "extension", name: EXT } },
     });
     const body = (await submit.json()) as { result?: { requestId: string; _meta: Record<string, { specVersion: string }> }; error?: unknown };
     expect(body.error).toBeUndefined();

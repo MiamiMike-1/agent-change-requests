@@ -117,8 +117,9 @@ export interface RevisionState {
 
 /**
  * Wraps a sink to change how it forwards or polls, and keeps everything else the
- * sink does, such as its revision check. A wrapper written by hand that has only
- * forward and poll turns the revision check off without saying so.
+ * sink does, such as its revision check and scored. A wrapper written by hand that has
+ * only forward and poll turns the revision check off without saying so, and leaves the
+ * scorecard's relayed counts unknown unless it sets scored.
  */
 export function wrapSink(sink: UpstreamSink, overrides: Partial<Pick<UpstreamSink, "forward" | "poll">>): UpstreamSink {
   const wrapped: UpstreamSink = {
@@ -137,8 +138,9 @@ export function wrapSink(sink: UpstreamSink, overrides: Partial<Pick<UpstreamSin
 export interface UpstreamSink {
   /**
    * True when the place keeps its own scorecard, as a maintainers' endpoint does, so a
-   * forwarded request is counted there as well as here. Leave it unset for a mirror, such
-   * as an issue tracker: the scorecard's relayed counts then leave the request alone.
+   * forwarded request is counted there as well as here. False for a mirror, such as an
+   * issue tracker, which counts nothing. Left unset, the relay cannot tell, and the
+   * scorecard leaves its relayed counts out (SEP section 13) until the operator says.
    */
   readonly scored?: boolean;
   forward(request: UpstreamRequest): Promise<{ ref: string; url?: string }>;
@@ -309,6 +311,7 @@ export class UpstreamRelay {
   private readonly revisionState: RevisionState;
   private warnedNoRevisions = false;
   private warnedNoPrimary = false;
+  private readonly warnedUnclassified = new Set<string>();
   private sentAt: number[] = [];
   /** Requests a sink refused, with when. forwardPending() leaves them for a day. */
   private readonly rejected = new Map<string, number>();
@@ -405,7 +408,10 @@ export class UpstreamRelay {
     const open: ChangeRequestRecord[] = [];
     do {
       const page = await this.service.listAll(cursor ? { cursor } : {});
-      for (const r of page.items) if (r.upstream && !isTerminal(r.status)) open.push(r);
+      for (const r of page.items) {
+        if (r.upstream && !isTerminal(r.status)) open.push(r);
+        if (r.upstream && r.upstream.scored === undefined) await this.classifyLink(r);
+      }
       cursor = page.nextCursor;
     } while (cursor);
 
@@ -442,6 +448,44 @@ export class UpstreamRelay {
     }
     report.revisions = await this.checkRevisions();
     return report;
+  }
+
+  /**
+   * Fills in scored on a stored link that lacks it (written before 0.16.0, or by a sink that
+   * did not declare scored before 0.24.0), from the sink registered for its extension, so
+   * the scorecard can count it (SEP section 13). This assumes that sink is the one that took
+   * the request; an operator who swapped it sets scored with service.setUpstream instead.
+   * A link whose extension has no sink, or whose sink does not declare scored, stays
+   * unknown, the scorecard leaves relayed counts out, and onError says so once.
+   */
+  private async classifyLink(record: ChangeRequestRecord): Promise<void> {
+    const link = record.upstream as UpstreamLink;
+    const sink = this.sinks.get(link.extension);
+    if (!sink || typeof sink.scored !== "boolean") {
+      this.warnUnclassified(link.extension, sink === undefined, record.requestId);
+      return;
+    }
+    try {
+      if (await this.service.classifyUpstream(record.requestId, link, sink.scored)) {
+        record.upstream = { ...link, scored: sink.scored };
+      }
+    } catch (error) {
+      this.report(error, record.requestId);
+    }
+  }
+
+  private warnUnclassified(extension: string, noSink: boolean, requestId: string): void {
+    if (this.warnedUnclassified.has(extension)) return;
+    this.warnedUnclassified.add(extension);
+    const why = noSink ? `no sink is registered under ${extension}` : `the sink under ${extension} does not declare scored`;
+    try {
+      this.onError(
+        new Error(`Request ${requestId} was relayed, but ${why}, so it cannot be told whether the place keeps a scorecard; the scorecard leaves its relayed counts out until it can. Set scored on the sink, or set the link's scored with setUpstream.`),
+        `scored:${extension}`,
+      );
+    } catch {
+      // An onError that throws does not stop sync.
+    }
   }
 
   /**
@@ -648,8 +692,8 @@ export class UpstreamRelay {
       }
       throw error;
     }
-    // A sink that does not say whether its place keeps a scorecard leaves the link without
-    // an answer, and the scorecard then goes by the shape of the ref (see countedUpstream).
+    // A sink that does not say whether its place keeps a scorecard leaves the link unknown
+    // rather than guess (see scored); sync() reports it.
     const link: UpstreamLink = { extension, ref: sent.ref, forwardedAt: this.now().toISOString() };
     if (typeof sink.scored === "boolean") link.scored = sink.scored;
     if (sent.url) link.url = sent.url;
@@ -1065,6 +1109,8 @@ interface IssueComment {
  * apply to every request alike.
  */
 export class GitHubIssueSink implements UpstreamSink {
+  /** An issue tracker keeps no scorecard, so a mirrored request is counted here alone. */
+  readonly scored = false;
   private readonly repo: string;
   private readonly token: string;
   private readonly labels: string[];

@@ -2,6 +2,18 @@
   "about": "Revisions of the Agent Change Requests draft, newest first. Each entry has the shape of a changes feed entry (SEP section 12), so the maintainers' endpoint can publish it as is. `version` is the value servers advertise as `specVersion` (SEP section 1). Drafts before 2026.12.03 were not versioned; CHANGELOG.md has their history.",
   "revisions": [
     {
+      "version": "2026.12.12",
+      "type": "changed",
+      "summary": "Scorecard (Section 13): byStatus, confirmations, adopted and principals are per server and must not be summed across scorecards. A server that cannot tell whether a request it passed on is counted elsewhere should leave relayed and relayedShipped out rather than guess. No method or field changes.",
+      "changed": [
+        {
+          "type": "extension",
+          "name": "org.agentchangerequests/change-requests",
+          "component": "spec"
+        }
+      ]
+    },
+    {
       "version": "2026.12.11",
       "type": "changed",
       "summary": "Moving identifiers (Section 1): an old vendor prefix may be kept with no deadline, or dropped when the operator chooses; don't add a prefix never used; a client advertises the identifier where it found the server's settings, and may add the extension's; it reads a _meta value once across identifiers; the identifier a request names doesn't change whether it is relayed. Section 3: a request about the server's own implementation targets the server. No method or field changes.",

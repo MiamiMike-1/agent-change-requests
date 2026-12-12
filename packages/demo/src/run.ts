@@ -202,7 +202,7 @@ export async function runDemo(dir: string, principal = "demo-user"): Promise<Dem
   const feed2 = new ChangesFeed(s2.client, { extensionId: EXTENSION_ID, ledger: changesLedger, targets: ["list_invoices"] });
   const news = await feed2.check();
   say(
-    `The client reads the changes feed since ${seen1.currentVersion}: ${news.changes
+    `The client reads the changes feed again (it was at ${seen1.currentVersion}): ${news.changes
       .map((c) => `${c.version} ${c.type}: "${c.summary}" (your request ${c.changeRequestIds?.join(", ") ?? "none"})`)
       .join("; ")}. Now at ${news.currentVersion}.`,
   );

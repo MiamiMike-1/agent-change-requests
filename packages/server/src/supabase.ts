@@ -389,4 +389,25 @@ export class SupabaseStore implements ChangeRequestStore, ChangeFeedStore {
       "putReader",
     );
   }
+
+  /** Creates the reader row when missing. A row another call created first is kept. */
+  private async ensureReader(principal: string, seenSeq: number, muted: boolean, what: string): Promise<void> {
+    if (await this.getReader(principal)) return;
+    const { error } = await this.client.from("acr_change_feed_readers").insert({ principal, seen_seq: seenSeq, muted });
+    if (error && !(await this.getReader(principal))) throw new Error(`${what}: ${error.message}`);
+  }
+
+  async advanceReader(principal: string, seenSeq: number): Promise<void> {
+    await this.ensureReader(principal, seenSeq, false, "advanceReader");
+    // One conditional update: it moves the row forward only, and leaves muted alone.
+    await rows(
+      this.client.from("acr_change_feed_readers").update({ seen_seq: seenSeq }).eq("principal", principal).lt("seen_seq", seenSeq),
+      "advanceReader",
+    );
+  }
+
+  async setReaderMuted(principal: string, muted: boolean, seenSeq: number): Promise<void> {
+    await this.ensureReader(principal, seenSeq, muted, "setReaderMuted");
+    await rows(this.client.from("acr_change_feed_readers").update({ muted }).eq("principal", principal), "setReaderMuted");
+  }
 }

@@ -413,4 +413,22 @@ export class SqliteStore implements ChangeRequestStore, ChangeFeedStore {
       )
       .run(reader.principal, reader.seenSeq, reader.muted ? 1 : 0);
   }
+
+  async advanceReader(principal: string, seenSeq: number): Promise<void> {
+    this.db
+      .prepare(
+        `INSERT INTO change_feed_readers (principal, seen_seq, muted) VALUES (?, ?, 0)
+         ON CONFLICT (principal) DO UPDATE SET seen_seq = max(seen_seq, excluded.seen_seq)`,
+      )
+      .run(principal, seenSeq);
+  }
+
+  async setReaderMuted(principal: string, muted: boolean, seenSeq: number): Promise<void> {
+    this.db
+      .prepare(
+        `INSERT INTO change_feed_readers (principal, seen_seq, muted) VALUES (?, ?, ?)
+         ON CONFLICT (principal) DO UPDATE SET muted = excluded.muted`,
+      )
+      .run(principal, seenSeq, muted ? 1 : 0);
+  }
 }

@@ -27,6 +27,7 @@ export {
   MemoryChangesLedger,
   CHANGES_NOTICE_LINE,
   changesCount,
+  ChangesCheckError,
   isNotable,
   type ChangesCheck,
   type ChangesFeedOptions,

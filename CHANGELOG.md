@@ -1,5 +1,25 @@
 # Changelog
 
+## Changes feed read state (December 12, 2026)
+
+**Server package 0.27.0, client package 0.9.0, SEP revision 2026.12.12.1**
+
+- SEP section 12: a `currentVersion` worked out from the feed must use only the entries the caller may see, and for the changes notice an entry counts as read only once the feed has returned it to the principal, on one page or across one run of pages with the same parameters. Entries published before a principal's first contact count as read. `SPEC_VERSION` is `2026.12.12.1`. No method or field changes.
+- Server: `changes()` works out the default `currentVersion` from the entries the caller may see, so a requester-only release no longer shows up as another caller's current version. A configured `currentVersion` (by default the server's own version) is used as before.
+- Server: the reader's place moves only over entries a read returned, and over entries that never count toward the notice (additions, fixes, and entries the caller may not see), up to the first breaking or deprecated entry a `sinceVersion`, `since` or page boundary held back. Before, any read marked the whole feed read, so a filtered read could clear a deprecation the caller never got.
+- Server: a run of pages is fixed when it starts. Its cursor holds the newest entry the caller could then see, the run's `sinceVersion`, `since` and `limit`, and a hash of the caller and the query, so the cursor alone fetches the next page. A cursor sent with a different query or by another caller, or one from an earlier version, is refused with `invalid_params` ("start again without a cursor"). Entries published while a caller pages through no longer shift the pages, and belong to its next read; `currentVersion` is worked out from the run's entries too. Reading every page of a run clears what the run returned.
+- Server: new optional store methods `advanceReader()` (moves a reader forward only, as one step) and `setReaderMuted()` (writes only the notice switch). `MemoryStore`, `SqliteStore`, `PostgresStore` and `SupabaseStore` have both, so a feed read and `whats_new` with `notify: false` running at once no longer undo each other. No schema change.
+- Client: `ChangesFeed.check()` reads the whole feed, every page, with no `sinceVersion`, and records each notable entry it has not recorded before. Before, it asked only for versions after the last `currentVersion`, so a deprecation published under a version already seen was never read. `ChangesCheck.changes` is now every entry in the feed; `notable` is still only the new ones.
+- Client: each page is recorded and passed to `onChange` as it arrives, so a later page that fails does not lose notices the server already counts as read. `check()` then throws a `ChangesCheckError` whose `partial` holds what it read and surfaced, and `lastVersion` is saved only after the last page. A callback that throws no longer stops the others; `check()` throws the first such error at the end, also as a `ChangesCheckError`. Two deprecations that differ only in `removeAfter` or `breaking` are two notices.
+
+**Upgrading**
+
+- Clients before 0.9.0 read the feed with `sinceVersion`. On a server at 0.27.0, a breaking or deprecated entry published under a version they already saw stays unread, and so do later breaking or deprecated entries, so the changes notice keeps announcing them until the client upgrades or reads the feed without a filter (for example through `whats_new` with no arguments).
+- Every `check()` reads the whole feed, 50 entries a page, so its cost grows with the feed. A lighter read is planned.
+- A read in progress during the upgrade gets `invalid_params` for its next cursor, and starts again.
+- Known gap: an older breaking or deprecated entry that a filter left unread keeps later ones counted, even after they were returned, until it is read.
+- The maintainers' endpoint publishes the new revision on its changes feed.
+
 ## Duplicate merges that cannot form a circle (December 12, 2026)
 
 **Server package 0.26.0**

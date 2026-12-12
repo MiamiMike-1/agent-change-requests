@@ -1,6 +1,6 @@
 {
   "name": "@agent-change-requests/client",
-  "version": "0.8.1",
+  "version": "0.9.0",
   "description": "Client side of Agent Change Requests, a community MCP extension (org.agentchangerequests/change-requests), for @modelcontextprotocol/sdk: consent, a model-facing submission tool, redaction, the inbox, and requester confirmation.",
   "keywords": [
     "mcp",

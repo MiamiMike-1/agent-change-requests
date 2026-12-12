@@ -333,5 +333,21 @@ export function runFeedStoreConformance(t: TestApi, makeStore: () => ChangeFeedS
       assert.deepEqual(await store.getReader("user_a"), { principal: "user_a", seenSeq: 5, muted: true });
       assert.deepEqual(await store.getReader("user_b"), { principal: "user_b", seenSeq: 1, muted: false });
     });
+
+    t.it("moves a reader forward only, and keeps the notice switch apart from its place", async () => {
+      const store = await makeStore();
+      if (!store.advanceReader || !store.setReaderMuted) return;
+      await store.advanceReader("user_a", 4);
+      assert.deepEqual(await store.getReader("user_a"), { principal: "user_a", seenSeq: 4, muted: false });
+      await store.setReaderMuted("user_a", true, 99);
+      await store.advanceReader("user_a", 2);
+      assert.deepEqual(await store.getReader("user_a"), { principal: "user_a", seenSeq: 4, muted: true });
+      await store.advanceReader("user_a", 7);
+      assert.deepEqual(await store.getReader("user_a"), { principal: "user_a", seenSeq: 7, muted: true });
+      await store.setReaderMuted("user_b", true, 3);
+      assert.deepEqual(await store.getReader("user_b"), { principal: "user_b", seenSeq: 3, muted: true });
+      await Promise.all([store.advanceReader("user_c", 5), store.setReaderMuted("user_c", true, 1)]);
+      assert.equal((await store.getReader("user_c"))?.muted, true);
+    });
   });
 }

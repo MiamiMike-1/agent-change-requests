@@ -88,6 +88,18 @@ export interface ChangeFeedStore {
   getReader(principal: string): Promise<FeedReader | null>;
   /** Creates or replaces the reader row for reader.principal. */
   putReader(reader: FeedReader): Promise<void>;
+  /**
+   * Optional (0.27.0). Moves the reader's seenSeq up to seenSeq, never back, and leaves
+   * muted as it is; creates the row (muted false) when missing. One step, so two reads or
+   * a read and a notice switch running at once cannot undo each other. Without it the
+   * service reads and then writes the row.
+   */
+  advanceReader?(principal: string, seenSeq: number): Promise<void>;
+  /**
+   * Optional (0.27.0). Sets muted and leaves seenSeq as it is; creates the row at seenSeq
+   * when missing. One step, like advanceReader.
+   */
+  setReaderMuted?(principal: string, muted: boolean, seenSeq: number): Promise<void>;
 }
 
 /** True when a store also keeps the changes feed. */
@@ -198,6 +210,18 @@ export class MemoryStore implements ChangeRequestStore, ChangeFeedStore {
 
   async putReader(reader: FeedReader): Promise<void> {
     this.readers.set(reader.principal, { ...reader });
+  }
+
+  async advanceReader(principal: string, seenSeq: number): Promise<void> {
+    const found = this.readers.get(principal);
+    if (!found) this.readers.set(principal, { principal, seenSeq, muted: false });
+    else if (seenSeq > found.seenSeq) found.seenSeq = seenSeq;
+  }
+
+  async setReaderMuted(principal: string, muted: boolean, seenSeq: number): Promise<void> {
+    const found = this.readers.get(principal);
+    if (!found) this.readers.set(principal, { principal, seenSeq, muted });
+    else found.muted = muted;
   }
 
   async insert(record: ChangeRequestRecord): Promise<void> {

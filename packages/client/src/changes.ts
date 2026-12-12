@@ -1,7 +1,7 @@
 /**
  * Client support for the changes feed (SEP section 12).
  *
- * - Reads changeRequests/changes from the version this client last saw.
+ * - Reads the whole of changeRequests/changes and keeps what it has not recorded yet.
  * - Records breaking and deprecated entries where a later session will find them, and
  *   hands them to onChange so the client can tell the user. Additions and fixes are kept
  *   out of that path, so they never interrupt.
@@ -22,7 +22,7 @@ const CLIENT_CAPABILITIES_META_KEY = "io.modelcontextprotocol/clientCapabilities
 export const CHANGES_NOTICE_LINE = /\b(\d+) changes? may affect your use of this server\b/;
 
 export interface ChangesLedgerData {
-  /** currentVersion at the last check. The next check asks for what came after it. */
+  /** currentVersion at the last check. Kept for reference: a check reads the whole feed, since an entry can be published under a version already seen. */
   lastVersion?: string;
   /** Breaking and deprecated entries seen so far, newest first. */
   notices: ChangeEntry[];
@@ -153,11 +153,11 @@ export interface ChangesFeedOptions {
 
 export interface ChangesCheck {
   currentVersion: string;
-  /** Everything after the last version this client saw. */
+  /** Every entry in the feed, newest first (before 0.9.0: only those after the last version seen). */
   changes: ChangeEntry[];
-  /** Of those, the breaking and deprecated entries that affect this client's targets. */
+  /** Of those, the breaking and deprecated entries that affect this client's targets and were not recorded before. */
   notable: ChangeEntry[];
-  /** Set when the ledger could not record this check; the next check reads the same range again. */
+  /** Set when the ledger could not record this check; the next check reads the feed again and reports the same entries, onChange included. */
   notRecorded?: Error;
 }
 
@@ -177,6 +177,20 @@ export function changesCount(result: { content?: unknown[]; _meta?: Record<strin
     if (match) return Number(match[1]);
   }
   return 0;
+}
+
+/**
+ * Thrown by ChangesFeed.check() when a page fails to load, or an onChange callback
+ * throws. partial has what the check read and surfaced before that: its notable entries
+ * are recorded already, so a later check() will not list them again.
+ */
+export class ChangesCheckError extends Error {
+  readonly partial: ChangesCheck;
+  constructor(cause: unknown, partial: ChangesCheck) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "ChangesCheckError";
+    this.partial = partial;
+  }
 }
 
 export class ChangesFeed {
@@ -214,44 +228,90 @@ export class ChangesFeed {
   }
 
   /**
-   * Reads everything after the last version this client saw, records the notable
-   * entries in the ledger, calls onChange for each, and moves lastVersion forward.
+   * Reads the whole feed, records the notable entries not recorded before in the ledger,
+   * calls onChange for each, and saves currentVersion as lastVersion. It reads every
+   * page with no filter, because a deprecation can be published under a version this
+   * client already saw, and the server counts an entry as read only once it is delivered.
+   * Each page is recorded and surfaced as it arrives, so a later page that fails does not
+   * lose entries the server already counts as read; the error is then thrown, and
+   * lastVersion is saved only after the last page.
    */
   async check(): Promise<ChangesCheck> {
     const before = this.ledger.load();
-    const changes: ChangeEntry[] = [];
-    let currentVersion = before.lastVersion ?? "";
-    let cursor: string | undefined;
-    do {
-      const query: ChangesQuery = before.lastVersion ? { sinceVersion: before.lastVersion } : {};
-      if (cursor) query.cursor = cursor;
-      const page = await this.read(query);
-      changes.push(...page.changes);
-      currentVersion = page.currentVersion;
-      cursor = page.nextCursor;
-    } while (cursor);
-
     const watched = this.targets();
     const affects = (e: ChangeEntry) =>
       !watched || !e.changed?.length || e.changed.some((t) => t.type === "server" || (t.name !== undefined && watched.includes(t.name)));
-    const key = (e: ChangeEntry) => `${e.version}|${e.type}|${e.summary}`;
+    // Two entries with the same words about different targets, published apart, or with
+    // different removal dates, are two notices.
+    const key = (e: ChangeEntry) =>
+      JSON.stringify(
+        canonical({
+          version: e.version,
+          type: e.type,
+          summary: e.summary,
+          publishedAt: e.publishedAt ?? "",
+          breaking: e.breaking === true,
+          removeAfter: e.removeAfter ?? "",
+          changed: e.changed ?? [],
+        }),
+      );
     const known = new Set(before.notices.map(key));
-    const notable = changes.filter((e) => isNotable(e) && affects(e) && !known.has(key(e)));
-
-    // The server has answered: tell the user even if the ledger cannot record it now.
+    const changes: ChangeEntry[] = [];
+    const notable: ChangeEntry[] = [];
+    let currentVersion = before.lastVersion ?? "";
     let recordError: unknown;
-    try {
-      const after = this.ledger.load();
-      after.notices = [...notable, ...after.notices];
-      if (currentVersion) after.lastVersion = currentVersion;
-      this.ledger.save(after);
-    } catch (error) {
-      recordError = error;
-    }
-    for (const entry of notable) await this.options.onChange?.(entry);
-    const out: ChangesCheck = { currentVersion, changes, notable };
-    if (recordError !== undefined) out.notRecorded = recordError instanceof Error ? recordError : new Error(String(recordError));
-    return out;
+    let callbackError: unknown;
+    const partial = (): ChangesCheck => {
+      const out: ChangesCheck = { currentVersion, changes, notable };
+      if (recordError !== undefined) out.notRecorded = recordError instanceof Error ? recordError : new Error(String(recordError));
+      return out;
+    };
+    let cursor: string | undefined;
+    do {
+      const query: ChangesQuery = {};
+      if (cursor) query.cursor = cursor;
+      let page: ChangesPage;
+      try {
+        page = await this.read(query);
+      } catch (error) {
+        // What earlier pages surfaced is recorded already; hand it back with the error.
+        throw new ChangesCheckError(error, partial());
+      }
+      changes.push(...page.changes);
+      currentVersion = page.currentVersion;
+      cursor = page.nextCursor;
+      const fresh = page.changes.filter((e) => {
+        if (!isNotable(e) || !affects(e) || known.has(key(e))) return false;
+        // An entry can come back on a later page when one is published between two reads.
+        known.add(key(e));
+        return true;
+      });
+      // The server has answered: tell the user even if the ledger cannot record it now.
+      if (fresh.length || (!cursor && currentVersion)) {
+        try {
+          const after = this.ledger.load();
+          // Newest first, as the feed lists them: this page goes after the earlier pages.
+          const recordedThisCheck = after.notices.filter((n) => notable.some((e) => key(e) === key(n))).length;
+          after.notices = [...after.notices.slice(0, recordedThisCheck), ...fresh, ...after.notices.slice(recordedThisCheck)];
+          if (!cursor && currentVersion) after.lastVersion = currentVersion;
+          this.ledger.save(after);
+        } catch (error) {
+          recordError ??= error;
+        }
+      }
+      notable.push(...fresh);
+      // Every entry is announced even if a callback for another one fails.
+      for (const entry of fresh) {
+        try {
+          await this.options.onChange?.(entry);
+        } catch (error) {
+          callbackError ??= error;
+        }
+      }
+    } while (cursor);
+
+    if (callbackError !== undefined) throw new ChangesCheckError(callbackError, partial());
+    return partial();
   }
 
   /** Breaking and deprecated entries recorded so far, for the user or a later session. */

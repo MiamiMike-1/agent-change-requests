@@ -1,6 +1,6 @@
 # Changelog
 
-## A relay that keeps going (December 11, 2026)
+## A relay that keeps going (December 12, 2026)
 
 **Server package 0.23.0**
 
@@ -20,6 +20,16 @@ No change to the SEP or to `SPEC_VERSION`. One breaking change: `GitHubIssueSink
 
 - Add `apiBase` to every `GitHubIssueSink`: the base URL of your GitHub host's REST API.
 - A sink of your own that wants a refused request skipped, rather than holding back its other requests for the run, throws `UpstreamRejectedError`.
+
+## Easier to find (December 12, 2026)
+
+**Server package 0.22.1, client package 0.8.1**
+
+No code changes. Package metadata only, so people searching npm for MCP extensions find these packages.
+
+- `description` in both packages names Agent Change Requests as a community MCP extension and gives its identifier, `org.agentchangerequests/change-requests`.
+- New `keywords` in both packages: `mcp`, `model-context-protocol`, `mcp-extension`, `community-extension`, `change-requests`, `agents`, `ai-agents`, `feature-requests`, plus `mcp-server` or `mcp-client`.
+- Both package READMEs open by naming it a community MCP extension, with its identifier.
 
 ## Relaying after the identifier move, fixed (December 11, 2026)
 

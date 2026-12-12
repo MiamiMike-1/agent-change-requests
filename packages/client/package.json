@@ -1,7 +1,18 @@
 {
   "name": "@agent-change-requests/client",
-  "version": "0.8.0",
-  "description": "Client side of the Agent Change Requests extension for @modelcontextprotocol/sdk: consent, a model-facing submission tool, redaction, the inbox, and requester confirmation.",
+  "version": "0.8.1",
+  "description": "Client side of Agent Change Requests, a community MCP extension (org.agentchangerequests/change-requests), for @modelcontextprotocol/sdk: consent, a model-facing submission tool, redaction, the inbox, and requester confirmation.",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "mcp-extension",
+    "community-extension",
+    "change-requests",
+    "agents",
+    "ai-agents",
+    "feature-requests",
+    "mcp-client"
+  ],
   "license": "MIT",
   "repository": {
     "type": "git",

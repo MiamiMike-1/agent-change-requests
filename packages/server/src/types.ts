@@ -226,11 +226,17 @@ export interface ChangeRequestRecord {
   message?: string;
   resolution?: Resolution;
   duplicateOf?: string;
-  /** A duplicate only: the outcome of the request it was merged into, kept current (SEP section 6). */
+  /**
+   * A copy of the original's outcome kept by versions before 0.26.0. No longer written or
+   * read: a duplicate's original is read from the request at the end of its chain.
+   */
   original?: OriginalOutcome;
-  /** Requests merged into this one, directly or through a chain. Never returned to callers. */
+  /** Kept by versions before 0.26.0. No longer written or read: duplicateOf links are followed instead. */
   duplicates?: string[];
-  /** Distinct principals counted toward demand, the submitter first. Never returned to callers. */
+  /**
+   * The submitter. Versions before 0.26.0 also added the principals of merged requests;
+   * demand is now counted through duplicateOf links, and this field is not read.
+   */
   demandFrom: string[];
   /** The server version the change went live in, when shipped. */
   version?: string;

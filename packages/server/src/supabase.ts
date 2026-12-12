@@ -9,7 +9,17 @@
  * and no policies, so a client made with the anon or publishable key reads nothing and
  * every write fails.
  */
-import { DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, decodeListCursor, encodeListCursor, type ChangeFeedStore, type ChangeRequestStore } from "./store.js";
+import { duplicateOf, linkResult, migrationHint } from "./postgres.js";
+import {
+  DEFAULT_PAGE_SIZE,
+  MAX_PAGE_SIZE,
+  decodeListCursor,
+  encodeListCursor,
+  type ChangeFeedStore,
+  type ChangeRequestStore,
+  type DuplicateLink,
+  type LinkResult,
+} from "./store.js";
 import type { ChangeRecord, ChangeRequestRecord, FeedReader, Gap, ListQuery, Page } from "./types.js";
 
 /** What every call resolves to. Supabase reports failures here and does not throw. */
@@ -46,6 +56,8 @@ export interface SupabaseTable {
  */
 export interface SupabaseLike {
   from(table: string): SupabaseTable;
+  /** Calls a database function. Needed from 0.26.0, to merge duplicates (acr_link_duplicate). */
+  rpc?(fn: string, args: Record<string, unknown>): PromiseLike<SupabaseResult>;
 }
 
 /** How many rows to ask for per call. A project can allow fewer, or more. */
@@ -116,9 +128,10 @@ export class SupabaseStore implements ChangeRequestStore, ChangeFeedStore {
         created_at: iso(record.createdAt),
         updated_at: iso(record.updatedAt),
         record,
+        duplicate_of: duplicateOf(record),
       }),
       "insert",
-    );
+    ).catch(migrationHint);
   }
 
   async update(record: ChangeRequestRecord, expectedRevision: number): Promise<boolean> {
@@ -132,12 +145,13 @@ export class SupabaseStore implements ChangeRequestStore, ChangeFeedStore {
           revision: record.revision,
           updated_at: iso(record.updatedAt),
           record,
+          duplicate_of: duplicateOf(record),
         })
         .eq("request_id", record.requestId)
         .eq("revision", expectedRevision)
         .select("request_id"),
       "update",
-    );
+    ).catch(migrationHint);
     if (changed.length === 1) return true;
     const exists = await rows(
       this.client.from("acr_change_requests").select("request_id").eq("request_id", record.requestId).limit(1),
@@ -276,12 +290,47 @@ export class SupabaseStore implements ChangeRequestStore, ChangeFeedStore {
     }));
   }
 
+  /** Calls acr_link_duplicate() from migrations/postgres.sql through rpc(), which locks both rows. */
+  async linkDuplicate(record: ChangeRequestRecord, expectedRevision: number, survivorId: string): Promise<LinkResult> {
+    if (typeof this.client.rpc !== "function") {
+      throw new Error("SupabaseStore needs a client with rpc() to merge duplicates (server 0.26.0).");
+    }
+    const { data, error } = await this.client.rpc("acr_link_duplicate", {
+      p_request_id: record.requestId,
+      p_expected_revision: expectedRevision,
+      p_survivor_id: survivorId,
+      p_revision: record.revision,
+      p_unread: record.unread,
+      p_updated_at: iso(record.updatedAt),
+      p_about: record.about,
+      p_record: JSON.stringify(record),
+    });
+    if (error) migrationHint(new Error(`linkDuplicate: ${error.message}`));
+    return linkResult(data);
+  }
+
+  async duplicatesOf(ids: string[]): Promise<DuplicateLink[]> {
+    if (ids.length === 0) return [];
+    const found = await all(
+      (from, to) =>
+        this.client
+          .from("acr_change_requests")
+          .select("request_id,principal,duplicate_of", { count: "exact" })
+          .eq("status", "duplicate")
+          .in("duplicate_of", ids)
+          .order("request_id", { ascending: true })
+          .range(from, to),
+      "duplicatesOf",
+    ).catch(migrationHint);
+    return found.map((r) => ({ requestId: String(r.request_id), principal: String(r.principal), duplicateOf: String(r.duplicate_of) }));
+  }
+
   async ping(): Promise<void> {
     // head asks for no rows, only whether each table can be read. Every table the store
     // uses is checked, so a deployment missing the later feed tables, or the grants on
     // them, is reported unhealthy instead of failing on the first submit.
     const tables: [string, string][] = [
-      ["acr_change_requests", "request_id"],
+      ["acr_change_requests", "request_id,duplicate_of"],
       ["acr_gaps", "principal"],
       ["acr_change_feed", "seq"],
       ["acr_change_feed_readers", "principal"],

@@ -2,7 +2,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { ChangeRequestError } from "./errors.js";
 import { canTransition, isTerminal } from "./lifecycle.js";
 import { computeScorecard, computeServerScorecard, type Scorecard, type ScorecardOptions, type ServerScorecard, type ServerScorecardOptions } from "./scorecard.js";
-import { decodeCursor, encodeCursor, isChangeFeedStore, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, type ChangeFeedStore, type ChangeRequestStore } from "./store.js";
+import { decodeCursor, encodeCursor, isChangeFeedStore, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, type ChangeFeedStore, type ChangeRequestStore, type DuplicateLink, type LinkResult } from "./store.js";
 import { LIMITS, pickImpact, pickTarget, stableJson, validateChange, validateConfirmTests, validateListQuery, validateSubmit } from "./validate.js";
 import { compareVersions as defaultCompareVersions, type CompareVersions } from "./versions.js";
 import {
@@ -66,6 +66,9 @@ export const ANONYMOUS_PRINCIPAL = "acr:anonymous";
  * merged on, so they stay short in practice; this only stops a loop left in the data.
  */
 const MAX_CHAIN = 1000;
+
+/** How many merged requests one request's demand and inbox updates reach, at most. */
+const MAX_TREE = 10000;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -402,7 +405,7 @@ export class ChangeRequestService {
     const who = this.requireInbox(principal);
     const record = await this.ownRecord(who, requestId);
     await this.markSeen([record]);
-    return this.toStatus(record, { submitted: true });
+    return await this.toStatus(record, { submitted: true });
   }
 
   /** The caller's inbox. Reading a page clears the updates of the requests on it. */
@@ -410,7 +413,7 @@ export class ChangeRequestService {
     const who = this.requireInbox(principal);
     const page = await this.store.list(who, validateListQuery(query));
     await this.markSeen(page.items);
-    const result: Page<StatusObject> = { items: page.items.map((r) => this.toStatus(r)) };
+    const result: Page<StatusObject> = { items: await this.toStatuses(page.items) };
     if (page.nextCursor) result.nextCursor = page.nextCursor;
     return result;
   }
@@ -427,9 +430,9 @@ export class ChangeRequestService {
       r.updatedAt = at;
       r.unread = false;
     });
-    await this.updateDuplicates(record, at);
+    await this.notifyDuplicates(record.requestId, at);
     await this.emit({ type: "withdrawn", requestId, principal: who, status: "withdrawn", at });
-    return this.toStatus(record);
+    return await this.toStatus(record);
   }
 
   async confirm(principal: string | null | undefined, input: ConfirmInput): Promise<StatusObject> {
@@ -458,6 +461,11 @@ export class ChangeRequestService {
     }
 
     const at = this.now().toISOString();
+    // A duplicate can be confirmed once the request it was merged into has shipped, which
+    // is final, so it is read once before the write.
+    const before = typeof input.requestId === "string" ? await this.store.get(input.requestId) : null;
+    const survivor = before?.status === "duplicate" && before.duplicateOf ? await this.liveSurvivor(before.duplicateOf, before.requestId) : null;
+    const survivorShipped = survivor?.status === "shipped";
     const record = await this.mutate(input.requestId, (r) => {
       if (byTicket) {
         // A wrong ticket and an unknown id look the same, so tickets cannot be probed.
@@ -470,7 +478,7 @@ export class ChangeRequestService {
       } else {
         this.assertOwner(who, r);
       }
-      if (r.status !== "shipped" && !(r.status === "duplicate" && r.original?.status === "shipped")) {
+      if (r.status !== "shipped" && !(r.status === "duplicate" && survivorShipped)) {
         throw new ChangeRequestError("not_shipped", "Only a shipped request, or a duplicate of one, can be confirmed.");
       }
       validateConfirmTests(input.tests, r.acceptanceTests);
@@ -488,7 +496,7 @@ export class ChangeRequestService {
       r.updatedAt = at;
     });
     await this.emit({ type: "confirmed", requestId: record.requestId, principal: who, status: record.status, at });
-    return this.toStatus(record);
+    return await this.toStatus(record);
   }
 
   /** How many of this principal's requests have an unread update. 0 for a shared credential or an anonymous caller. */
@@ -735,7 +743,7 @@ export class ChangeRequestService {
   async statusOf(requestId: string): Promise<StatusObject> {
     const record = typeof requestId === "string" ? await this.store.get(requestId) : null;
     if (!record) throw new ChangeRequestError("not_found", "No such request.");
-    return this.toStatus(record);
+    return await this.toStatus(record);
   }
 
   /**
@@ -808,7 +816,7 @@ export class ChangeRequestService {
       this.applyTransition(r, input, stageAt, now);
     });
 
-    await this.updateDuplicates(record, now);
+    await this.notifyDuplicates(record.requestId, now);
     await this.emit({ type: "status_changed", requestId, principal: record.principal, status: record.status, at: now });
     return record;
   }
@@ -934,7 +942,7 @@ export class ChangeRequestService {
     if (!record || !record.anonymous || !record.ticket || typeof ticket !== "string" || !sameSecret(record.ticket, ticket)) {
       throw new ChangeRequestError("not_found", "No such request.");
     }
-    return this.toStatus(record, { submitted: true });
+    return await this.toStatus(record, { submitted: true });
   }
 
   private visibleTo(change: ChangeRecord, principal: string | null): boolean {
@@ -1026,133 +1034,82 @@ export class ChangeRequestService {
   }
 
   /**
-   * Marks a request a duplicate. A merge touches several records and stores have no
-   * transaction across them, so it runs in steps that can each be retried: the survivor
-   * first lists the request (checked inside its own write, so it is still open), then the
-   * request is marked, then every request up the chain takes over its demand and its own
-   * duplicates. Sending the same transition again after a failure finishes the merge.
+   * Marks a request a duplicate. duplicateOf is the only record of a merge: the demand a
+   * request carries and the outcome a duplicate's requester sees are worked out from the
+   * links when read, so no copy can go stale. The mark always links to the end of the
+   * chain, a request that is not a duplicate itself, and a store with linkDuplicate()
+   * checks that and writes the mark as one step. Every link then points at a request
+   * that had no link of its own, so merges running at once can never close a circle.
    */
   private async mergeDuplicate(requestId: string, input: TransitionInput, stageAt: string, now: string): Promise<ChangeRequestRecord> {
     if (!input.duplicateOf || input.duplicateOf === requestId) {
       throw new ChangeRequestError("invalid_params", "A duplicate needs duplicateOf naming another request.");
     }
-    const current = await this.store.get(requestId);
-    if (!current) throw new ChangeRequestError("not_found", "No such request.");
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const current = await this.store.get(requestId);
+      if (!current) throw new ChangeRequestError("not_found", "No such request.");
 
-    // Already marked: the same merge sent again finishes it, whatever happened to its
-    // survivor since. A merge into anything else is refused.
-    if (current.status === "duplicate" && current.duplicateOf) {
-      const was = await this.liveSurvivor(current.duplicateOf);
-      const asked = current.duplicateOf === input.duplicateOf ? was : await this.liveSurvivor(input.duplicateOf);
-      if (!was || !asked || was.requestId !== asked.requestId) {
-        throw new ChangeRequestError("terminal_status", "This request is already duplicate.");
-      }
-      return this.finishMerge(current, now);
-    }
-
-    const survivor = await this.resolveSurvivor(input.duplicateOf, requestId);
-    this.checkTransition(current, "duplicate");
-    const claimed = await this.claimDuplicate(survivor.requestId, requestId);
-    let marked: ChangeRequestRecord;
-    try {
-      marked = await this.mutate(requestId, (r) => {
-        this.checkTransition(r, input.status);
-        this.applyTransition(r, input, stageAt, now);
-        r.duplicateOf = survivor.requestId;
-        r.original = outcomeOf(claimed);
-      });
-    } catch (error) {
-      // The same merge sent twice at once: the other one marked it, so finish that one.
-      const latest = await this.store.get(requestId);
-      if (latest?.status === "duplicate" && latest.duplicateOf === survivor.requestId) return this.finishMerge(latest, now);
-      await this.unclaimDuplicate(survivor.requestId, requestId);
-      throw error;
-    }
-    // Merges running at once in a circle (A into B and B into A, or longer) would leave no
-    // survivor: one whose chain comes back to itself undoes its mark. This is checked on the
-    // chain itself, not on the survivor's list, which can hold a claim that never finished.
-    if (!(await this.liveSurvivor(survivor.requestId))) {
-      await this.mutate(requestId, (r) => {
-        if (r.status !== "duplicate" || r.duplicateOf !== survivor.requestId) return;
-        r.status = current.status;
-        r.unread = current.unread;
-        r.updatedAt = now;
-        for (const field of ["message", "resolution", "version", "duplicateOf", "original"] as const) {
-          if (current[field] === undefined) delete r[field];
-          else (r as unknown as Record<string, unknown>)[field] = current[field];
+      // Already marked: the same merge sent again succeeds, even if the survivor has been
+      // merged on since. A merge into anything else is refused.
+      if (current.status === "duplicate" && current.duplicateOf) {
+        const was = await this.liveSurvivor(current.duplicateOf, requestId);
+        const asked = await this.liveSurvivor(input.duplicateOf, requestId);
+        if (!was || !asked || was.requestId !== asked.requestId) {
+          throw new ChangeRequestError("terminal_status", "This request is already duplicate.");
         }
-      });
-      await this.unclaimDuplicate(survivor.requestId, requestId);
-      // Another call may have finished this merge before it was undone.
-      for (let id: string | undefined = survivor.requestId, n = 0; id && n < MAX_CHAIN; n += 1) {
-        await this.pruneDemand(id, [requestId]);
-        const next: ChangeRequestRecord | null = await this.store.get(id);
-        id = next?.status === "duplicate" && next.duplicateOf !== survivor.requestId ? next.duplicateOf : undefined;
+        // Finishes the inbox updates of a first try that stopped partway.
+        await this.notifyDuplicates(requestId, now);
+        return current;
       }
-      throw new ChangeRequestError("invalid_transition", "duplicateOf leads back to this request.");
+
+      this.checkTransition(current, "duplicate");
+      const survivor = await this.resolveSurvivor(input.duplicateOf, requestId);
+      const expected = current.revision;
+      const marked = structuredClone(current);
+      this.applyTransition(marked, input, stageAt, now);
+      marked.duplicateOf = survivor.requestId;
+      // Copies kept before 0.26.0; the links replace them.
+      delete marked.original;
+      delete marked.duplicates;
+      marked.revision = expected + 1;
+
+      const result = this.store.linkDuplicate
+        ? await this.store.linkDuplicate(marked, expected, survivor.requestId)
+        : await this.linkWithoutLock(marked, current);
+      if (result === "linked") {
+        // Requests already merged into this one now lead to a new outcome.
+        await this.notifyDuplicates(requestId, now);
+        await this.emit({ type: "status_changed", requestId, principal: marked.principal, status: marked.status, at: now });
+        return marked;
+      }
+      if (result === "not_found") throw new ChangeRequestError("not_found", "duplicateOf names no request.");
+      // stale, or the survivor was merged or closed meanwhile: read both again.
     }
-    return this.finishMerge(marked, now);
+    throw new Error("The requests kept changing while they were being merged. Try again.");
   }
 
   /**
-   * The last steps of a merge, safe to repeat: every request up the chain from the
-   * request's survivor takes over its demand (distinct principals, never submissions) and
-   * lists it and its own duplicates, so a later change to the live survivor reaches them.
-   * Then the request, and its duplicates, take the live survivor's outcome.
+   * For a store without linkDuplicate(): writes the mark, then checks that the chain
+   * still ends at a request other than this one, and undoes the mark if a merge running
+   * at once made the survivor lead back here. Two such merges can both be refused.
    */
-  private async finishMerge(marked: ChangeRequestRecord, now: string): Promise<ChangeRequestRecord> {
-    // Finish only a merge that still stands and leads to a live survivor: another call may
-    // have undone it, or be about to, because it closed a circle.
-    const record = await this.store.get(marked.requestId);
-    if (!record || record.status !== "duplicate" || !record.duplicateOf || record.duplicateOf !== marked.duplicateOf) {
-      throw new ChangeRequestError("invalid_transition", "The merge was undone: duplicateOf led back to this request.");
-    }
-    if (!(await this.liveSurvivor(record.duplicateOf))) {
-      throw new ChangeRequestError("invalid_transition", "duplicateOf leads back to this request.");
-    }
-    const ids = [record.requestId, ...(record.duplicates ?? [])];
-    const seen = new Set<string>([record.requestId]);
-    let live: ChangeRequestRecord | undefined;
-    for (let id = record.duplicateOf; id && !seen.has(id) && seen.size <= MAX_CHAIN; ) {
-      seen.add(id);
-      const s = await this.mutate(id, (s) => {
-        for (const p of record.demandFrom) if (!s.demandFrom.includes(p)) s.demandFrom.push(p);
-        const missing = ids.filter((d) => d !== s.requestId && !s.duplicates?.includes(d));
-        if (missing.length) s.duplicates = [...(s.duplicates ?? []), ...missing];
-      });
-      if (s.status === "duplicate" && s.duplicateOf) {
-        id = s.duplicateOf;
-        continue;
-      }
-      live = s;
-      break;
-    }
-    // Checked again after the demand went up: a merge undone meanwhile takes it back out.
-    const still = await this.store.get(record.requestId);
-    if (!still || still.status !== "duplicate" || still.duplicateOf !== record.duplicateOf || !(await this.liveSurvivor(record.duplicateOf))) {
-      for (const id of seen) if (id !== record.requestId) await this.pruneDemand(id, ids);
-      throw new ChangeRequestError("invalid_transition", "The merge was undone: duplicateOf led back to this request.");
-    }
-    let result = record;
-    if (live) {
-      const outcome = outcomeOf(live);
-      result = await this.mutate(record.requestId, (r) => {
-        if (r.status !== "duplicate" || JSON.stringify(r.original) === JSON.stringify(outcome)) return;
-        r.original = outcome;
-        r.unread = true;
-        r.updatedAt = now;
-      });
-    }
-    await this.updateDuplicates(result, now);
-    // Sent again when a retry finishes a merge: a listener may get it twice, never not at all.
-    await this.emit({ type: "status_changed", requestId: result.requestId, principal: result.principal, status: result.status, at: now });
-    return result;
+  private async linkWithoutLock(marked: ChangeRequestRecord, current: ChangeRequestRecord): Promise<LinkResult> {
+    if (!(await this.store.update(marked, current.revision))) return "stale";
+    if (await this.liveSurvivor(marked.duplicateOf!, marked.requestId)) return "linked";
+    const undo = structuredClone(current);
+    undo.revision = marked.revision + 1;
+    await this.store.update(undo, marked.revision);
+    throw new ChangeRequestError("invalid_transition", "duplicateOf leads back to this request.");
   }
 
-  /** The open (or shipped) request at the end of a duplicate chain, or null if there is none. */
-  private async liveSurvivor(startId: string): Promise<ChangeRequestRecord | null> {
+  /**
+   * The request at the end of a duplicate chain, or null if the chain is broken, loops,
+   * or passes through avoid.
+   */
+  private async liveSurvivor(startId: string, avoid?: string): Promise<ChangeRequestRecord | null> {
     const seen = new Set<string>();
     for (let id: string | undefined = startId; id && !seen.has(id) && seen.size < MAX_CHAIN; ) {
+      if (id === avoid) return null;
       seen.add(id);
       const r = await this.store.get(id);
       if (!r) return null;
@@ -1165,112 +1122,13 @@ export class ChangeRequestService {
     return null;
   }
 
-  /**
-   * The first step of a merge: the survivor lists the request, checked inside its own
-   * write so it cannot have been merged away or closed meanwhile. Returns the survivor as
-   * written. A listed request that is not (yet) a duplicate is left alone by updateDuplicates.
-   */
-  private async claimDuplicate(survivorId: string, requestId: string): Promise<ChangeRequestRecord> {
-    return this.mutate(survivorId, (s) => {
-      if (s.status === "duplicate" || s.status === "declined" || s.status === "withdrawn") {
-        throw new ChangeRequestError("terminal_status", `duplicateOf names a ${s.status} request.`);
-      }
-      if (!s.duplicates?.includes(requestId)) s.duplicates = [...(s.duplicates ?? []), requestId];
-    });
-  }
-
-  /**
-   * Takes a request off a survivor's list when its mark was refused, unless it has since
-   * become a duplicate of that survivor after all. Best effort: a listed request that is
-   * not a duplicate is left alone by updateDuplicates.
-   */
-  private async unclaimDuplicate(survivorId: string, requestId: string): Promise<void> {
-    try {
-      const latest = await this.store.get(requestId);
-      if (latest?.status === "duplicate" && latest.duplicateOf === survivorId) return;
-      await this.mutate(survivorId, (s) => {
-        if (!s.duplicates?.includes(requestId)) return;
-        s.duplicates = s.duplicates.filter((id) => id !== requestId);
-        if (s.duplicates.length === 0) delete s.duplicates;
-      });
-    } catch {
-      // Left listed.
-    }
-  }
-
-  /**
-   * Gives every request merged into this one its new outcome and an inbox update, so each
-   * duplicate's requester learns what became of the original (SEP section 6).
-   */
-  private async updateDuplicates(record: ChangeRequestRecord, at: string): Promise<void> {
-    const outcome = record.status === "duplicate" ? record.original : outcomeOf(record);
-    if (!outcome) return;
-    for (const id of record.duplicates ?? []) {
-      try {
-        // Only a request whose chain leads here: a listing left from a merge that never
-        // finished must not give another survivor's duplicate this outcome.
-        const listed = await this.store.get(id);
-        if (!listed || listed.status !== "duplicate" || !listed.duplicateOf) continue;
-        if (!(await this.chainReaches(listed.duplicateOf, record.requestId))) continue;
-        await this.mutate(id, (d) => {
-          if (d.status !== "duplicate" || d.duplicateOf !== listed.duplicateOf) return;
-          d.original = outcome;
-          d.unread = true;
-          d.updatedAt = at;
-        });
-      } catch (error) {
-        if (!(error instanceof ChangeRequestError && error.reason === "not_found")) throw error;
-      }
-    }
-  }
-
-  /**
-   * Takes out of a survivor's demand the principals of listed requests that are not, or
-   * no longer, its duplicates, unless the survivor's own requester or one of its real
-   * duplicates has the same principal. Best effort.
-   */
-  private async pruneDemand(id: string, also: string[] = []): Promise<void> {
-    try {
-      const s = await this.store.get(id);
-      const listed = [...new Set([...(s?.duplicates ?? []), ...also])].filter((d) => d !== id);
-      if (!s || !listed.length) return;
-      const keep = new Set<string>([s.principal]);
-      const drop = new Set<string>();
-      for (const d of listed) {
-        const r = await this.store.get(d);
-        if (!r) continue;
-        const real = r.status === "duplicate" && r.duplicateOf !== undefined && (await this.chainReaches(r.duplicateOf, id));
-        (real ? keep : drop).add(r.principal);
-      }
-      const gone = [...drop].filter((p) => !keep.has(p));
-      if (!gone.length) return;
-      await this.mutate(id, (x) => {
-        x.demandFrom = x.demandFrom.filter((p) => !gone.includes(p));
-      });
-    } catch {
-      // Left as it was.
-    }
-  }
-
-  /** True when following duplicateOf from startId reaches targetId. */
-  private async chainReaches(startId: string, targetId: string): Promise<boolean> {
-    const seen = new Set<string>();
-    for (let id: string | undefined = startId; id && !seen.has(id) && seen.size < MAX_CHAIN; ) {
-      if (id === targetId) return true;
-      seen.add(id);
-      const r = await this.store.get(id);
-      id = r?.status === "duplicate" ? r.duplicateOf : undefined;
-    }
-    return false;
-  }
-
   /** Follows duplicateOf to the open (or shipped) request that will carry the demand. */
   private async resolveSurvivor(startId: string, requestId: string): Promise<ChangeRequestRecord> {
     let id = startId;
     const seen = new Set<string>();
     for (let hops = 0; hops < MAX_CHAIN && !seen.has(id); hops += 1) {
       seen.add(id);
-      if (id === requestId) throw new ChangeRequestError("invalid_params", "A request cannot be a duplicate of itself.");
+      if (id === requestId) throw new ChangeRequestError("invalid_transition", "duplicateOf leads back to this request.");
       const survivor = await this.store.get(id);
       if (!survivor) throw new ChangeRequestError("not_found", "duplicateOf names no request.");
       if (survivor.status === "duplicate" && survivor.duplicateOf) {
@@ -1283,6 +1141,113 @@ export class ChangeRequestService {
       return survivor;
     }
     throw new ChangeRequestError("invalid_params", "duplicateOf leads through a loop or too many duplicates.");
+  }
+
+  /**
+   * Every request merged into one of roots, directly or through a chain, by root. Stops
+   * at MAX_TREE requests in all, and never follows a loop.
+   */
+  private async mergedInto(roots: string[]): Promise<Map<string, DuplicateLink[]>> {
+    const byRoot = new Map<string, DuplicateLink[]>(roots.map((id) => [id, []]));
+    const rootOf = new Map<string, string>(roots.map((id) => [id, id]));
+    let frontier = [...new Set(roots)];
+    let total = 0;
+    while (frontier.length > 0 && total < MAX_TREE) {
+      const next: string[] = [];
+      for (const link of await this.findDuplicatesOf(frontier)) {
+        if (rootOf.has(link.requestId)) continue;
+        const root = rootOf.get(link.duplicateOf);
+        if (root === undefined) continue;
+        rootOf.set(link.requestId, root);
+        byRoot.get(root)!.push(link);
+        next.push(link.requestId);
+        if (++total >= MAX_TREE) break;
+      }
+      frontier = next;
+    }
+    return byRoot;
+  }
+
+  /** One hop of links, from the store's index or, without one, by paging through every request. */
+  private async findDuplicatesOf(ids: string[]): Promise<DuplicateLink[]> {
+    if (ids.length === 0) return [];
+    if (this.store.duplicatesOf) {
+      const found: DuplicateLink[] = [];
+      for (let i = 0; i < ids.length; i += 100) found.push(...(await this.store.duplicatesOf(ids.slice(i, i + 100))));
+      return found;
+    }
+    const wanted = new Set(ids);
+    const found: DuplicateLink[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await this.store.list(null, { status: ["duplicate"], order: "created", limit: MAX_PAGE_SIZE, ...(cursor ? { cursor } : {}) });
+      for (const r of page.items) {
+        if (r.duplicateOf && wanted.has(r.duplicateOf)) found.push({ requestId: r.requestId, principal: r.principal, duplicateOf: r.duplicateOf });
+      }
+      cursor = page.nextCursor;
+    } while (cursor);
+    return found;
+  }
+
+  /**
+   * Gives every request merged into this one, directly or through a chain, an inbox
+   * update, so each duplicate's requester learns that the original's outcome changed
+   * (SEP section 6). The outcome itself is read from the original, so a write missed
+   * here can delay a notice but never show a wrong status.
+   */
+  private async notifyDuplicates(requestId: string, at: string): Promise<void> {
+    const merged = (await this.mergedInto([requestId])).get(requestId) ?? [];
+    for (const link of merged) {
+      try {
+        await this.mutate(link.requestId, (d) => {
+          if (d.status !== "duplicate" || d.duplicateOf !== link.duplicateOf) return;
+          d.unread = true;
+          d.updatedAt = at;
+        });
+      } catch (error) {
+        if (!(error instanceof ChangeRequestError && error.reason === "not_found")) throw error;
+      }
+    }
+  }
+
+  /**
+   * Merges left broken by versions before 0.26.0, for the operator to repair by hand:
+   * duplicates whose chain comes back to itself (circles, listed once each) and duplicates
+   * whose chain leads to a request that does not exist. Pages through every request.
+   */
+  async findBrokenMerges(): Promise<{ circles: string[][]; dangling: string[] }> {
+    const next = new Map<string, string | undefined>();
+    const exists = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const page = await this.store.list(null, { order: "created", limit: MAX_PAGE_SIZE, ...(cursor ? { cursor } : {}) });
+      for (const r of page.items) {
+        exists.add(r.requestId);
+        if (r.status === "duplicate") next.set(r.requestId, r.duplicateOf);
+      }
+      cursor = page.nextCursor;
+    } while (cursor);
+    const circles: string[][] = [];
+    const dangling: string[] = [];
+    const inCircle = new Set<string>();
+    for (const start of next.keys()) {
+      const path: string[] = [];
+      const onPath = new Map<string, number>();
+      let id: string | undefined = start;
+      while (id !== undefined && next.has(id) && !onPath.has(id) && !inCircle.has(id)) {
+        onPath.set(id, path.length);
+        path.push(id);
+        id = next.get(id);
+      }
+      if (id !== undefined && onPath.has(id)) {
+        const circle = path.slice(onPath.get(id));
+        circle.forEach((c) => inCircle.add(c));
+        circles.push(circle);
+      } else if (id === undefined || !exists.has(id)) {
+        dangling.push(start);
+      }
+    }
+    return { circles, dangling };
   }
 
   private async markSeen(records: ChangeRequestRecord[]): Promise<void> {
@@ -1300,7 +1265,35 @@ export class ChangeRequestService {
    * The status object. With submitted, as get returns it, it also carries the request as
    * the requester filed it and the times of its stages (SEP section 6).
    */
-  private toStatus(record: ChangeRequestRecord, options: { submitted?: boolean } = {}): StatusObject {
+  private async toStatus(record: ChangeRequestRecord, options: { submitted?: boolean } = {}): Promise<StatusObject> {
+    return (await this.toStatuses([record], options))[0]!;
+  }
+
+  /**
+   * Status objects for several records at once. Demand is the number of distinct
+   * principals among a request and every request merged into it, directly or through a
+   * chain. A duplicate's original is the outcome of the request at the end of its chain,
+   * read now.
+   */
+  private async toStatuses(records: ChangeRequestRecord[], options: { submitted?: boolean } = {}): Promise<StatusObject[]> {
+    const merged = await this.mergedInto(records.map((r) => r.requestId));
+    const survivors = new Map<string, ChangeRequestRecord | null>();
+    const result: StatusObject[] = [];
+    for (const record of records) {
+      const principals = new Set([record.principal, ...(merged.get(record.requestId) ?? []).map((l) => l.principal)]);
+      let original: OriginalOutcome | undefined;
+      if (record.status === "duplicate" && record.duplicateOf) {
+        const key = `${record.duplicateOf}\u0000${record.requestId}`;
+        if (!survivors.has(key)) survivors.set(key, await this.liveSurvivor(record.duplicateOf, record.requestId));
+        const survivor = survivors.get(key);
+        if (survivor) original = outcomeOf(survivor);
+      }
+      result.push(this.buildStatus(record, options, principals.size, original));
+    }
+    return result;
+  }
+
+  private buildStatus(record: ChangeRequestRecord, options: { submitted?: boolean }, demand: number, original: OriginalOutcome | undefined): StatusObject {
     const status: StatusObject = {
       requestId: record.requestId,
       title: record.title,
@@ -1309,12 +1302,12 @@ export class ChangeRequestService {
       origin: record.origin,
       about: record.about,
       updatedAt: record.updatedAt,
-      demand: record.demandFrom.length,
+      demand,
     };
     if (record.message !== undefined) status.message = record.message;
     if (record.resolution) status.resolution = record.resolution;
     if (record.duplicateOf) status.duplicateOf = record.duplicateOf;
-    if (record.original) status.original = { ...record.original };
+    if (original) status.original = original;
     if (record.version) status.version = record.version;
     // While a shipped request waits for its requester's check, carry what the requester
     // asked for, so any later session of that principal can retry the call (SEP section 6).

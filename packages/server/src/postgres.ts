@@ -3,7 +3,16 @@
  * tables in migrations/postgres.sql. It is driver-agnostic: pass a function that runs
  * one parameterized query and returns its rows.
  */
-import { DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, decodeListCursor, encodeListCursor, type ChangeFeedStore, type ChangeRequestStore } from "./store.js";
+import {
+  DEFAULT_PAGE_SIZE,
+  MAX_PAGE_SIZE,
+  decodeListCursor,
+  encodeListCursor,
+  type ChangeFeedStore,
+  type ChangeRequestStore,
+  type DuplicateLink,
+  type LinkResult,
+} from "./store.js";
 import type { ChangeRecord, ChangeRequestRecord, FeedReader, Gap, ListQuery, Page } from "./types.js";
 
 /**
@@ -32,6 +41,31 @@ function parse<T>(value: unknown): T {
   return parsed as T;
 }
 
+/** The duplicate_of column: set only on a request marked duplicate. */
+export function duplicateOf(record: ChangeRequestRecord): string | null {
+  return record.status === "duplicate" && record.duplicateOf ? record.duplicateOf : null;
+}
+
+/** What acr_link_duplicate() returned; anything else is an error. */
+export function linkResult(value: unknown): LinkResult {
+  if (value === "linked" || value === "stale" || value === "survivor_closed" || value === "not_found") return value;
+  throw new Error(`acr_link_duplicate returned ${JSON.stringify(value)}.`);
+}
+
+/**
+ * Rethrows an error from a database that has not had the 0.26.0 part of
+ * migrations/postgres.sql, with what to do about it.
+ */
+export function migrationHint(error: unknown): never {
+  const text = String((error as { message?: unknown })?.message ?? error);
+  if (/duplicate_of|acr_link_duplicate/.test(text)) {
+    throw new Error(`Run migrations/postgres.sql again: server 0.26.0 needs its duplicate_of column and acr_link_duplicate function. (${text})`, {
+      cause: error,
+    });
+  }
+  throw error;
+}
+
 export class PostgresStore implements ChangeRequestStore, ChangeFeedStore {
   private readonly query: PgQuery;
 
@@ -43,8 +77,8 @@ export class PostgresStore implements ChangeRequestStore, ChangeFeedStore {
   async insert(record: ChangeRequestRecord): Promise<void> {
     await this.query(
       `insert into acr_change_requests
-         (request_id, principal, idempotency_key, status, about, unread, revision, created_at, updated_at, record)
-       values ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz, $9::timestamptz, $10::text::jsonb)`,
+         (request_id, principal, idempotency_key, status, about, unread, revision, created_at, updated_at, record, duplicate_of)
+       values ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz, $9::timestamptz, $10::text::jsonb, $11)`,
       [
         record.requestId,
         record.principal,
@@ -56,14 +90,16 @@ export class PostgresStore implements ChangeRequestStore, ChangeFeedStore {
         iso(record.createdAt),
         iso(record.updatedAt),
         JSON.stringify(record),
+        duplicateOf(record),
       ],
-    );
+    ).catch(migrationHint);
   }
 
   async update(record: ChangeRequestRecord, expectedRevision: number): Promise<boolean> {
     const changed = await this.query(
       `update acr_change_requests
-          set status = $1, about = $2, unread = $3, revision = $4, updated_at = $5::timestamptz, record = $6::text::jsonb
+          set status = $1, about = $2, unread = $3, revision = $4, updated_at = $5::timestamptz, record = $6::text::jsonb,
+              duplicate_of = $9
         where request_id = $7 and revision = $8
         returning request_id`,
       [
@@ -75,8 +111,9 @@ export class PostgresStore implements ChangeRequestStore, ChangeFeedStore {
         JSON.stringify(record),
         record.requestId,
         expectedRevision,
+        duplicateOf(record),
       ],
-    );
+    ).catch(migrationHint);
     if (changed.length === 1) return true;
     const exists = await this.query("select 1 as found from acr_change_requests where request_id = $1", [record.requestId]);
     if (exists.length === 0) throw new Error("requestId not found");
@@ -196,11 +233,32 @@ export class PostgresStore implements ChangeRequestStore, ChangeFeedStore {
     }));
   }
 
+  /** Calls acr_link_duplicate() from migrations/postgres.sql, which locks both rows. */
+  async linkDuplicate(record: ChangeRequestRecord, expectedRevision: number, survivorId: string): Promise<LinkResult> {
+    const rows = await this.query(
+      "select acr_link_duplicate($1, $2, $3, $4, $5, $6::timestamptz, $7, $8) as result",
+      [record.requestId, expectedRevision, survivorId, record.revision, record.unread, iso(record.updatedAt), record.about, JSON.stringify(record)],
+    ).catch(migrationHint);
+    return linkResult(rows[0]?.result);
+  }
+
+  async duplicatesOf(ids: string[]): Promise<DuplicateLink[]> {
+    if (ids.length === 0) return [];
+    const rows = await this.query(
+      `select request_id, principal, duplicate_of from acr_change_requests
+        where status = 'duplicate' and duplicate_of in (${ids.map((_, i) => `$${i + 1}`).join(", ")})`,
+      ids,
+    ).catch(migrationHint);
+    return rows.map((r) => ({ requestId: String(r.request_id), principal: String(r.principal), duplicateOf: String(r.duplicate_of) }));
+  }
+
   async ping(): Promise<void> {
     // Every table the store uses, so missing feed tables or grants show up in health.
     for (const table of ["acr_change_requests", "acr_gaps", "acr_change_feed", "acr_change_feed_readers"]) {
       await this.query(`select 1 as ok from ${table} limit 0`, []);
     }
+    // And the 0.26.0 part of the migration.
+    await this.query("select duplicate_of from acr_change_requests limit 0", []).catch(migrationHint);
   }
 
   async appendChange(change: Omit<ChangeRecord, "seq">): Promise<ChangeRecord> {

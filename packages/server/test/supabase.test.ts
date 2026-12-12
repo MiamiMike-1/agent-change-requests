@@ -23,6 +23,19 @@ function fakeSupabase(db: PGlite, maxRows = 1000): SupabaseLike {
     );
 
   return {
+    // Named arguments, as PostgREST passes them.
+    async rpc(fn: string, args: Record<string, unknown>): Promise<SupabaseResult> {
+      try {
+        const names = Object.keys(args);
+        const found = await db.query<Row>(
+          `select ${fn}(${names.map((k, i) => `${k} => $${i + 1}`).join(", ")}) as result`,
+          names.map((k) => args[k]),
+        );
+        return { data: found.rows[0]?.result ?? null, error: null };
+      } catch (error) {
+        return { data: null, error: { message: (error as Error).message } };
+      }
+    },
     from(table: string) {
       const start = (verb: "select" | "insert" | "update" | "upsert", row?: Row, conflict?: string): SupabaseQuery => {
         const where: string[] = [];

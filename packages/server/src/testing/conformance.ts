@@ -100,6 +100,58 @@ export function runStoreConformance(t: TestApi, makeStore: () => ChangeRequestSt
       await assert.rejects(store.insertWithinCap(sampleRecord({ requestId: "crq_dup", idempotencyKey: "kl" }), "2027-01-01T00:00:00.000Z", 5));
     });
 
+    t.it("links a duplicate only to an open request, at the expected revision, when the store offers it", async () => {
+      const store = await makeStore();
+      if (typeof store.linkDuplicate !== "function") return;
+      const a = sampleRecord({ requestId: "crq_a", idempotencyKey: "ka", principal: "user_a" });
+      const b = sampleRecord({ requestId: "crq_b", idempotencyKey: "kb", principal: "user_b" });
+      const c = sampleRecord({ requestId: "crq_c", idempotencyKey: "kc", principal: "user_c", status: "declined" });
+      for (const r of [a, b, c]) await store.insert(r);
+      const mark = (r: ChangeRequestRecord, to: string): ChangeRequestRecord => ({
+        ...r,
+        status: "duplicate",
+        duplicateOf: to,
+        unread: true,
+        revision: r.revision + 1,
+        updatedAt: "2026-01-06T00:00:00.000Z",
+      });
+      assert.equal(await store.linkDuplicate(mark(a, "crq_c"), 1, "crq_c"), "survivor_closed");
+      assert.equal(await store.linkDuplicate(mark(a, "crq_missing"), 1, "crq_missing"), "not_found");
+      assert.equal(await store.linkDuplicate(mark(a, "crq_b"), 7, "crq_b"), "stale");
+      assert.equal((await store.get("crq_a"))?.status, "received");
+      assert.equal(await store.linkDuplicate(mark(a, "crq_b"), 1, "crq_b"), "linked");
+      assert.deepEqual(await store.get("crq_a"), mark(a, "crq_b"));
+      // B into A now finds A a duplicate: no circle.
+      assert.equal(await store.linkDuplicate(mark(b, "crq_a"), 1, "crq_a"), "survivor_closed");
+      assert.equal((await store.get("crq_b"))?.status, "received");
+      // Opposite links at once: at most one goes through.
+      const d = sampleRecord({ requestId: "crq_d", idempotencyKey: "kd", principal: "user_d" });
+      const e = sampleRecord({ requestId: "crq_e", idempotencyKey: "ke", principal: "user_e" });
+      await store.insert(d);
+      await store.insert(e);
+      const both = await Promise.all([store.linkDuplicate(mark(d, "crq_e"), 1, "crq_e"), store.linkDuplicate(mark(e, "crq_d"), 1, "crq_d")]);
+      assert.equal(both.filter((x) => x === "linked").length, 1);
+    });
+
+    t.it("finds the duplicates of given requests, when the store offers it", async () => {
+      const store = await makeStore();
+      if (typeof store.duplicatesOf !== "function") return;
+      await store.insert(sampleRecord({ requestId: "crq_s", idempotencyKey: "ks", principal: "user_s" }));
+      await store.insert(sampleRecord({ requestId: "crq_1", idempotencyKey: "k1", principal: "user_1", status: "duplicate", duplicateOf: "crq_s" }));
+      const two = sampleRecord({ requestId: "crq_2", idempotencyKey: "k2", principal: "user_2" });
+      await store.insert(two);
+      assert.equal(await store.update({ ...two, status: "duplicate", duplicateOf: "crq_s", revision: 2 }, 1), true);
+      await store.insert(sampleRecord({ requestId: "crq_3", idempotencyKey: "k3", principal: "user_3", status: "duplicate", duplicateOf: "crq_1" }));
+      // A record that names duplicateOf without being a duplicate does not count.
+      await store.insert(sampleRecord({ requestId: "crq_4", idempotencyKey: "k4", principal: "user_4", duplicateOf: "crq_s" }));
+      const found = (await store.duplicatesOf(["crq_s", "crq_none"])).sort((x, y) => (x.requestId < y.requestId ? -1 : 1));
+      assert.deepEqual(found, [
+        { requestId: "crq_1", principal: "user_1", duplicateOf: "crq_s" },
+        { requestId: "crq_2", principal: "user_2", duplicateOf: "crq_s" },
+      ]);
+      assert.deepEqual(await store.duplicatesOf([]), []);
+    });
+
     t.it("updates a record in place when the revision matches", async () => {
       const store = await makeStore();
       await store.insert(sampleRecord());

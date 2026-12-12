@@ -1,6 +1,6 @@
 # @agent-change-requests/server
 
-Server side of the [Agent Change Requests extension](../../SEP-0000-agent-change-requests.md): agents tell your MCP server what is broken or missing, and your server answers back when the fix ships.
+Server side of [Agent Change Requests](../../SEP-0000-agent-change-requests.md), a community MCP extension (identifier `org.agentchangerequests/change-requests`): agents tell your MCP server what is broken or missing, and your server answers back when the fix ships.
 
 It handles the parts every server needs the same way:
 

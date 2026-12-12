@@ -1,5 +1,14 @@
 # Changelog
 
+## Status events: one listener, no shared credentials (December 12, 2026)
+
+**Server package 0.28.1**
+
+No change to the SEP or to `SPEC_VERSION`.
+
+- With `publishEvent`, `installChangeRequests()` subscribes once per service and publisher, however many servers install it. Before, the fetch handler, which builds a server for every request, added a listener on every POST, so one status change was published once per request served and listeners grew without bound. The listener is removed when the last server that installed it closes.
+- Status events are no longer published for credentials marked shared by `isSharedCredential`, as for anonymous requests: a host routing events by principal would have shown one user's request to everyone using that credential, although `get` and `list` are closed to it.
+
 ## Anonymous keys and retention terms (December 12, 2026)
 
 **Server package 0.28.0, SEP revision 2026.12.12.2**

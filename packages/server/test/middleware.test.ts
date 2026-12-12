@@ -360,3 +360,29 @@ describe("retention terms warning, repeated installs", () => {
     await new Promise((r) => setTimeout(r, 0));
   });
 });
+
+describe("status events", () => {
+  it("publishes nothing for a shared credential, and stops when the server closes", async () => {
+    const { ChangeRequestService } = await import("../src/service.js");
+    const { MemoryStore } = await import("../src/store.js");
+    const service = new ChangeRequestService({ store: new MemoryStore(), isSharedCredential: (p) => p === "team_key" });
+    const events: { principal: string }[] = [];
+    const server = new McpServer({ name: "app", version: "1.0.0" });
+    installChangeRequests(server, { appName: "App", extensionId: "com.example/change-requests", getPrincipal: () => "user_a", service, publishEvent: (e) => void events.push(e) });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "agent", version: "1.0.0" });
+    await Promise.all([server.connect(a), client.connect(b)]);
+    const shared = await service.submit("team_key", request({ idempotencyKey: "team-6f1e2d3c4b5a69788796a5b4c3d2e1f0" }));
+    await service.transition(shared.requestId, { status: "declined", message: "No." });
+    const mine = await service.submit("user_a", request());
+    await service.transition(mine.requestId, { status: "declined", message: "No." });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(events.map((e) => e.principal)).toEqual(["user_a"]);
+    await client.close();
+    await server.close();
+    const later = await service.submit("user_a", request());
+    await service.transition(later.requestId, { status: "declined", message: "No." });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(events).toHaveLength(1);
+  });
+});

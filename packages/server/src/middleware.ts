@@ -19,7 +19,7 @@ import { z } from "zod";
 import { isChangeRequestError } from "./errors.js";
 import { registerChangeRequestTools, withUpdateNotice, type CallInfo, type McpAdapterOptions } from "./mcp.js";
 import { advertisedIds, noticeMeta, underEach } from "./notice.js";
-import { ANONYMOUS_PRINCIPAL, ChangeRequestService, type ServiceOptions } from "./service.js";
+import { ChangeRequestService, type ServiceOptions } from "./service.js";
 import { SqliteStore } from "./sqlite.js";
 import type { ChangeRequestStore } from "./store.js";
 import { SPEC_VERSION, STATUSES, type Kind, type StatusObject } from "./types.js";
@@ -180,6 +180,9 @@ const paramsSchema = z.record(z.string(), z.unknown()).optional();
 const requestSchema = <M extends string>(method: M) => z.object({ method: z.literal(method), params: paramsSchema });
 
 const warnedStores = new WeakSet<object>();
+
+type Publisher = NonNullable<ChangeRequestsOptions["publishEvent"]>;
+const publishers = new WeakMap<ChangeRequestService, Map<Publisher, { servers: number; unsubscribe: () => void }>>();
 
 /** Gives a setup warning. A failing onWarning, sync or async, never breaks the install. */
 function warn(onWarning: ((message: string) => unknown) | undefined, code: string, message: string): void {
@@ -346,18 +349,45 @@ export function installChangeRequests(server: McpServer, options: ChangeRequests
 
   if (options.publishEvent) {
     const publish = options.publishEvent;
-    service.subscribe(async (event) => {
-      if (event.type !== "status_changed" && event.type !== "withdrawn") return;
-      // Anonymous requests have no principal to deliver to (SEP section 7).
-      if (event.principal === ANONYMOUS_PRINCIPAL) return;
-      await publish({
-        type: CHANGE_REQUEST_UPDATED,
-        principal: event.principal,
-        requestId: event.requestId,
-        payload: await service.statusOf(event.requestId),
-        at: event.at,
+    // One listener per service and publisher, however many servers install it: the fetch
+    // handler builds a server for every request. It is removed when the last server that
+    // installed it closes.
+    let forService = publishers.get(service);
+    if (!forService) publishers.set(service, (forService = new Map()));
+    const shared = forService;
+    let entry = shared.get(publish);
+    if (!entry) {
+      const unsubscribe = service.subscribe(async (event) => {
+        if (event.type !== "status_changed" && event.type !== "withdrawn") return;
+        // Anonymous requests have no principal to deliver to, and a shared credential's
+        // users must not see each other's requests (SEP section 7), as with the inbox.
+        if (!service.hasInbox(event.principal)) return;
+        await publish({
+          type: CHANGE_REQUEST_UPDATED,
+          principal: event.principal,
+          requestId: event.requestId,
+          payload: await service.statusOf(event.requestId),
+          at: event.at,
+        });
       });
-    });
+      entry = { servers: 0, unsubscribe };
+      shared.set(publish, entry);
+    }
+    const subscription = entry;
+    subscription.servers += 1;
+    let released = false;
+    const previousClose = low.onclose;
+    low.onclose = () => {
+      if (!released) {
+        released = true;
+        subscription.servers -= 1;
+        if (subscription.servers === 0) {
+          subscription.unsubscribe();
+          shared.delete(publish);
+        }
+      }
+      previousClose?.();
+    };
   }
 
   // ---- Tools for clients without the extension ----------------------------

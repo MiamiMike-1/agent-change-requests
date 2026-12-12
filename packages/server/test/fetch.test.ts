@@ -156,3 +156,15 @@ describe("changeRequestsFetchHandler", () => {
     expect((await post(handler, ping, { "x-forwarded-for": "203.0.113.9" })).status).toBe(200);
   });
 });
+
+describe("status events through the fetch handler", () => {
+  it("publishes one event per change however many requests the handler served", async () => {
+    const events: unknown[] = [];
+    const { handler, service } = endpoint({ anonymous: false, getPrincipal: () => "user_a", publishEvent: (e: unknown) => void events.push(e) });
+    for (let id = 1; id <= 3; id += 1) await post(handler, { jsonrpc: "2.0", id, method: "server/discover", params: {} }, { "mcp-protocol-version": "2025-11-25" });
+    const filed = await service.submit("user_a", { kind: "friction", title: "t", description: "d", idempotencyKey: "k-events", target: { type: "extension", name: EXT } });
+    await service.transition(filed.requestId, { status: "declined", message: "Not now." });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(events).toHaveLength(1);
+  });
+});

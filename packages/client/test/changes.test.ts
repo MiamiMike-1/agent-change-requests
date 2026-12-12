@@ -43,8 +43,15 @@ describe("ChangesFeed", () => {
 
     await service.publishChange({ version: "1.2.0", type: "removed", summary: "export_csv is gone." });
     const second = await feed.check();
-    expect(second.changes.map((c) => c.version)).toEqual(["1.2.0"]);
+    expect(second.changes.map((c) => c.version)).toEqual(["1.2.0", "1.1.0", "1.1.0"]);
+    expect(second.notable.map((c) => c.version)).toEqual(["1.2.0"]);
     expect(seen.map((e) => e.type)).toEqual(["deprecated", "removed"]);
+
+    // A deprecation published under a version already seen is still read, once.
+    await service.publishChange({ version: "1.2.0", type: "deprecated", summary: "list_invoices drops the csv flag." });
+    expect((await feed.check()).notable.map((c) => c.summary)).toEqual(["list_invoices drops the csv flag."]);
+    expect((await feed.check()).notable).toEqual([]);
+    expect(seen).toHaveLength(3);
   });
 
   it("surfaces only entries about the targets the client uses", async () => {

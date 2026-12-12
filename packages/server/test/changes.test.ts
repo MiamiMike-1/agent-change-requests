@@ -124,7 +124,14 @@ describe("changes feed (SEP section 12)", () => {
     expect(await service.notices("user_a")).toEqual({ updates: 0, unconfirmed: 0, changes: 2 });
     expect(await service.pendingChanges(null)).toBe(0);
 
+    // A read whose filter leaves them out does not count as reading them.
     await service.changes("user_a", { sinceVersion: "1.1.0" });
+    expect(await service.pendingChanges("user_a")).toBe(2);
+    // Nor does a page that stops before them.
+    await service.publishChange({ version: "1.2.0", type: "added", summary: "Newer." });
+    await service.changes("user_a", { limit: 1 });
+    expect(await service.pendingChanges("user_a")).toBe(2);
+    await service.changes("user_a");
     expect(await service.pendingChanges("user_a")).toBe(0);
   });
 
@@ -151,6 +158,16 @@ describe("changes feed (SEP section 12)", () => {
     expect(service.changesEnabled).toBe(false);
     expect(await reason(service.changes(null))).toBe("invalid_params");
     expect(await service.pendingChanges("user_a")).toBe(0);
+  });
+
+  it("works out currentVersion from the entries the caller may see", async () => {
+    const { service } = makeService();
+    const a = await service.submit("user_a", request());
+    await service.publishChange({ version: "1.0.0", type: "added", summary: "public" });
+    await service.publishChange({ version: "2.0.0", type: "fixed", summary: "for a only", availability: "requester", changeRequestIds: [a.requestId] });
+    expect((await service.changes(null)).currentVersion).toBe("1.0.0");
+    expect((await service.changes("user_b")).currentVersion).toBe("1.0.0");
+    expect((await service.changes("user_a")).currentVersion).toBe("2.0.0");
   });
 
   it("defaults currentVersion to the newest version in the feed", async () => {

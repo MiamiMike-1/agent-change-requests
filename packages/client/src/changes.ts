@@ -1,7 +1,7 @@
 /**
  * Client support for the changes feed (SEP section 12).
  *
- * - Reads changeRequests/changes from the version this client last saw.
+ * - Reads the whole of changeRequests/changes and keeps what it has not recorded yet.
  * - Records breaking and deprecated entries where a later session will find them, and
  *   hands them to onChange so the client can tell the user. Additions and fixes are kept
  *   out of that path, so they never interrupt.
@@ -22,7 +22,7 @@ const CLIENT_CAPABILITIES_META_KEY = "io.modelcontextprotocol/clientCapabilities
 export const CHANGES_NOTICE_LINE = /\b(\d+) changes? may affect your use of this server\b/;
 
 export interface ChangesLedgerData {
-  /** currentVersion at the last check. The next check asks for what came after it. */
+  /** currentVersion at the last check. Kept for reference: a check reads the whole feed, since an entry can be published under a version already seen. */
   lastVersion?: string;
   /** Breaking and deprecated entries seen so far, newest first. */
   notices: ChangeEntry[];
@@ -153,9 +153,9 @@ export interface ChangesFeedOptions {
 
 export interface ChangesCheck {
   currentVersion: string;
-  /** Everything after the last version this client saw. */
+  /** Every entry in the feed, newest first (before 0.9.0: only those after the last version seen). */
   changes: ChangeEntry[];
-  /** Of those, the breaking and deprecated entries that affect this client's targets. */
+  /** Of those, the breaking and deprecated entries that affect this client's targets and were not recorded before. */
   notable: ChangeEntry[];
   /** Set when the ledger could not record this check; the next check reads the same range again. */
   notRecorded?: Error;
@@ -214,8 +214,10 @@ export class ChangesFeed {
   }
 
   /**
-   * Reads everything after the last version this client saw, records the notable
-   * entries in the ledger, calls onChange for each, and moves lastVersion forward.
+   * Reads the whole feed, records the notable entries not recorded before in the ledger,
+   * calls onChange for each, and saves currentVersion as lastVersion. It reads every
+   * page with no filter, because a deprecation can be published under a version this
+   * client already saw, and the server counts an entry as read only once it is delivered.
    */
   async check(): Promise<ChangesCheck> {
     const before = this.ledger.load();
@@ -223,7 +225,7 @@ export class ChangesFeed {
     let currentVersion = before.lastVersion ?? "";
     let cursor: string | undefined;
     do {
-      const query: ChangesQuery = before.lastVersion ? { sinceVersion: before.lastVersion } : {};
+      const query: ChangesQuery = {};
       if (cursor) query.cursor = cursor;
       const page = await this.read(query);
       changes.push(...page.changes);

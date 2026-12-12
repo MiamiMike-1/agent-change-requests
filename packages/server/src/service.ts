@@ -657,25 +657,40 @@ export class ChangeRequestService {
     // Shared credentials and anonymous callers see only what everyone sees.
     const who = this.hasInbox(principal) ? principal : null;
     const all = await this.feed.listChanges();
+    const visible = all.filter((c) => this.visibleTo(c, who));
     const sinceMs = query.since !== undefined ? Date.parse(query.since) : undefined;
-    const matching = all
-      .filter((c) => this.visibleTo(c, who))
+    const matching = visible
       .filter((c) => query.sinceVersion === undefined || this.compare(c.version, query.sinceVersion) > 0)
       .filter((c) => sinceMs === undefined || Date.parse(c.publishedAt) > sinceMs)
       .sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt) || b.seq - a.seq);
 
     const limit = Math.min(Math.max(query.limit ?? DEFAULT_PAGE_SIZE, 1), MAX_PAGE_SIZE);
     const offset = decodeCursor(query.cursor);
+    const delivered = matching.slice(offset, offset + limit);
     const page: ChangesPage = {
-      currentVersion: this.currentVersion(all),
-      changes: matching.slice(offset, offset + limit).map((c) => this.toEntry(c, who)),
+      // Worked out from what this caller may see, so a version released only to another
+      // requester is not revealed, and a client using it as a cutoff misses nothing.
+      currentVersion: this.currentVersion(visible),
+      changes: delivered.map((c) => this.toEntry(c, who)),
     };
     if (offset + limit < matching.length) page.nextCursor = encodeCursor(offset + limit);
 
     if (who) {
-      const newest = all[0]?.seq ?? 0;
-      const reader = (await this.feed.getReader(who)) ?? { principal: who, seenSeq: 0, muted: false };
-      if (newest > reader.seenSeq) await this.feed.putReader({ ...reader, seenSeq: newest });
+      // Only what this read delivered counts as read: the reader moves past entries it was
+      // given, and past entries it may not see, up to the first one a filter or a page
+      // boundary held back.
+      const existing = await this.feed.getReader(who);
+      // First contact: everything already published counts as read, as in pendingChanges.
+      const reader = existing ?? { principal: who, seenSeq: all[0]?.seq ?? 0, muted: false };
+      if (!existing) await this.feed.putReader(reader);
+      const given = new Set(delivered.map((c) => c.seq));
+      let seen = reader.seenSeq;
+      for (const c of [...all].sort((a, b) => a.seq - b.seq)) {
+        if (c.seq <= reader.seenSeq) continue;
+        if (this.visibleTo(c, who) && !given.has(c.seq)) break;
+        seen = c.seq;
+      }
+      if (seen > reader.seenSeq) await this.feed.putReader({ ...reader, seenSeq: seen });
     }
     return page;
   }

@@ -1,5 +1,18 @@
 # Changelog
 
+## Changes feed read state (December 12, 2026)
+
+**Server package 0.27.0, client package 0.9.0, SEP revision 2026.12.12.1**
+
+- SEP section 12: `currentVersion` must not reveal a version that only changes hidden from the caller carry, and for the changes notice an entry counts as read only once the feed has returned it to the principal. `SPEC_VERSION` is `2026.12.12.1`. No method or field changes.
+- Server: `changes()` works out the default `currentVersion` from the entries the caller may see, so a requester-only release no longer shows up as another caller's current version. It moves the reader's place only over entries the read returned (and entries the caller may not see), up to the first one a `sinceVersion`, `since` or page boundary held back. Before, any read marked the whole feed read, so a filtered read could clear a deprecation the caller never got. A principal's first read still counts everything already published as read.
+- Client: `ChangesFeed.check()` reads the whole feed, every page, with no `sinceVersion`, and records each notable entry it has not recorded before. Before, it asked only for versions after the last `currentVersion`, so a deprecation published under a version already seen was never read. `ChangesCheck.changes` is now every entry in the feed; `notable` is still only the new ones.
+
+**Upgrading**
+
+- Clients before 0.9.0 read the feed with `sinceVersion`. On a server at 0.27.0, an entry published under a version they already saw stays unread, so the changes notice keeps announcing it until the client upgrades or reads the feed without a filter (for example through `whats_new` with no arguments).
+- The maintainers' endpoint publishes the new revision on its changes feed.
+
 ## Duplicate merges that cannot form a circle (December 12, 2026)
 
 **Server package 0.26.0**

@@ -61,6 +61,12 @@ export const SPEC_TOOL_NAMES: readonly string[] = EXTENSION_TOOL_NAMES.filter((n
  */
 export const ANONYMOUS_PRINCIPAL = "acr:anonymous";
 
+/**
+ * How far a duplicate chain is followed. Chains grow one step each time a survivor is
+ * merged on, so they stay short in practice; this only stops a loop left in the data.
+ */
+const MAX_CHAIN = 1000;
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export interface ServiceOptions {
@@ -1046,18 +1052,11 @@ export class ChangeRequestService {
 
     const survivor = await this.resolveSurvivor(input.duplicateOf, requestId);
     this.checkTransition(current, "duplicate");
-    const reciprocal = (r: ChangeRequestRecord) => {
-      if (r.duplicates?.includes(survivor.requestId)) {
-        throw new ChangeRequestError("invalid_transition", "duplicateOf names a request merged into this one.");
-      }
-    };
-    reciprocal(current);
     const claimed = await this.claimDuplicate(survivor.requestId, requestId);
     let marked: ChangeRequestRecord;
     try {
       marked = await this.mutate(requestId, (r) => {
         this.checkTransition(r, input.status);
-        reciprocal(r);
         this.applyTransition(r, input, stageAt, now);
         r.duplicateOf = survivor.requestId;
         r.original = outcomeOf(claimed);
@@ -1069,8 +1068,9 @@ export class ChangeRequestService {
       await this.unclaimDuplicate(survivor.requestId, requestId);
       throw error;
     }
-    // Merges running at once in a circle (A into B, B into C, C into A) would leave no
-    // survivor: one whose chain comes back to itself undoes its mark.
+    // Merges running at once in a circle (A into B and B into A, or longer) would leave no
+    // survivor: one whose chain comes back to itself undoes its mark. This is checked on the
+    // chain itself, not on the survivor's list, which can hold a claim that never finished.
     if (!(await this.liveSurvivor(survivor.requestId))) {
       await this.mutate(requestId, (r) => {
         if (r.status !== "duplicate" || r.duplicateOf !== survivor.requestId) return;
@@ -1098,7 +1098,7 @@ export class ChangeRequestService {
     const ids = [record.requestId, ...(record.duplicates ?? [])];
     const seen = new Set<string>([record.requestId]);
     let live: ChangeRequestRecord | undefined;
-    for (let id = record.duplicateOf; id && !seen.has(id) && seen.size <= 10; ) {
+    for (let id = record.duplicateOf; id && !seen.has(id) && seen.size <= MAX_CHAIN; ) {
       seen.add(id);
       const s = await this.mutate(id, (s) => {
         for (const p of record.demandFrom) if (!s.demandFrom.includes(p)) s.demandFrom.push(p);
@@ -1131,7 +1131,7 @@ export class ChangeRequestService {
   /** The open (or shipped) request at the end of a duplicate chain, or null if there is none. */
   private async liveSurvivor(startId: string): Promise<ChangeRequestRecord | null> {
     const seen = new Set<string>();
-    for (let id: string | undefined = startId; id && !seen.has(id) && seen.size < 10; ) {
+    for (let id: string | undefined = startId; id && !seen.has(id) && seen.size < MAX_CHAIN; ) {
       seen.add(id);
       const r = await this.store.get(id);
       if (!r) return null;
@@ -1206,7 +1206,7 @@ export class ChangeRequestService {
   /** True when following duplicateOf from startId reaches targetId. */
   private async chainReaches(startId: string, targetId: string): Promise<boolean> {
     const seen = new Set<string>();
-    for (let id: string | undefined = startId; id && !seen.has(id) && seen.size < 10; ) {
+    for (let id: string | undefined = startId; id && !seen.has(id) && seen.size < MAX_CHAIN; ) {
       if (id === targetId) return true;
       seen.add(id);
       const r = await this.store.get(id);
@@ -1218,7 +1218,9 @@ export class ChangeRequestService {
   /** Follows duplicateOf to the open (or shipped) request that will carry the demand. */
   private async resolveSurvivor(startId: string, requestId: string): Promise<ChangeRequestRecord> {
     let id = startId;
-    for (let hops = 0; hops < 10; hops += 1) {
+    const seen = new Set<string>();
+    for (let hops = 0; hops < MAX_CHAIN && !seen.has(id); hops += 1) {
+      seen.add(id);
       if (id === requestId) throw new ChangeRequestError("invalid_params", "A request cannot be a duplicate of itself.");
       const survivor = await this.store.get(id);
       if (!survivor) throw new ChangeRequestError("not_found", "duplicateOf names no request.");
@@ -1231,7 +1233,7 @@ export class ChangeRequestService {
       }
       return survivor;
     }
-    throw new ChangeRequestError("invalid_params", "duplicateOf leads through too many duplicates.");
+    throw new ChangeRequestError("invalid_params", "duplicateOf leads through a loop or too many duplicates.");
   }
 
   private async markSeen(records: ChangeRequestRecord[]): Promise<void> {

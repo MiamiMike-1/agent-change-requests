@@ -179,6 +179,20 @@ export function changesCount(result: { content?: unknown[]; _meta?: Record<strin
   return 0;
 }
 
+/**
+ * Thrown by ChangesFeed.check() when a page fails to load, or an onChange callback
+ * throws. partial has what the check read and surfaced before that: its notable entries
+ * are recorded already, so a later check() will not list them again.
+ */
+export class ChangesCheckError extends Error {
+  readonly partial: ChangesCheck;
+  constructor(cause: unknown, partial: ChangesCheck) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "ChangesCheckError";
+    this.partial = partial;
+  }
+}
+
 export class ChangesFeed {
   private readonly client: Client;
   private readonly options: ChangesFeedOptions;
@@ -236,6 +250,7 @@ export class ChangesFeed {
           type: e.type,
           summary: e.summary,
           publishedAt: e.publishedAt ?? "",
+          breaking: e.breaking === true,
           removeAfter: e.removeAfter ?? "",
           changed: e.changed ?? [],
         }),
@@ -245,11 +260,23 @@ export class ChangesFeed {
     const notable: ChangeEntry[] = [];
     let currentVersion = before.lastVersion ?? "";
     let recordError: unknown;
+    let callbackError: unknown;
+    const partial = (): ChangesCheck => {
+      const out: ChangesCheck = { currentVersion, changes, notable };
+      if (recordError !== undefined) out.notRecorded = recordError instanceof Error ? recordError : new Error(String(recordError));
+      return out;
+    };
     let cursor: string | undefined;
     do {
       const query: ChangesQuery = {};
       if (cursor) query.cursor = cursor;
-      const page = await this.read(query);
+      let page: ChangesPage;
+      try {
+        page = await this.read(query);
+      } catch (error) {
+        // What earlier pages surfaced is recorded already; hand it back with the error.
+        throw new ChangesCheckError(error, partial());
+      }
       changes.push(...page.changes);
       currentVersion = page.currentVersion;
       cursor = page.nextCursor;
@@ -273,12 +300,18 @@ export class ChangesFeed {
         }
       }
       notable.push(...fresh);
-      for (const entry of fresh) await this.options.onChange?.(entry);
+      // Every entry is announced even if a callback for another one fails.
+      for (const entry of fresh) {
+        try {
+          await this.options.onChange?.(entry);
+        } catch (error) {
+          callbackError ??= error;
+        }
+      }
     } while (cursor);
 
-    const out: ChangesCheck = { currentVersion, changes, notable };
-    if (recordError !== undefined) out.notRecorded = recordError instanceof Error ? recordError : new Error(String(recordError));
-    return out;
+    if (callbackError !== undefined) throw new ChangesCheckError(callbackError, partial());
+    return partial();
   }
 
   /** Breaking and deprecated entries recorded so far, for the user or a later session. */

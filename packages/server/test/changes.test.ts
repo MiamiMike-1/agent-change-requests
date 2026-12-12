@@ -211,9 +211,26 @@ describe("changes feed (SEP section 12)", () => {
     const { service } = makeService();
     for (const v of ["1.0.0", "1.1.0", "1.2.0"]) await service.publishChange({ version: v, type: "added", summary: v });
     const first = await service.changes("user_a", { sinceVersion: "1.0.0", limit: 1 });
-    expect(await reason(service.changes("user_a", { cursor: first.nextCursor!, limit: 1 }))).toBe("invalid_params");
-    expect(await reason(service.changes("user_b", { sinceVersion: "1.0.0", cursor: first.nextCursor!, limit: 1 }))).toBe("invalid_params");
+    // The cursor carries its query, so it works alone.
+    expect((await service.changes("user_a", { cursor: first.nextCursor! })).changes.map((c) => c.version)).toEqual(["1.1.0"]);
     expect((await service.changes("user_a", { sinceVersion: "1.0.0", cursor: first.nextCursor!, limit: 1 })).changes[0]!.version).toBe("1.1.0");
+    expect(await reason(service.changes("user_a", { sinceVersion: "0.1.0", cursor: first.nextCursor! }))).toBe("invalid_params");
+    expect(await reason(service.changes("user_a", { cursor: first.nextCursor!, limit: 2 }))).toBe("invalid_params");
+    expect(await reason(service.changes("user_b", { cursor: first.nextCursor! }))).toBe("invalid_params");
+    // A cursor from an earlier version holds only an offset.
+    const old = Buffer.from(JSON.stringify({ o: 1 }), "utf8").toString("base64url");
+    expect(await reason(service.changes("user_a", { cursor: old }))).toBe("invalid_params");
+  });
+
+  it("works out currentVersion from the run's entries, not one published while it pages", async () => {
+    const { service } = makeService();
+    await service.publishChange({ version: "1.0.0", type: "added", summary: "a" });
+    await service.publishChange({ version: "1.1.0", type: "added", summary: "b" });
+    const first = await service.changes("user_a", { limit: 1 });
+    await service.publishChange({ version: "1.2.0", type: "deprecated", summary: "c" });
+    const second = await service.changes("user_a", { cursor: first.nextCursor! });
+    expect(second.currentVersion).toBe("1.1.0");
+    expect((await service.changes("user_a")).currentVersion).toBe("1.2.0");
   });
 
   it("does not let a filtered run clear a deprecation it left out", async () => {

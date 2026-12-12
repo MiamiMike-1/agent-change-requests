@@ -664,8 +664,23 @@ export class ChangeRequestService {
    * top, or the last page of a run of pages that started at the top with the same query,
    * marks what it covered. Entries that never count toward the notice do not hold it back.
    */
-  async changes(principal: string | null | undefined, query: ChangesQuery = {}): Promise<ChangesPage> {
+  async changes(principal: string | null | undefined, asked: ChangesQuery = {}): Promise<ChangesPage> {
     if (!this.feed) throw new ChangeRequestError("invalid_params", "This server has no changes feed.");
+    if (asked.cursor !== undefined && typeof asked.cursor !== "string") {
+      throw new ChangeRequestError("invalid_params", "cursor must be a string.");
+    }
+    const cursor = asked.cursor ? decodeFeedCursor(asked.cursor) : undefined;
+    if (cursor === null) {
+      throw new ChangeRequestError(
+        "invalid_params",
+        "This cursor is not one this server gave out, or comes from an older version of it. Start again without a cursor.",
+      );
+    }
+    // A cursor carries the query of its run, so the cursor alone fetches the next page.
+    const query: ChangesQuery = { ...asked };
+    if (query.sinceVersion === undefined && cursor?.sinceVersion !== undefined) query.sinceVersion = cursor.sinceVersion;
+    if (query.since === undefined && cursor?.since !== undefined) query.since = cursor.since;
+    if (query.limit === undefined && cursor) query.limit = cursor.limit;
     if (query.sinceVersion !== undefined && query.since !== undefined) {
       throw new ChangeRequestError("invalid_params", "Pass sinceVersion or since, not both.");
     }
@@ -674,9 +689,6 @@ export class ChangeRequestService {
     }
     if (query.since !== undefined && (typeof query.since !== "string" || Number.isNaN(Date.parse(query.since)))) {
       throw new ChangeRequestError("invalid_params", "since must be an ISO 8601 time.");
-    }
-    if (query.cursor !== undefined && typeof query.cursor !== "string") {
-      throw new ChangeRequestError("invalid_params", "cursor must be a string.");
     }
     if (query.limit !== undefined && (typeof query.limit !== "number" || !Number.isInteger(query.limit))) {
       throw new ChangeRequestError("invalid_params", "limit must be an integer.");
@@ -695,11 +707,12 @@ export class ChangeRequestService {
     // A cursor belongs to one caller and one query, so earlier pages count as returned only
     // on a run made with the same filter and page size.
     const runKey = feedRunKey(who, query.sinceVersion, query.since, limit);
-    const { offset, top, key } = decodeFeedCursor(query.cursor);
-    if (key !== undefined && key !== runKey) {
+    const offset = cursor?.offset ?? 0;
+    const top = cursor?.top;
+    if (cursor && cursor.key !== runKey) {
       throw new ChangeRequestError(
         "invalid_params",
-        "This cursor belongs to another query. Pass the same sinceVersion, since and limit as the first page, or start again without a cursor.",
+        "This cursor belongs to another query or caller. Send the cursor alone, or start again without one.",
       );
     }
     // The newest entry this caller could see when the run of pages began. Pages hold only
@@ -711,11 +724,14 @@ export class ChangeRequestService {
     const page: ChangesPage = {
       // Worked out from what this caller may see, so a version released only to another
       // requester is not revealed, and a client using it as a cutoff misses nothing.
-      currentVersion: this.currentVersion(visible),
+      // Only entries up to the run's top, so it never names a version this run did not hold.
+      currentVersion: this.currentVersion(visible.filter((c) => c.seq <= runTop)),
       changes: delivered.map((c) => this.toEntry(c, who)),
     };
     const more = offset + limit < inRun.length;
-    if (more) page.nextCursor = encodeFeedCursor(offset + limit, runTop, runKey);
+    if (more) {
+      page.nextCursor = encodeFeedCursor({ offset: offset + limit, top: runTop, key: runKey, sinceVersion: query.sinceVersion, since: query.since, limit });
+    }
 
     if (who) {
       const existing = await this.feed.getReader(who);
@@ -1495,19 +1511,40 @@ function feedRunKey(who: string | null, sinceVersion: string | undefined, since:
     .slice(0, 16);
 }
 
-function encodeFeedCursor(offset: number, top: number, key: string): string {
-  return Buffer.from(JSON.stringify({ o: offset, t: top, k: key }), "utf8").toString("base64url");
+interface FeedCursor {
+  offset: number;
+  /** The newest seq the caller could see when the run began. */
+  top: number;
+  /** feedRunKey of the run's caller and query. */
+  key: string;
+  sinceVersion?: string | undefined;
+  since?: string | undefined;
+  limit: number;
 }
 
-function decodeFeedCursor(cursor: string | undefined): { offset: number; top?: number; key?: string } {
-  const offset = decodeCursor(cursor);
-  if (!cursor) return { offset };
+function encodeFeedCursor(c: FeedCursor): string {
+  const body: Record<string, unknown> = { o: c.offset, t: c.top, k: c.key, l: c.limit };
+  if (c.sinceVersion !== undefined) body.v = c.sinceVersion;
+  if (c.since !== undefined) body.s = c.since;
+  return Buffer.from(JSON.stringify(body), "utf8").toString("base64url");
+}
+
+/** The cursor's run, or null for a cursor this version did not give out (including older versions' cursors). */
+function decodeFeedCursor(cursor: string): FeedCursor | null {
   try {
-    const parsed = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")) as { t?: unknown; k?: unknown };
-    const { t, k } = parsed;
-    // The run's top is used only together with the query it belongs to.
-    return typeof t === "number" && Number.isInteger(t) && t >= 0 && typeof k === "string" ? { offset, top: t, key: k } : { offset };
+    const p = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")) as Record<string, unknown>;
+    const count = (v: unknown) => typeof v === "number" && Number.isInteger(v) && v >= 0;
+    const text = (v: unknown) => v === undefined || (typeof v === "string" && v !== "");
+    if (!count(p.o) || !count(p.t) || !count(p.l) || typeof p.k !== "string" || !text(p.v) || !text(p.s)) return null;
+    return {
+      offset: p.o as number,
+      top: p.t as number,
+      key: p.k,
+      sinceVersion: p.v as string | undefined,
+      since: p.s as string | undefined,
+      limit: p.l as number,
+    };
   } catch {
-    return { offset };
+    return null;
   }
 }

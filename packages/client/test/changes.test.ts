@@ -3,7 +3,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { describe, expect, it } from "vitest";
-import { ChangeRequestsClient, ChangesFeed, MemoryChangesLedger, MemoryLedger, changesCount, discoverSettings, knownSettings, type ChangeEntry } from "../src/index.js";
+import { ChangeRequestsClient, ChangesCheckError, ChangesFeed, MemoryChangesLedger, MemoryLedger, changesCount, discoverSettings, knownSettings, type ChangeEntry } from "../src/index.js";
 import { McpError } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 
@@ -69,13 +69,32 @@ describe("ChangesFeed", () => {
       if (calls === 2) throw new Error("connection lost");
       return read({ ...query, limit: 1 });
     };
-    await expect(feed.check()).rejects.toThrow("connection lost");
+    const failed = await feed.check().then(() => null, (e: unknown) => e);
+    expect(failed).toBeInstanceOf(ChangesCheckError);
+    expect((failed as ChangesCheckError).message).toBe("connection lost");
+    expect((failed as ChangesCheckError).partial.notable.map((e) => e.summary)).toEqual(["second"]);
     expect(seen.map((e) => e.summary)).toEqual(["second"]);
     expect(feed.notices().map((e) => e.summary)).toEqual(["second"]);
     calls = 2;
     const again = await feed.check();
     expect(again.notable.map((e) => e.summary)).toEqual(["first"]);
     expect(feed.notices().map((e) => e.summary)).toEqual(["first", "second"]);
+  });
+
+  it("announces every entry when one callback throws, then throws the first error", async () => {
+    const told: string[] = [];
+    const { feed, service } = await setup({
+      onChange: (e) => {
+        told.push(e.summary);
+        if (e.summary === "second") throw new Error("ui down");
+      },
+    }, "1.1.0");
+    await service.publishChange({ version: "1.0.0", type: "deprecated", summary: "first" });
+    await service.publishChange({ version: "1.1.0", type: "deprecated", summary: "second" });
+    const failed = await feed.check().then(() => null, (e: unknown) => e);
+    expect(failed).toBeInstanceOf(ChangesCheckError);
+    expect(told).toEqual(["second", "first"]);
+    expect((failed as ChangesCheckError).partial.notable).toHaveLength(2);
   });
 
   it("treats deprecations that differ only in their removal date as two notices", async () => {

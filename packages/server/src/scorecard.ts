@@ -278,11 +278,13 @@ export interface ServerScorecard {
   /**
    * Requests this server passed on to an extension's maintainers' endpoint. Each is also
    * counted on that endpoint's scorecard, so a reader adding scorecards up counts it once.
-   * A request only mirrored to an issue tracker is not relayed in this sense.
+   * A request only mirrored to an issue tracker is not relayed in this sense. Left out, here
+   * and in byTarget, while a relay link from before 0.16.0 cannot be classified: a reader
+   * takes a missing count as not known.
    */
-  relayed: number;
+  relayed?: number;
   /** Those of the relayed requests whose current status is shipped. */
-  relayedShipped: number;
+  relayedShipped?: number;
 }
 
 /**
@@ -292,8 +294,8 @@ export interface ServerScorecard {
 export interface TargetCount {
   requests: number;
   shipped: number;
-  relayed: number;
-  relayedShipped: number;
+  relayed?: number;
+  relayedShipped?: number;
 }
 
 export interface ServerScorecardOptions {
@@ -326,15 +328,20 @@ export function computeServerScorecard(records: ChangeRequestRecord[], options: 
   }
   const byStatus: ServerScorecard["byStatus"] = {};
   for (const r of records) byStatus[r.status] = (byStatus[r.status] ?? 0) + 1;
+  // One link that cannot be classified makes every relayed count unknown: a partial count
+  // would let a reader subtract too little and present the result as a total.
+  const relayKnown = records.every((r) => countedUpstream(r.upstream) !== undefined);
   const byTarget: ServerScorecard["byTarget"] = {};
   for (const r of records) {
-    const entry = (byTarget[r.target?.type ?? "unspecified"] ??= { requests: 0, shipped: 0, relayed: 0, relayedShipped: 0 });
+    const entry = (byTarget[r.target?.type ?? "unspecified"] ??= relayKnown
+      ? { requests: 0, shipped: 0, relayed: 0, relayedShipped: 0 }
+      : { requests: 0, shipped: 0 });
     const isShipped = r.status === "shipped";
     entry.requests += 1;
     if (isShipped) entry.shipped += 1;
-    if (countedUpstream(r.upstream)) {
-      entry.relayed += 1;
-      if (isShipped) entry.relayedShipped += 1;
+    if (relayKnown && countedUpstream(r.upstream)) {
+      entry.relayed! += 1;
+      if (isShipped) entry.relayedShipped! += 1;
     }
   }
   const nowDate = options.now?.() ?? new Date();
@@ -368,8 +375,12 @@ export function computeServerScorecard(records: ChangeRequestRecord[], options: 
     },
     adopted: eligible.filter((r) => r.stages.adopted !== undefined).length,
     byTarget,
-    relayed: records.filter((r) => countedUpstream(r.upstream)).length,
-    relayedShipped: shipped.filter((r) => countedUpstream(r.upstream)).length,
+    ...(relayKnown
+      ? {
+          relayed: records.filter((r) => countedUpstream(r.upstream)).length,
+          relayedShipped: shipped.filter((r) => countedUpstream(r.upstream)).length,
+        }
+      : {}),
   };
 }
 

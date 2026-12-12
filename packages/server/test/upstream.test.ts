@@ -12,7 +12,7 @@ class FakeSink implements UpstreamSink {
   forwarded: UpstreamRequest[] = [];
   states = new Map<string, UpstreamState>();
   fail = false;
-  async forward(req: UpstreamRequest) {
+  async forward(req: UpstreamRequest): Promise<{ ref: string; url?: string }> {
     if (this.fail) throw new Error("sink down");
     this.forwarded.push(req);
     const ref = `o/r#${this.forwarded.length}`;
@@ -85,6 +85,44 @@ describe("UpstreamRelay", () => {
     const status = await service.get("user_a", requestId);
     expect(status.status).toBe("triaged");
     expect(status.message).toContain("https://github.com/o/r/issues/1");
+  });
+
+  it("records whether the other place keeps a scorecard, and fills it in for older links", async () => {
+    const { service } = makeService();
+    class EndpointLike extends FakeSink {
+      readonly scored = true;
+      override async forward(req: UpstreamRequest) {
+        await super.forward(req);
+        return { ref: `crq_${this.forwarded.length} crt_x` };
+      }
+    }
+    const mirror = new FakeSink();
+    const endpoint = new EndpointLike();
+    const OTHER = "io.example/events";
+    const relay = new UpstreamRelay({ service, sinks: { [EXT]: mirror, [OTHER]: endpoint } });
+    const a = await service.submit("user_a", specRequest({ title: "Mirrored" }));
+    const b = await service.submit("user_a", specRequest({ title: "Endpoint", target: { type: "extension", name: OTHER } }));
+    expect((await relay.forward(a.requestId))?.scored).toBe(false);
+    expect((await relay.forward(b.requestId))?.scored).toBe(true);
+    expect(new GitHubIssueSink({ repo: "example-org/repo", token: "t", apiBase: "https://api.github.example" }).scored).toBe(false);
+
+    // Links stored before the relay recorded scored: classified from the registered sink.
+    const c = await service.submit("user_a", specRequest({ title: "Old mirror" }));
+    const d = await service.submit("user_a", specRequest({ title: "Old endpoint", target: { type: "extension", name: OTHER } }));
+    const e = await service.submit("user_a", specRequest({ title: "Old, sink gone", target: { type: "extension", name: "io.example/gone" } }));
+    const at = new Date().toISOString();
+    await service.setUpstream(c.requestId, { extension: EXT, ref: "o/r#9", url: "https://github.com/o/r/issues/9", forwardedAt: at });
+    await service.setUpstream(d.requestId, { extension: OTHER, ref: "crq_9 crt_y", forwardedAt: at });
+    await service.setUpstream(e.requestId, { extension: "io.example/gone", ref: "crq_8 crt_z", forwardedAt: at });
+    expect((await service.serverScorecard()).relayed).toBeUndefined();
+
+    await relay.sync();
+    const scoredOf = async (id: string) => (await service.listAll()).items.find((r) => r.requestId === id)?.upstream?.scored;
+    expect(await scoredOf(c.requestId)).toBe(false);
+    expect(await scoredOf(d.requestId)).toBe(true);
+    expect(await scoredOf(e.requestId)).toBeUndefined();
+    // One link still unknown: the counts stay out rather than guess.
+    expect((await service.serverScorecard()).relayed).toBeUndefined();
   });
 
   it("caps how many requests it forwards a day", async () => {

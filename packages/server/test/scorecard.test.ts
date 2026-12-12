@@ -166,17 +166,31 @@ describe("computeServerScorecard", () => {
   it("counts a request as relayed only when the other place keeps a scorecard", () => {
     const ext = "com.example/change-requests";
     const card = computeServerScorecard([
-      // Forwarded to a maintainers' endpoint by 0.16 or later.
+      // Forwarded to a maintainers' endpoint: counted there too.
       shipped("a", "user_a", { upstream: { extension: ext, ref: "crq_1 crt_x", forwardedAt: at, scored: true } }),
-      // Forwarded to an endpoint before 0.16: recognized by the ticket in its ref.
-      shipped("b", "user_a", { upstream: { extension: ext, ref: "crq_2 tkt-0123456789abcdef", forwardedAt: at } }),
-      // Mirrored to an issue tracker, before and after 0.16: counted nowhere else.
-      shipped("c", "user_a", { upstream: { extension: ext, ref: "example-org/repo#3", forwardedAt: at } }),
-      shipped("d", "user_a", { upstream: { extension: ext, ref: "example-org/repo#4", forwardedAt: at, scored: false } }),
+      shipped("b", "user_a", { upstream: { extension: ext, ref: "crq_2 crt_y", forwardedAt: at, scored: true } }),
+      // Mirrored to an issue tracker: counted nowhere else.
+      shipped("c", "user_a", { upstream: { extension: ext, ref: "example-org/repo#3", forwardedAt: at, scored: false } }),
     ]);
-    expect(card.requests).toBe(4);
+    expect(card.requests).toBe(3);
     expect(card.relayed).toBe(2);
     expect(card.relayedShipped).toBe(2);
+  });
+
+  it("leaves the relayed counts out while any link is not yet classified", () => {
+    const ext = "com.example/change-requests";
+    const card = computeServerScorecard([
+      shipped("a", "user_a", { upstream: { extension: ext, ref: "crq_1 crt_x", forwardedAt: at, scored: true } }),
+      // A link stored before the server recorded whether the other place counts it.
+      shipped("b", "user_a", { upstream: { extension: ext, ref: "crq_2 tkt-0123456789abcdef", forwardedAt: at } }),
+    ]);
+    expect(card.requests).toBe(2);
+    expect(card.relayed).toBeUndefined();
+    expect(card.relayedShipped).toBeUndefined();
+    for (const entry of Object.values(card.byTarget ?? {})) {
+      expect((entry as { relayed?: number }).relayed).toBeUndefined();
+      expect((entry as { relayedShipped?: number }).relayedShipped).toBeUndefined();
+    }
   });
 
   it("uses unknown when the server cannot establish the relationship", () => {

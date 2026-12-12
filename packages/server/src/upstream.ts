@@ -405,7 +405,10 @@ export class UpstreamRelay {
     const open: ChangeRequestRecord[] = [];
     do {
       const page = await this.service.listAll(cursor ? { cursor } : {});
-      for (const r of page.items) if (r.upstream && !isTerminal(r.status)) open.push(r);
+      for (const r of page.items) {
+        if (r.upstream && !isTerminal(r.status)) open.push(r);
+        if (r.upstream && r.upstream.scored === undefined) await this.classifyLink(r);
+      }
       cursor = page.nextCursor;
     } while (cursor);
 
@@ -442,6 +445,25 @@ export class UpstreamRelay {
     }
     report.revisions = await this.checkRevisions();
     return report;
+  }
+
+  /**
+   * Fills in scored on a link written before 0.16.0, from the sink registered for its
+   * extension, so the scorecard can count it (SEP section 13). A sink that keeps a scorecard
+   * (scored true) never gives a public link, so a link with one came from a mirror. A link
+   * whose extension has no sink stays unknown, and the scorecard leaves relayed counts out.
+   */
+  private async classifyLink(record: ChangeRequestRecord): Promise<void> {
+    const link = record.upstream as UpstreamLink;
+    const sink = this.sinks.get(link.extension);
+    if (!sink) return;
+    const scored = sink.scored === true && link.url === undefined;
+    try {
+      await this.service.setUpstream(record.requestId, { ...link, scored });
+      record.upstream = { ...link, scored };
+    } catch (error) {
+      this.report(error, record.requestId);
+    }
   }
 
   /**
@@ -648,10 +670,8 @@ export class UpstreamRelay {
       }
       throw error;
     }
-    // A sink that does not say whether its place keeps a scorecard leaves the link without
-    // an answer, and the scorecard then goes by the shape of the ref (see countedUpstream).
-    const link: UpstreamLink = { extension, ref: sent.ref, forwardedAt: this.now().toISOString() };
-    if (typeof sink.scored === "boolean") link.scored = sink.scored;
+    // A sink that does not say whether its place keeps a scorecard is a mirror (see scored).
+    const link: UpstreamLink = { extension, ref: sent.ref, forwardedAt: this.now().toISOString(), scored: sink.scored === true };
     if (sent.url) link.url = sent.url;
     try {
       await this.service.setUpstream(requestId, link);
@@ -1065,6 +1085,8 @@ interface IssueComment {
  * apply to every request alike.
  */
 export class GitHubIssueSink implements UpstreamSink {
+  /** An issue tracker keeps no scorecard, so a mirrored request is counted here alone. */
+  readonly scored = false;
   private readonly repo: string;
   private readonly token: string;
   private readonly labels: string[];

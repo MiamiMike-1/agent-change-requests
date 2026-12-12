@@ -65,19 +65,21 @@ export interface UpstreamLink {
   /**
    * True when the place keeps its own scorecard, so the copy is counted there too: a
    * maintainers' endpoint. False for a mirror, such as an issue tracker, which counts
-   * nothing. Links written before 0.16.0 lack it; see countedUpstream.
+   * nothing. Links written before 0.16.0 lack it until UpstreamRelay.sync() fills it in
+   * from the sink registered for the link's extension; see countedUpstream.
    */
   scored?: boolean;
 }
 
 /**
- * Whether a relayed request is also counted on another scorecard (SEP section 13). A link
- * from before 0.16.0 is recognized by its ref: an endpoint's is the request id and the
- * ticket with a space between, whatever the ticket looks like, and it has no public link.
+ * Whether a relayed request is also counted on another scorecard (SEP section 13).
+ * undefined when it cannot be told: a link from before 0.16.0 that no relay has filled in
+ * yet. The scorecard then leaves its relayed counts out, which a reader takes as not known,
+ * rather than guess from the shape of the ref and risk subtracting the only copy.
  */
-export function countedUpstream(link: UpstreamLink | undefined): boolean {
+export function countedUpstream(link: UpstreamLink | undefined): boolean | undefined {
   if (!link) return false;
-  return link.scored ?? (link.url === undefined && /^\S+ \S+$/.test(link.ref));
+  return link.scored;
 }
 
 export interface Attempt {
@@ -156,7 +158,7 @@ export type Evidence = (typeof EVIDENCE)[number];
  * The revision of the Agent Change Requests draft this package implements (SEP section 1,
  * `specVersion`). Revisions are listed in spec-revisions.json at the repository root.
  */
-export const SPEC_VERSION = "2026.12.11";
+export const SPEC_VERSION = "2026.12.12";
 
 /**
  * True for a name that means the change requests extension: any <prefix>/change-requests,

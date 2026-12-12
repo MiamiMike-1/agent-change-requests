@@ -5,13 +5,15 @@
 **Server package 0.24.0, SEP revision 2026.12.12**
 
 - SEP section 13: `byStatus`, `confirmations` and its breakdowns, `adopted` and `principals` are per server and must not be summed across scorecards. A server that cannot tell whether a request it passed on is counted elsewhere should leave `relayed` and `relayedShipped` out, in total and in every `byTarget` entry, rather than guess. `SPEC_VERSION` is `2026.12.12`. No method or field changes.
-- The relay now records on every new link whether the place it went keeps a scorecard (`scored`), and `GitHubIssueSink` says it does not (`scored = false`).
-- A link stored before 0.16.0, which has no `scored`, is no longer classified by the shape of its ref. `UpstreamRelay.sync()` fills it in from the sink registered for the link's extension: a sink with `scored` true counts it, unless the link has a public URL, which only a mirror gives. While any link cannot be classified, for example because its extension no longer has a sink, the scorecard leaves `relayed` and `relayedShipped` out, and the `change_requests_scorecard` tool says "not known yet".
+- `GitHubIssueSink` now says it is a mirror (`scored = false`). A sink that does not declare `scored` leaves its links unknown instead of being taken for a mirror or an endpoint.
+- A link stored without `scored` (before 0.16.0, or by a sink that did not declare it) is no longer classified by the shape of its ref. `UpstreamRelay.sync()` fills it in from the sink registered for the link's extension, when that sink declares `scored`, and only while the stored link is still the one it read (new `ChangeRequestService.classifyUpstream()`). It assumes that sink is the one that took the request. A link it cannot classify, because its extension has no sink or the sink does not say, is reported once per extension through `onError`. While any link is unknown, the scorecard leaves `relayed` and `relayedShipped` out, and the `change_requests_scorecard` tool says "not known yet".
 
 **Upgrading from 0.23**
 
-- `relayed` and `relayedShipped` are now optional on `ServerScorecard` and in each `byTarget` entry. Code that adds them up, or subtracts them, should treat a missing value as unknown, not as zero.
-- Call `sync()` once after upgrading, with your sinks registered as before, so older links get classified.
+- Declare `scored` on every sink of your own: `true` for a maintainers' endpoint that keeps a scorecard, `false` for a mirror. Do it before the first `sync()` on 0.24, and use `wrapSink()` (which keeps `scored`) rather than a hand-written wrapper. A sink without it now leaves the relayed counts out.
+- If you replaced the sink for an extension since its requests were forwarded, set `scored` on those links yourself with `setUpstream()`, since `sync()` takes today's sink for the one that took them.
+- `relayed` and `relayedShipped` are now optional on `ServerScorecard` and in each `byTarget` entry, and `countedUpstream()` may return `undefined`. Code that adds them up, or subtracts them, should treat a missing value as unknown, not as zero.
+- Call `sync()` once after upgrading so older links get classified.
 
 ## A relay that keeps going (December 12, 2026)
 

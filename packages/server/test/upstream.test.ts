@@ -91,38 +91,73 @@ describe("UpstreamRelay", () => {
     const { service } = makeService();
     class EndpointLike extends FakeSink {
       readonly scored = true;
-      override async forward(req: UpstreamRequest) {
-        await super.forward(req);
-        return { ref: `crq_${this.forwarded.length} crt_x` };
-      }
     }
-    const mirror = new FakeSink();
+    class Mirror extends FakeSink {
+      readonly scored = false;
+    }
+    const mirror = new Mirror();
     const endpoint = new EndpointLike();
+    const undeclared = new FakeSink();
     const OTHER = "io.example/events";
-    const relay = new UpstreamRelay({ service, sinks: { [EXT]: mirror, [OTHER]: endpoint } });
+    const THIRD = "io.example/third";
+    const errors: string[] = [];
+    const relay = new UpstreamRelay({
+      service,
+      sinks: { [EXT]: mirror, [OTHER]: endpoint, [THIRD]: undeclared },
+      onError: (_e, at) => void errors.push(at),
+    });
     const a = await service.submit("user_a", specRequest({ title: "Mirrored" }));
     const b = await service.submit("user_a", specRequest({ title: "Endpoint", target: { type: "extension", name: OTHER } }));
+    const u = await service.submit("user_a", specRequest({ title: "Undeclared", target: { type: "extension", name: THIRD } }));
     expect((await relay.forward(a.requestId))?.scored).toBe(false);
+    // A scored sink that also gives a public URL is still counted there.
     expect((await relay.forward(b.requestId))?.scored).toBe(true);
+    // A sink that does not say leaves the link unknown rather than guess.
+    expect((await relay.forward(u.requestId))?.scored).toBeUndefined();
     expect(new GitHubIssueSink({ repo: "example-org/repo", token: "t", apiBase: "https://api.github.example" }).scored).toBe(false);
 
-    // Links stored before the relay recorded scored: classified from the registered sink.
+    // Links stored without scored: classified from the registered sink when it declares one.
     const c = await service.submit("user_a", specRequest({ title: "Old mirror" }));
     const d = await service.submit("user_a", specRequest({ title: "Old endpoint", target: { type: "extension", name: OTHER } }));
     const e = await service.submit("user_a", specRequest({ title: "Old, sink gone", target: { type: "extension", name: "io.example/gone" } }));
     const at = new Date().toISOString();
     await service.setUpstream(c.requestId, { extension: EXT, ref: "o/r#9", url: "https://github.com/o/r/issues/9", forwardedAt: at });
-    await service.setUpstream(d.requestId, { extension: OTHER, ref: "crq_9 crt_y", forwardedAt: at });
+    await service.setUpstream(d.requestId, { extension: OTHER, ref: "crq_9 crt_y", url: "https://endpoint.example/crq_9", forwardedAt: at });
     await service.setUpstream(e.requestId, { extension: "io.example/gone", ref: "crq_8 crt_z", forwardedAt: at });
     expect((await service.serverScorecard()).relayed).toBeUndefined();
 
+    await relay.sync();
     await relay.sync();
     const scoredOf = async (id: string) => (await service.listAll()).items.find((r) => r.requestId === id)?.upstream?.scored;
     expect(await scoredOf(c.requestId)).toBe(false);
     expect(await scoredOf(d.requestId)).toBe(true);
     expect(await scoredOf(e.requestId)).toBeUndefined();
-    // One link still unknown: the counts stay out rather than guess.
+    expect(await scoredOf(u.requestId)).toBeUndefined();
+    // Said once per extension, not on every sync.
+    expect(errors.filter((x) => x.startsWith("scored:")).sort()).toEqual(["scored:io.example/gone", `scored:${THIRD}`]);
+    // Links still unknown: the counts stay out rather than guess.
     expect((await service.serverScorecard()).relayed).toBeUndefined();
+
+    // Once the operator says, the counts come back.
+    for (const id of [e.requestId, u.requestId]) {
+      const link = (await service.listAll()).items.find((r) => r.requestId === id)!.upstream!;
+      await service.setUpstream(id, { ...link, scored: true });
+    }
+    expect((await service.serverScorecard()).relayed).toBe(4);
+  });
+
+  it("fills in scored only on the link it read, not on one replaced meanwhile", async () => {
+    const { service } = makeService();
+    const { requestId } = await service.submit("user_a", specRequest());
+    const at = new Date().toISOString();
+    await service.setUpstream(requestId, { extension: EXT, ref: "crq_1 crt_a", forwardedAt: at });
+    await service.setUpstream(requestId, { extension: EXT, ref: "crq_2 crt_b", forwardedAt: at });
+    expect(await service.classifyUpstream(requestId, { extension: EXT, ref: "crq_1 crt_a" }, true)).toBe(false);
+    const link = (await service.listAll()).items[0]!.upstream!;
+    expect(link.ref).toBe("crq_2 crt_b");
+    expect(link.scored).toBeUndefined();
+    expect(await service.classifyUpstream(requestId, { extension: EXT, ref: "crq_2 crt_b" }, true)).toBe(true);
+    expect((await service.listAll()).items[0]!.upstream!.scored).toBe(true);
   });
 
   it("caps how many requests it forwards a day", async () => {
@@ -520,9 +555,12 @@ describe("revision check", () => {
     const silent = new UpstreamRelay({ service, sinks: { [EXT]: bare }, extensionId: EXT, onError: (e, id) => errors.push(`${id} ${(e as Error).message}`) });
     await silent.sync();
     await silent.sync();
-    expect(errors).toHaveLength(1);
-    expect(errors[0]).toContain(`revisions:${EXT}`);
-    expect(errors[0]).toContain("wrapSink");
+    // It also says once that the wrapper does not say whether the place keeps a scorecard.
+    const revisions = errors.filter((x) => x.startsWith("revisions:"));
+    expect(revisions).toHaveLength(1);
+    expect(revisions[0]).toContain(`revisions:${EXT}`);
+    expect(revisions[0]).toContain("wrapSink");
+    expect(errors.filter((x) => x.startsWith("scored:"))).toHaveLength(1);
   });
 
   it("uses the operator's own revision, skips extensions with none, and can be turned off", async () => {

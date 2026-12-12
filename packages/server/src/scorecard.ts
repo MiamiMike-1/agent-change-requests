@@ -279,7 +279,7 @@ export interface ServerScorecard {
    * Requests this server passed on to an extension's maintainers' endpoint. Each is also
    * counted on that endpoint's scorecard, so a reader adding scorecards up counts it once.
    * A request only mirrored to an issue tracker is not relayed in this sense. Left out, here
-   * and in byTarget, while a relay link from before 0.16.0 cannot be classified: a reader
+   * and in byTarget, while any relay link cannot be classified: a reader
    * takes a missing count as not known.
    */
   relayed?: number;

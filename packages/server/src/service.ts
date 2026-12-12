@@ -865,6 +865,23 @@ export class ChangeRequestService {
   }
 
   /**
+   * Fills in scored on a stored link that lacks it, only while the link is still the one
+   * the caller read (same extension and ref), so a link replaced meanwhile is left alone.
+   * Returns whether it wrote. UpstreamRelay.sync() uses it for links stored without scored.
+   */
+  async classifyUpstream(requestId: string, read: Pick<UpstreamLink, "extension" | "ref">, scored: boolean): Promise<boolean> {
+    let wrote = false;
+    await this.mutate(requestId, (r) => {
+      wrote = false;
+      const link = r.upstream;
+      if (!link || link.scored !== undefined || link.extension !== read.extension || link.ref !== read.ref) return;
+      r.upstream = { ...link, scored };
+      wrote = true;
+    });
+    return wrote;
+  }
+
+  /**
    * The idempotency key for relaying this request, made on first use and then kept. It is
    * random, so the requester cannot work it out from what they know of their own request.
    */

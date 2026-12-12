@@ -65,16 +65,17 @@ export interface UpstreamLink {
   /**
    * True when the place keeps its own scorecard, so the copy is counted there too: a
    * maintainers' endpoint. False for a mirror, such as an issue tracker, which counts
-   * nothing. Links written before 0.16.0 lack it until UpstreamRelay.sync() fills it in
-   * from the sink registered for the link's extension; see countedUpstream.
+   * nothing. Links stored before 0.16.0, or by a sink that did not declare scored, lack
+   * it until UpstreamRelay.sync() fills it in from the sink registered for the link's
+   * extension; see countedUpstream.
    */
   scored?: boolean;
 }
 
 /**
  * Whether a relayed request is also counted on another scorecard (SEP section 13).
- * undefined when it cannot be told: a link from before 0.16.0 that no relay has filled in
- * yet. The scorecard then leaves its relayed counts out, which a reader takes as not known,
+ * undefined when it cannot be told: a link stored without scored that no relay has filled
+ * in yet. The scorecard then leaves its relayed counts out, which a reader takes as not known,
  * rather than guess from the shape of the ref and risk subtracting the only copy.
  */
 export function countedUpstream(link: UpstreamLink | undefined): boolean | undefined {

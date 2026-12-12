@@ -86,7 +86,7 @@ export function serverScorecardText(card: ServerScorecard): string {
         .map(([type, n]) => `${type} ${n.requests} (${n.shipped} shipped)`)
         .join(", ") || "none yet"
     }. Passed on to an extension's maintainers: ${
-      card.relayed === undefined ? "not known yet" : `${card.relayed} (${card.relayedShipped ?? 0} shipped)`
+      card.relayed === undefined ? "not known yet" : card.relayedShipped === undefined ? `${card.relayed}` : `${card.relayed} (${card.relayedShipped} shipped)`
     }.`,
   ];
   return lines.join("\n");

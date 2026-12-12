@@ -26,7 +26,7 @@ It handles the parts every server needs the same way:
 
 | Piece | What to provide |
 |---|---|
-| Storage | A `ChangeRequestStore`. `SqliteStore` (from `@agent-change-requests/server/sqlite`) works out of the box; `MemoryStore` is included for tests. For Postgres, `PostgresStore` and `SupabaseStore` use the tables in [`migrations/postgres.sql`](migrations/postgres.sql) (see [Postgres store](#postgres-store) and [Supabase store](#supabase-store)). For any other database, implement the interface and run the conformance suite. `update()` must write only when the stored `revision` matches, so two writers never overwrite each other. `list()` pages by position (see `encodeListCursor`), and honors `order: "created"` for full scans. The daily caps hold under concurrent submits only on a store with `insertWithinCap()` (`MemoryStore`, `SqliteStore`); on others a burst can pass them by a few. |
+| Storage | A `ChangeRequestStore`. `SqliteStore` (from `@agent-change-requests/server/sqlite`) works out of the box; `MemoryStore` is included for tests. For Postgres, `PostgresStore` and `SupabaseStore` use the tables in [`migrations/postgres.sql`](migrations/postgres.sql) (see [Postgres store](#postgres-store) and [Supabase store](#supabase-store)). For any other database, implement the interface and run the conformance suite. `update()` must write only when the stored `revision` matches, so two writers never overwrite each other. `list()` pages by position (see `encodeListCursor`), and honors `order: "created"` for full scans. The daily caps hold under concurrent submits only on a store with `insertWithinCap()` (`MemoryStore`, `SqliteStore`); on others a burst can pass them by a few. Merges of duplicates are safe under concurrency only on a store with `linkDuplicate()` (all four built-in stores); add `duplicatesOf()` too, with an index on `duplicateOf`, or every inbox read pages through all requests to count demand. |
 | Auth | `getPrincipal(call)`: the user or account the server already authenticates. Return `null` when there is none. Never a session id, and never an OAuth client id, which every user of that client shares. |
 | Notify | `onEvent(event)`: called on every submit, status change, stage, confirmation, and withdrawal. Use it to tell whoever builds changes, or to publish MCP Events. |
 | Build side | Call `transition()` when a request is triaged, planned, built, shipped, or declined, and `recordStage()` when it is approved, gets a pull request, merges, publishes, and goes live. Call `publishChange()` for every change a caller can observe, asked for or not. A CI or release script is the natural place. |
@@ -274,6 +274,8 @@ new PostgresStore((text, params) => sql.unsafe(text, params)); // postgres.js
 
 It passes the store conformance suites below.
 
+**Upgrading to 0.26.0:** run [`migrations/postgres.sql`](migrations/postgres.sql) again before you deploy. Every step in it can be repeated. It adds the `duplicate_of` column and its index, fills the column in from existing records (turning any record a driver stored as a quoted JSON string back into an object), and adds the `acr_link_duplicate` function, which merges a duplicate with both rows locked. Until it has run, writes fail with an error that says so, and the health check reports it.
+
 ## Supabase store
 
 This is an optional adapter for one kind of host. Nothing else in the package uses it, it adds no dependency, and it is loaded only if you import it. The store interface, the other stores and the extension itself are the same with or without it.
@@ -288,6 +290,8 @@ const store = new SupabaseStore(createClient(process.env.SUPABASE_URL, process.e
 ```
 
 Use a client made with the service role key, in server code only. The tables have row level security on and no policies, so a client made with the anon or publishable key reads nothing and cannot write. This package does not depend on `@supabase/supabase-js`: the store uses whatever client you pass.
+
+Merging a duplicate calls the `acr_link_duplicate` database function through `rpc()`, which a client from `createClient()` has. On Supabase the migration lets only the service role call it.
 
 Each store call is one or two API requests, so where you do have a connection string, `PostgresStore` is the faster choice. Both use the same tables, and you can switch between them.
 

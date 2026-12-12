@@ -108,3 +108,27 @@ describe("SqliteStore on Node 22.5's node:sqlite", () => {
     db.close();
   });
 });
+
+describe("SqliteStore on a file from before 0.26.0", () => {
+  it("adds the duplicate_of column and fills it in from the records", async () => {
+    const { DatabaseSync } = await import("node:sqlite");
+    const db = new DatabaseSync(":memory:");
+    db.exec(`CREATE TABLE change_requests (
+      request_id TEXT PRIMARY KEY, principal TEXT NOT NULL, idempotency_key TEXT NOT NULL, status TEXT NOT NULL,
+      about TEXT NOT NULL, unread INTEGER NOT NULL, revision INTEGER NOT NULL, created_ms INTEGER NOT NULL,
+      created_at TEXT NOT NULL, updated_ms INTEGER NOT NULL, record TEXT NOT NULL, UNIQUE (principal, idempotency_key))`);
+    const old = sampleRecord({ requestId: "crq_old", idempotencyKey: "k_old", principal: "user_old", status: "duplicate", duplicateOf: "crq_s" });
+    db.prepare(
+      `INSERT INTO change_requests (request_id, principal, idempotency_key, status, about, unread, revision, created_ms, created_at, updated_ms, record)
+       VALUES (?, ?, ?, ?, ?, 0, 1, 0, ?, 0, ?)`,
+    ).run(old.requestId, old.principal, old.idempotencyKey, old.status, old.about, old.createdAt, JSON.stringify(old));
+    // As if a first upgrade stopped after adding the column.
+    db.exec("ALTER TABLE change_requests ADD COLUMN duplicate_of TEXT");
+    const store = new SqliteStore(db);
+    assert.deepEqual(await store.duplicatesOf(["crq_s"]), [{ requestId: "crq_old", principal: "user_old", duplicateOf: "crq_s" }]);
+    // Opening it again changes nothing.
+    new SqliteStore(db);
+    assert.equal((await store.duplicatesOf(["crq_s"])).length, 1);
+    db.close();
+  });
+});

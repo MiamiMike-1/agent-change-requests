@@ -6,12 +6,15 @@
  * opens a file with node:sqlite, so most servers need no extra dependency.
  */
 import {
+  CLOSED_TO_MERGES,
   DEFAULT_PAGE_SIZE,
   MAX_PAGE_SIZE,
   decodeListCursor,
   encodeListCursor,
   type ChangeFeedStore,
   type ChangeRequestStore,
+  type DuplicateLink,
+  type LinkResult,
 } from "./store.js";
 import type { ChangeRecord, ChangeRequestRecord, FeedReader, Gap, ListQuery, Page } from "./types.js";
 
@@ -41,6 +44,7 @@ CREATE TABLE IF NOT EXISTS change_requests (
   created_at      TEXT NOT NULL,
   updated_ms      INTEGER NOT NULL,
   record          TEXT NOT NULL,
+  duplicate_of    TEXT,
   UNIQUE (principal, idempotency_key)
 );
 CREATE INDEX IF NOT EXISTS change_requests_inbox ON change_requests (principal, updated_ms DESC, request_id);
@@ -79,6 +83,11 @@ function found<T extends object>(row: T | undefined | null): T | undefined {
   return Object.values(row).every((v) => v === null) ? undefined : row;
 }
 
+/** The duplicate_of column: set only on a request marked duplicate. */
+function duplicateOf(record: ChangeRequestRecord): string | null {
+  return record.status === "duplicate" && record.duplicateOf ? record.duplicateOf : null;
+}
+
 function ms(iso: string): number {
   const t = Date.parse(iso);
   if (Number.isNaN(t)) throw new Error(`Not an ISO 8601 time: ${iso}`);
@@ -92,6 +101,25 @@ export class SqliteStore implements ChangeRequestStore, ChangeFeedStore {
   constructor(db: SqliteDatabase) {
     this.db = db;
     this.db.exec(SCHEMA);
+    this.addDuplicateOf();
+  }
+
+  /** Files made before 0.26.0 get the duplicate_of column, filled in from the records. */
+  private addDuplicateOf(): void {
+    const columns = this.db.prepare("PRAGMA table_info(change_requests)").all() as { name: string }[];
+    if (!columns.some((c) => c.name === "duplicate_of")) {
+      try {
+        this.db.exec("ALTER TABLE change_requests ADD COLUMN duplicate_of TEXT");
+      } catch (error) {
+        // Another process added it first.
+        if (!/duplicate column/i.test(String((error as Error)?.message ?? error))) throw error;
+      }
+    }
+    // On every open, so a file whose first upgrade stopped partway is finished.
+    this.db.exec(
+      "UPDATE change_requests SET duplicate_of = json_extract(record, '$.duplicateOf') WHERE status = 'duplicate' AND duplicate_of IS NULL",
+    );
+    this.db.exec("CREATE INDEX IF NOT EXISTS change_requests_duplicate_of ON change_requests (duplicate_of) WHERE duplicate_of IS NOT NULL");
   }
 
   /**
@@ -134,8 +162,8 @@ export class SqliteStore implements ChangeRequestStore, ChangeFeedStore {
     const result = this.db
       .prepare(
         `INSERT INTO change_requests
-          (request_id, principal, idempotency_key, status, about, unread, revision, created_ms, created_at, updated_ms, record)
-         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+          (request_id, principal, idempotency_key, status, about, unread, revision, created_ms, created_at, updated_ms, record, duplicate_of)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
           WHERE (SELECT COUNT(*) FROM change_requests WHERE principal = ? AND created_ms >= ?) < ?`,
       )
       .run(...this.rowValues(record), record.principal, ms(since), limit);
@@ -146,13 +174,13 @@ export class SqliteStore implements ChangeRequestStore, ChangeFeedStore {
     this.db
       .prepare(
         `INSERT INTO change_requests
-          (request_id, principal, idempotency_key, status, about, unread, revision, created_ms, created_at, updated_ms, record)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (request_id, principal, idempotency_key, status, about, unread, revision, created_ms, created_at, updated_ms, record, duplicate_of)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(...this.rowValues(record));
   }
 
-  private rowValues(record: ChangeRequestRecord): [string, string, string, string, string, number, number, number, string, number, string] {
+  private rowValues(record: ChangeRequestRecord): [string, string, string, string, string, number, number, number, string, number, string, string | null] {
     return [
       record.requestId,
       record.principal,
@@ -165,6 +193,7 @@ export class SqliteStore implements ChangeRequestStore, ChangeFeedStore {
       record.createdAt,
       ms(record.updatedAt),
       JSON.stringify(record),
+      duplicateOf(record),
     ];
   }
 
@@ -176,7 +205,7 @@ export class SqliteStore implements ChangeRequestStore, ChangeFeedStore {
     const result = this.db
       .prepare(
         `UPDATE change_requests
-            SET status = ?, about = ?, unread = ?, revision = ?, updated_ms = ?, record = ?
+            SET status = ?, about = ?, unread = ?, revision = ?, updated_ms = ?, record = ?, duplicate_of = ?
           WHERE request_id = ? AND revision = ?`,
       )
       .run(
@@ -186,10 +215,58 @@ export class SqliteStore implements ChangeRequestStore, ChangeFeedStore {
         record.revision,
         ms(record.updatedAt),
         JSON.stringify(record),
+        duplicateOf(record),
         record.requestId,
         expectedRevision,
       );
     return Number(result.changes) === 1;
+  }
+
+  /**
+   * One statement: a statement that writes takes the write lock before it reads, so the
+   * survivor's status and the request's revision are checked and the mark written with no
+   * other writer in between, in this process or another one using the same file.
+   */
+  async linkDuplicate(record: ChangeRequestRecord, expectedRevision: number, survivorId: string): Promise<LinkResult> {
+    if (record.requestId === survivorId) return "survivor_closed";
+    const result = this.db
+      .prepare(
+        `UPDATE change_requests
+            SET status = ?, about = ?, unread = ?, revision = ?, updated_ms = ?, record = ?, duplicate_of = ?
+          WHERE request_id = ? AND revision = ?
+            AND EXISTS (SELECT 1 FROM change_requests s
+                         WHERE s.request_id = ? AND s.status NOT IN ('duplicate', 'declined', 'withdrawn'))`,
+      )
+      .run(
+        record.status,
+        record.about,
+        record.unread ? 1 : 0,
+        record.revision,
+        ms(record.updatedAt),
+        JSON.stringify(record),
+        survivorId,
+        record.requestId,
+        expectedRevision,
+        survivorId,
+      );
+    if (Number(result.changes) === 1) return "linked";
+    const statusOf = (id: string) =>
+      found(this.db.prepare("SELECT status FROM change_requests WHERE request_id = ?").get(id) as { status: string } | undefined)?.status;
+    const survivor = statusOf(survivorId);
+    if (survivor === undefined || statusOf(record.requestId) === undefined) return "not_found";
+    if ((CLOSED_TO_MERGES as readonly string[]).includes(survivor)) return "survivor_closed";
+    return "stale";
+  }
+
+  async duplicatesOf(ids: string[]): Promise<DuplicateLink[]> {
+    if (ids.length === 0) return [];
+    const rows = this.db
+      .prepare(
+        `SELECT request_id, principal, duplicate_of FROM change_requests
+          WHERE duplicate_of IN (${ids.map(() => "?").join(", ")}) AND status = 'duplicate'`,
+      )
+      .all(...ids) as { request_id: string; principal: string; duplicate_of: string }[];
+    return rows.map((r) => ({ requestId: r.request_id, principal: r.principal, duplicateOf: r.duplicate_of }));
   }
 
   async get(requestId: string): Promise<ChangeRequestRecord | null> {

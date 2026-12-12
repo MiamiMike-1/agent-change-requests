@@ -15,6 +15,8 @@ export {
   isChangeFeedStore,
   type ChangeRequestStore,
   type ChangeFeedStore,
+  type DuplicateLink,
+  type LinkResult,
 } from "./store.js";
 export { compareVersions, type CompareVersions } from "./versions.js";
 export {

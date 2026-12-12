@@ -1,5 +1,30 @@
 # Changelog
 
+## Duplicate merges that cannot form a circle (December 12, 2026)
+
+**Server package 0.26.0**
+
+No change to the SEP's protocol or to `SPEC_VERSION`. The Reference Implementation section describes the new merge.
+
+- `duplicateOf` is now the only record of a merge. The demand a request carries is the number of distinct principals among it and every request merged into it, directly or through a chain, counted when read. A duplicate's `original` is the outcome of the request at the end of its chain, read when the status object is built. Records no longer keep copies (`original`, `duplicates`, and the merged principals in `demandFrom`), so an outcome can no longer go back from `shipped` to an older status, as it could in 0.25 when two writes crossed.
+- A merge links the request to the end of the chain, a request that is not itself a duplicate, and checks that and writes the mark as one step. Because every link points at a request with no link of its own, merges running at once (A into B and B into A, or a longer circle) leave at least one request open. One of them is refused with `invalid_transition`.
+- When a request's status changes, every request merged into it, through any chain, gets an inbox update. Those are separate writes, made after the status change and its event, and a failed one does not fail the change: that requester misses the unread flag, but the outcome they read is never wrong. Sending the same merge again sends `status_changed` again and retries the notices.
+- A duplicate can be confirmed once the request at the end of its chain has shipped, read at the time of the call. Inbox reads, confirmations and withdrawals read the links before they write or clear an update, so a failed read changes nothing.
+- New optional store methods: `linkDuplicate()` (check and write a merge as one step) and `duplicatesOf()` (one hop of links, from an index). `MemoryStore`, `SqliteStore`, `PostgresStore` and `SupabaseStore` have both, and the conformance suite tests them.
+- `ChangeRequestService.findBrokenMerges()` lists what earlier versions left broken: duplicates in a circle (`circles`), and duplicates whose chain ends at a request that does not exist or runs into a circle (`dangling`). It does not repair them, because only the operator can tell which request should survive.
+
+**Upgrading from 0.25**
+
+- Postgres and Supabase: run [`migrations/postgres.sql`](packages/server/migrations/postgres.sql) again before you deploy. It adds the `duplicate_of` column and index, fills them in from existing records, turns records a driver stored as a quoted JSON string back into objects, adds a trigger that keeps the column in step with the record (so a server still on 0.25 during a rolling deploy cannot leave a merge out), and adds the `acr_link_duplicate()` function (on Supabase only the service role can call it). Until it has run, writes fail with an error that names the migration, and the health check fails. `SupabaseStore` needs a client with `rpc()`, which `createClient()` gives.
+- SQLite: nothing to do. The store adds the column and index to an existing file when it opens it. Don't run 0.25 and 0.26 against the same file at once.
+- A store of your own: without `linkDuplicate()`, the service writes the mark with `update()` and undoes it when it finds a circle afterwards. That catches most races but not all, so implement it to make merges safe under concurrency. Without `duplicatesOf()`, every inbox read pages through all requests to count demand.
+- Demand counts can change: they are now counted from the links, so a count raised by a merge that 0.25 later undid goes back down.
+- Builder code that reads `demandFrom`, `duplicates` or `original` from records (`listAll()`) gets values that stop changing at the upgrade. Use `statusOf()`, which reads demand and the original's outcome through the links.
+- Run `findBrokenMerges()` once after upgrading. For each circle it reports, pick the request that should survive and set it back to an open status, together with its `duplicateOf` and the `duplicate_of` column, in the database (the API never reopens a final status). Then merge the others into it again if they still need to be. A `dangling` duplicate shows no original until the request its chain names exists.
+- Chains are followed for up to 1,000 links; a duplicate further down shows no original. Merges in 0.26 always link to the end of the chain, so chains only grow when a survivor is merged on.
+- Rolling back to 0.25: duplicates merged on 0.26 have no stored `original`, so 0.25 shows them none and does not let them confirm.
+- The health checks of `PostgresStore` and `SupabaseStore` now also call `acr_link_duplicate()` (on ids that cannot exist, so it reads and writes nothing).
+
 ## SQLite cap inside an open transaction (December 12, 2026)
 
 **Server package 0.25.1**

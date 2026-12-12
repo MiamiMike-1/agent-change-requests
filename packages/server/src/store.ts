@@ -33,6 +33,25 @@ export interface ChangeRequestStore {
   /** createdAt of this principal's oldest request at or after the given time, if any. */
   oldestSubmittedSince(principal: string, since: string): Promise<string | null>;
   countUnread(principal: string): Promise<number>;
+  /**
+   * Optional, and what keeps merges safe under concurrency. Writes record (a duplicate,
+   * whose duplicateOf is survivorId) in place of the stored one as one atomic step, and
+   * only if both hold at that moment: the stored request's revision is expectedRevision,
+   * and the survivor is another request that exists and is not a duplicate, declined or
+   * withdrawn. Lock or
+   * serialize both rows, so that A into B and B into A cannot both succeed. Returns
+   * "linked" when written, "stale" for a changed revision, "survivor_closed" when the
+   * survivor is a duplicate, declined or withdrawn, and "not_found" when either request
+   * is missing. Without it, the service writes the mark with update() and undoes it when
+   * a check afterwards finds a circle, which merges running at once can still get wrong.
+   */
+  linkDuplicate?(record: ChangeRequestRecord, expectedRevision: number, survivorId: string): Promise<LinkResult>;
+  /**
+   * Optional. The requests marked duplicate whose duplicateOf is one of ids (one hop, not
+   * the whole chain), any principal, in any order. Index duplicateOf for it. Without it,
+   * the service pages through every request to find them.
+   */
+  duplicatesOf?(ids: string[]): Promise<DuplicateLink[]>;
   insertGap(gap: Gap): Promise<void>;
   listGaps(principal: string | null, since?: string): Promise<Gap[]>;
   /**
@@ -42,6 +61,19 @@ export interface ChangeRequestStore {
    */
   ping?(): Promise<void>;
 }
+
+/** What linkDuplicate did. */
+export type LinkResult = "linked" | "stale" | "survivor_closed" | "not_found";
+
+/** A request marked duplicate, as duplicatesOf returns it. */
+export interface DuplicateLink {
+  requestId: string;
+  principal: string;
+  duplicateOf: string;
+}
+
+/** Statuses a request can be merged into: anything but duplicate, declined and withdrawn. */
+export const CLOSED_TO_MERGES = ["duplicate", "declined", "withdrawn"] as const;
 
 /**
  * Where an app keeps its changes feed (SEP section 12) and how far each principal
@@ -249,6 +281,29 @@ export class MemoryStore implements ChangeRequestStore, ChangeFeedStore {
 
   async countUnread(principal: string): Promise<number> {
     return [...this.records.values()].filter((r) => r.principal === principal && r.unread).length;
+  }
+
+  async linkDuplicate(record: ChangeRequestRecord, expectedRevision: number, survivorId: string): Promise<LinkResult> {
+    // No await below: the checks and the write happen as one step.
+    if (record.requestId === survivorId) return "survivor_closed";
+    const current = this.records.get(record.requestId);
+    const survivor = this.records.get(survivorId);
+    if (!current || !survivor) return "not_found";
+    if ((CLOSED_TO_MERGES as readonly string[]).includes(survivor.status)) return "survivor_closed";
+    if (current.revision !== expectedRevision) return "stale";
+    this.records.set(record.requestId, structuredClone(record));
+    return "linked";
+  }
+
+  async duplicatesOf(ids: string[]): Promise<DuplicateLink[]> {
+    const wanted = new Set(ids);
+    const found: DuplicateLink[] = [];
+    for (const r of this.records.values()) {
+      if (r.status === "duplicate" && r.duplicateOf && wanted.has(r.duplicateOf)) {
+        found.push({ requestId: r.requestId, principal: r.principal, duplicateOf: r.duplicateOf });
+      }
+    }
+    return found;
   }
 
   async insertGap(gap: Gap): Promise<void> {

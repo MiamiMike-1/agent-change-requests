@@ -179,13 +179,13 @@ export interface InstalledChangeRequests {
 const paramsSchema = z.record(z.string(), z.unknown()).optional();
 const requestSchema = <M extends string>(method: M) => z.object({ method: z.literal(method), params: paramsSchema });
 
-function warn(onWarning: ((message: string) => void) | undefined, message: string): void {
+function warn(onWarning: ((message: string) => void) | undefined, code: string, message: string): void {
   if (onWarning) {
     onWarning(message);
     return;
   }
   const proc = (globalThis as { process?: { emitWarning?: (message: string, options: { code: string }) => void } }).process;
-  proc?.emitWarning?.(message, { code: "ACR_NO_RETENTION_TERMS" });
+  proc?.emitWarning?.(message, { code });
 }
 
 function toMcpError(error: unknown): unknown {
@@ -227,9 +227,10 @@ export function installChangeRequests(server: McpServer, options: ChangeRequests
       ...options,
       store: store!,
     });
-  if (store && store.persistent !== false && !options.policyUri) {
+  if (service.keepsContent && !options.policyUri) {
     warn(
       options.onWarning,
+      "ACR_NO_RETENTION_TERMS",
       "Agent Change Requests: this store keeps request content, and no policyUri publishes your retention terms (SEP section 1, Security Implications). Set policyUri, or pass onWarning: () => {} if the store drops content at resolution.",
     );
   }

@@ -323,3 +323,18 @@ describe("retention terms warning", () => {
     expect(install({ store: custom })).toHaveLength(1);
   });
 });
+
+describe("retention terms warning, other paths", () => {
+  it("checks the store of a service the host passes, and treats in-memory SQLite URIs as keeping nothing", async () => {
+    const { ChangeRequestService } = await import("../src/service.js");
+    const { SqliteStore } = await import("../src/sqlite.js");
+    const warnings: string[] = [];
+    const base = { appName: "App", extensionId: "com.example/change-requests", getPrincipal: () => "user_a", onWarning: (m: string) => void warnings.push(m) };
+    const file = join(mkdtempSync(join(tmpdir(), "acr-")), "requests.db");
+    installChangeRequests(new McpServer({ name: "app", version: "1.0.0" }), { ...base, service: new ChangeRequestService({ store: SqliteStore.open(file) }) });
+    expect(warnings).toHaveLength(1);
+    installChangeRequests(new McpServer({ name: "app", version: "1.0.0" }), { ...base, store: "file::memory:?cache=shared" });
+    installChangeRequests(new McpServer({ name: "app", version: "1.0.0" }), { ...base, store: "" });
+    expect(warnings).toHaveLength(1);
+  });
+});

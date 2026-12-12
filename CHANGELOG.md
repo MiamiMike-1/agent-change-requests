@@ -7,13 +7,14 @@
 - SEP section 3: a server MUST refuse, with `invalid_params`, an `idempotencyKey` shorter than 32 characters from callers it cannot tell apart (anonymous callers and credentials it treats as shared), because a request's fields can become public and a guessed key such as `req-1` would otherwise return another caller's result and ticket. The retry rules for those callers now name shared credentials too. `SPEC_VERSION` is `2026.12.12.2`.
 - Server: `submit()` refuses a key under 32 characters from an anonymous caller or a shared credential, before looking it up, and checks a shared credential's retry against the first request as it does an anonymous one. Signed-in callers are unaffected. `MIN_SHARED_KEY_LENGTH` is exported.
 
-- `installChangeRequests()` warns once when its store keeps request content and no `policyUri` is set, because the SEP's Security Implications require published retention terms when content outlives resolution. A SQLite file, `PostgresStore`, `SupabaseStore` and any store that does not say otherwise count as keeping content; `MemoryStore` and SQLite `":memory:"` do not.
+- `installChangeRequests()` warns once when its store keeps request content and no `policyUri` is set, because the SEP's Security Implications require published retention terms when content outlives resolution. A SQLite file, `PostgresStore`, `SupabaseStore` and any store that does not say otherwise count as keeping content; `MemoryStore` and in-memory SQLite (`":memory:"`, `""`, and `file:` URIs with `:memory:` or `mode=memory`) do not. A host that passes its own `service` gets the same check, from the service's store.
 - New option `onWarning` receives setup warnings. By default they go to `process.emitWarning` with code `ACR_NO_RETENTION_TERMS`, where the runtime has it. Pass `onWarning: () => {}` to silence them.
 - New optional store property `persistent`. `MemoryStore` sets it to `false`, and `SqliteStore.open()` sets it from the path. A custom store that loses its requests on restart can set `persistent: false`.
 - Nothing is refused for a missing `policyUri`: an install without one works as before.
 
 **Upgrading**
 
+- A request filed under a short key before the upgrade can no longer be retried under that key: the retry gets `invalid_params`, because replaying it would hand its ticket to anyone who guesses the key. The request itself is kept; the caller still has the ticket from its first answer, if it got one.
 - Clients that file anonymously with their own short keys get `invalid_params` and must send a random key of 32 characters or more. The client package already sends a UUID when no key is given. A relay that sets `request.key` itself must meet the same length; its default `relay:` keys do.
 - The maintainers' endpoint publishes the new revision on its changes feed.
 

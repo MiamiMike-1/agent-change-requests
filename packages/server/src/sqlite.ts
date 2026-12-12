@@ -138,7 +138,9 @@ export class SqliteStore implements ChangeRequestStore, ChangeFeedStore {
     const db = new sqlite.DatabaseSync(path);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
     const store = new SqliteStore(db);
-    store.persistent = path !== ":memory:" && path !== "";
+    // ":memory:", "" (a private temporary database), and in-memory URIs keep nothing.
+    const inMemory = path === ":memory:" || path === "" || (path.startsWith("file:") && (path.includes(":memory:") || /[?&]mode=memory(&|$)/.test(path)));
+    store.persistent = !inMemory;
     return store;
   }
 

@@ -286,6 +286,14 @@ export class ChangeRequestService {
 
   // ---- Caller side -------------------------------------------------------
 
+  /**
+   * False only when the store says it loses its requests when the process ends
+   * (ChangeRequestStore.persistent). installChangeRequests() uses it to ask for policyUri.
+   */
+  get keepsContent(): boolean {
+    return this.store.persistent !== false;
+  }
+
   /** Whether this service answers changes() (SEP section 12). */
   get changesEnabled(): boolean {
     return this.feed !== undefined;

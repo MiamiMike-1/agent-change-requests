@@ -157,7 +157,7 @@ export interface ChangesCheck {
   changes: ChangeEntry[];
   /** Of those, the breaking and deprecated entries that affect this client's targets and were not recorded before. */
   notable: ChangeEntry[];
-  /** Set when the ledger could not record this check; the next check reads the same range again. */
+  /** Set when the ledger could not record this check; the next check reads the feed again and reports the same entries, onChange included. */
   notRecorded?: Error;
 }
 
@@ -236,9 +236,16 @@ export class ChangesFeed {
     const watched = this.targets();
     const affects = (e: ChangeEntry) =>
       !watched || !e.changed?.length || e.changed.some((t) => t.type === "server" || (t.name !== undefined && watched.includes(t.name)));
-    const key = (e: ChangeEntry) => `${e.version}|${e.type}|${e.summary}`;
+    // Two entries with the same words about different targets, or published apart, are two notices.
+    const key = (e: ChangeEntry) =>
+      JSON.stringify(canonical({ version: e.version, type: e.type, summary: e.summary, publishedAt: e.publishedAt ?? "", changed: e.changed ?? [] }));
     const known = new Set(before.notices.map(key));
-    const notable = changes.filter((e) => isNotable(e) && affects(e) && !known.has(key(e)));
+    const notable = changes.filter((e) => {
+      if (!isNotable(e) || !affects(e) || known.has(key(e))) return false;
+      // An entry can come back on the next page when one is published between two reads.
+      known.add(key(e));
+      return true;
+    });
 
     // The server has answered: tell the user even if the ledger cannot record it now.
     let recordError: unknown;

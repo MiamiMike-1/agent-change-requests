@@ -52,6 +52,10 @@ describe("ChangesFeed", () => {
     expect((await feed.check()).notable.map((c) => c.summary)).toEqual(["list_invoices drops the csv flag."]);
     expect((await feed.check()).notable).toEqual([]);
     expect(seen).toHaveLength(3);
+
+    // The same words about another target are another notice.
+    await service.publishChange({ version: "1.2.0", type: "deprecated", summary: "list_invoices drops the csv flag.", changed: [{ type: "tool", name: "list_payments" }] });
+    expect((await feed.check()).notable).toHaveLength(1);
   });
 
   it("surfaces only entries about the targets the client uses", async () => {

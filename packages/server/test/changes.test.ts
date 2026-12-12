@@ -160,6 +160,32 @@ describe("changes feed (SEP section 12)", () => {
     expect(await service.pendingChanges("user_a")).toBe(0);
   });
 
+  it("clears the notice after a caller pages through the whole feed, newest first", async () => {
+    const { service } = makeService();
+    expect(await service.pendingChanges("user_a")).toBe(0);
+    for (let i = 0; i < 60; i += 1) {
+      await service.publishChange({ version: `1.${i}.0`, type: i % 20 === 19 ? "deprecated" : "added", summary: `Entry ${i}.` });
+    }
+    expect(await service.pendingChanges("user_a")).toBe(3);
+    const first = await service.changes("user_a");
+    expect(first.nextCursor).toBeDefined();
+    // Published while the caller pages: left for its next read.
+    await service.publishChange({ version: "2.0.0", type: "deprecated", summary: "Late." });
+    const second = await service.changes("user_a", { cursor: first.nextCursor! });
+    expect(second.nextCursor).toBeUndefined();
+    expect(await service.pendingChanges("user_a")).toBe(1);
+    await service.changes("user_a");
+    expect(await service.pendingChanges("user_a")).toBe(0);
+  });
+
+  it("counts old entries as read when a principal's first call turns the notice on", async () => {
+    const { service } = makeService();
+    await service.publishChange({ version: "1.0.0", type: "deprecated", summary: "Old." });
+    await service.setChangeNotice("user_new", true);
+    await service.changes("user_new", { sinceVersion: "2.0.0" });
+    expect(await service.pendingChanges("user_new")).toBe(0);
+  });
+
   it("works out currentVersion from the entries the caller may see", async () => {
     const { service } = makeService();
     const a = await service.submit("user_a", request());

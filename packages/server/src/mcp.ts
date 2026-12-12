@@ -344,7 +344,7 @@ export function registerChangeRequestTools(server: McpServer, options: McpAdapte
     tools["whats_new"] = server.registerTool(
       "whats_new",
       {
-        description: `What ${appName} has shipped: new tools, changed behavior, deprecations, and removals, newest first. Pass the version you last saw as sinceVersion (or a time as since) to see only what came after. Call it when a result says changes may affect you, and before relying on a tool you have not used in a while. Entries marked BREAKING can make a call that worked before fail.`,
+        description: `What ${appName} has shipped: new tools, changed behavior, deprecations, and removals, newest first. Call it with no arguments when a result says changes may affect you: that lists everything and clears the note once you have read every page. sinceVersion (or a time as since) narrows the list to what came after, but leaves out anything published under an older version. Call it before relying on a tool you have not used in a while. Entries marked BREAKING can make a call that worked before fail.`,
         inputSchema: {
           sinceVersion: z.string().optional().describe("Only changes after this version."),
           since: z.string().optional().describe("Only changes published after this ISO 8601 time."),

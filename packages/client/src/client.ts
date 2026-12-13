@@ -529,6 +529,17 @@ function fingerprintOf(input: SubmitParams): string {
 }
 
 /**
+ * The fingerprint ledgers before client 0.10.0 kept, so their exact retries are still
+ * found. It joined the target with "/", so it is used only when no part holds one.
+ */
+function legacyFingerprintOf(input: SubmitParams): string | undefined {
+  const parts = input.target ? [input.target.type, input.target.name ?? "", input.target.component ?? ""] : [];
+  if (parts.some((p) => p.includes("/"))) return undefined;
+  const norm = (s: string | undefined) => (s ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+  return createHash("sha256").update([input.kind, norm(input.title), norm(input.description), parts.join("/")].join("\n")).digest("hex").slice(0, 32);
+}
+
+/**
  * A digest of the target as the caller named it. The ledger keeps this, not a private
  * name. Keyed with the ledger's salt, so a name cannot be found by hashing guesses; without
  * a salt it is the plain digest that ledgers before 0.8.0 kept, still matched.
@@ -754,6 +765,8 @@ export class ChangeRequestsClient {
     // An exact retry is suppressed. A different request about the same target is only
     // pointed out: two problems can share a tool, so the caller decides.
     const fingerprint = fingerprintOf(input);
+    const legacyFingerprint = legacyFingerprintOf(input);
+    const sameRequest = (f: string | undefined) => f !== undefined && (f === fingerprint || f === legacyFingerprint);
     // Redaction may have changed the target the ledger holds, so match on its digest.
     const salt = input.target ? this.saltOf(data) : undefined;
     const targetKey = targetKeyOf(input.target, salt);
@@ -761,11 +774,11 @@ export class ChangeRequestsClient {
     const open = await this.openRequests(
       data,
       (e) =>
-        e.fingerprint === fingerprint ||
+        sameRequest(e.fingerprint) ||
         (e.targetKey !== undefined && (e.targetKey === targetKey || e.targetKey === legacyKey)) ||
         sameTarget(input.target, e.target),
     );
-    const retry = open.find((o) => o.entry.fingerprint === fingerprint);
+    const retry = open.find((o) => sameRequest(o.entry.fingerprint));
     if (retry) return { submitted: false, reason: "already_filed", requestId: retry.status.requestId, status: retry.status.status };
     if (open.length > 0 && !options.newProblem) {
       return {

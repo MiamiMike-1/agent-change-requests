@@ -190,8 +190,9 @@ export function redactSubmission<T extends Record<string, unknown>>(
           // An identifier is checked against other servers' names. One that is a path (a
           // drive, a home folder, three or more levels, a backslash, a URI) goes through the
           // path rules too; a name like /fs/read stays.
-          const named = names.text(inner, "target.name", findings);
-          target[field] = PATH_LIKE.test(named) ? paths.text(named, "target.name", findings) : named;
+          // Paths go first: a URI's credentials, once replaced, would hide its local path.
+          const pathed = PATH_LIKE.test(inner) ? paths.text(inner, "target.name", findings) : inner;
+          target[field] = names.text(pathed, "target.name", findings);
         } else target[field] = redactor.value(inner, `target.${field}`, findings);
       }
       out[key] = target;

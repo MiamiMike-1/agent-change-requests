@@ -141,4 +141,11 @@ describe("secrets in target names", () => {
     }
     expect((redactSubmission({ kind: "bug", title: "t", description: "d", target: { type: "tool", name: "list_invoices" } }).params.target as { name: string }).name).toBe("list_invoices");
   });
+
+  it("removes both the credentials and the local path from a URL in a tool name", () => {
+    const { params } = redactSubmission({ kind: "bug", title: "t", description: "d", target: { type: "tool", name: "https://alice:password@localhost/private-project/data" } });
+    const name = (params.target as { name: string }).name;
+    expect(name).not.toContain("password");
+    expect(name).not.toContain("private-project");
+  });
 });

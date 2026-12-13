@@ -819,6 +819,9 @@ describe("the duplicate check reads the inbox without clearing it (SEP 2026.12.1
     await service.transition(filed.result.requestId, { status: "needs_info", message: "Which customer field?" });
     expect(await cr.submit({ ...gap, title: "Other words" })).toMatchObject({ reason: "possible_duplicate" });
     expect(await service.pendingUpdates("user_a")).toBe(1);
+    // The ledger did not take the new status from the check either: the inbox still reports the question.
+    const inbox = await cr.checkInbox();
+    expect(inbox.updated.map((s) => [s.requestId, s.status])).toEqual([[filed.result.requestId, "needs_info"]]);
   });
 
   it("files as before for an anonymous caller, who has no inbox", async () => {

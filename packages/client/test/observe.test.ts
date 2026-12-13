@@ -570,8 +570,10 @@ describe("inbox adoption (adoptFromInbox)", () => {
     if (!filed.submitted) throw new Error("not filed");
     const two = await setup({ adoptFromInbox: true }, { service: one.service } as never);
     await two.cr.checkInbox();
-    await two.cr.submit({ ...gap(1), idempotencyKey: "key-a" });
-    await two.cr.submit({ ...gap(1), idempotencyKey: "key-a" });
+    // The adopted request is open about the same target: pointed out, then replayed on request.
+    expect(await two.cr.submit({ ...gap(1), idempotencyKey: "key-a" })).toMatchObject({ reason: "possible_duplicate" });
+    await two.cr.submit({ ...gap(1), idempotencyKey: "key-a" }, { newProblem: true });
+    await two.cr.submit({ ...gap(1), idempotencyKey: "key-a" }, { newProblem: true });
     expect(Object.values(two.ledger.load().submissions)).toEqual([1]);
     expect(two.ledger.load().requests[filed.result.requestId]).toMatchObject({ adopted: false, workaround: "Workaround 1" });
   });

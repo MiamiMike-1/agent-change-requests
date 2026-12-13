@@ -649,11 +649,15 @@ export class ChangeRequestService {
     return due.length;
   }
 
-  /** All notice counts for one result. The reminder to confirm follows its cadence. */
-  async notices(principal: string | null | undefined): Promise<NoticeCounts> {
+  /**
+   * All notice counts for one result. The reminder to confirm follows its cadence. With
+   * quiet, for a read with markSeen: false, the reminder is left out and its cadence kept:
+   * a client's own check would otherwise spend it where the model never sees it.
+   */
+  async notices(principal: string | null | undefined, options: { quiet?: boolean } = {}): Promise<NoticeCounts> {
     return {
       updates: await this.pendingUpdates(principal),
-      unconfirmed: await this.confirmReminderDue(principal),
+      unconfirmed: options.quiet ? 0 : await this.confirmReminderDue(principal),
       changes: await this.pendingChanges(principal),
     };
   }

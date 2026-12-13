@@ -772,3 +772,14 @@ describe("markSeen: false", () => {
     expect(closed?.target).toBeUndefined();
   });
 });
+
+describe("notices for a markSeen: false read", () => {
+  it("leaves the reminder to confirm out and does not spend its cadence", async () => {
+    const { service } = makeService();
+    const filed = await service.submit("user_a", request());
+    await service.transition(filed.requestId, { status: "shipped", resolution: shippedResolution, version: "1.2.0" });
+    await service.list("user_a");
+    expect((await service.notices("user_a", { quiet: true })).unconfirmed).toBe(0);
+    expect((await service.notices("user_a")).unconfirmed).toBe(1);
+  });
+});

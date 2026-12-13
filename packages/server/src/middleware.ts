@@ -326,14 +326,15 @@ export function installChangeRequests(server: McpServer, options: ChangeRequests
     low.setRequestHandler(requestSchema(method), async (request, extra) => {
       try {
         const principal = await options.getPrincipal(extra as CallInfo);
-        const result = await fn(principal, withoutMeta(request.params));
+        const params = withoutMeta(request.params);
+        const result = await fn(principal, params);
         // SEP section 1: every answer names the revision this server implements, so a
         // relaying server learns of a newer one from a call it already makes.
         // By now the method has done its work. A notice count that cannot be read is left
         // out, as on the tool path: it must not turn a stored submit into an error.
         let counts: ReturnType<typeof noticeMeta>;
         try {
-          counts = noticeMeta(await service.notices(principal));
+          counts = noticeMeta(await service.notices(principal, { quiet: params.markSeen === false }));
         } catch {
           counts = undefined;
         }

@@ -148,8 +148,13 @@ export class Redactor {
 /** The default rules that find paths, run over a tool, prompt or extension name that looks like one. */
 const PATH_RULES = new Set(["file_uri", "local_uri", "windows_path", "file_path"]);
 
-/** Rules for secrets, applied to target names too. */
-const SECRET_RULES = new Set(["private_key", "jwt", "bearer", "api_key", "assigned_secret", "url_credentials", "long_token"]);
+/**
+ * Rules for secrets, applied to target names too. long_token is left out, since a long
+ * identifier with a digit is an ordinary tool name, and the sk_/pk_/rk_ key shape is
+ * narrowed to keys marked live or test, so a name like pk_lookup_records stays.
+ */
+const SECRET_RULES = new Set(["private_key", "jwt", "bearer", "api_key", "assigned_secret", "url_credentials"]);
+const NAME_API_KEY = /\b(?:sk|pk|rk)[-_](?:live|test)[-_][A-Za-z0-9]{16,}\b|\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b|\bAKIA[0-9A-Z]{16}\b|\bxox[abprs]-[A-Za-z0-9-]{10,}\b|\bAIza[0-9A-Za-z_-]{30,}\b/g;
 const PATH_LIKE = /\\|^\s*(?:[A-Za-z]:\/|~\/|\/(?:[^/]+\/){2,}|[a-z][a-z0-9+.-]*:\/\/)/i;
 
 /** Fields that hold fixed vocabulary, never model-written text. */
@@ -173,7 +178,13 @@ export function redactSubmission<T extends Record<string, unknown>>(
       out[key] = value;
     } else if (key === "target" && value && typeof value === "object") {
       // Identifiers keep their shape, but a secret pasted into one is still removed.
-      const names = new Redactor({ ...options, rules: (options.rules ?? DEFAULT_RULES).filter((r) => SECRET_RULES.has(r.name)), extraRules: [] });
+      const names = new Redactor({
+        ...options,
+        rules: (options.rules ?? DEFAULT_RULES)
+          .filter((r) => SECRET_RULES.has(r.name))
+          .map((r) => (r.name === "api_key" && DEFAULT_RULES.includes(r) ? { ...r, pattern: NAME_API_KEY } : r)),
+        extraRules: [],
+      });
       const paths = new Redactor({
         rules: (options.rules ?? DEFAULT_RULES).filter((r) => PATH_RULES.has(r.name)),
         ...(options.localSchemes ? { localSchemes: options.localSchemes } : {}),

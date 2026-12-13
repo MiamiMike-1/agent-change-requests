@@ -362,9 +362,11 @@ class NotShippedError extends Error {
     super(
       status.status === "duplicate" && status.original?.status === "shipped"
         ? `${status.requestId} is a duplicate of a request whose fix reached only that request's requester, so no acceptance test ran. If you filed that request too, check it instead.`
-        : ["declined", "withdrawn", "duplicate"].includes(status.status)
-          ? `${status.requestId} is ${status.status}: it will not ship, and no acceptance test ran.`
-          : `${status.requestId} is ${status.status}, not shipped: no acceptance test ran. Check again once it ships.`,
+        : status.status === "duplicate" && status.original && !["declined", "withdrawn", "duplicate"].includes(status.original.status)
+          ? `${status.requestId} is a duplicate of a request that has not shipped yet (${status.original.status}): no acceptance test ran. Check again once it ships.`
+          : ["declined", "withdrawn", "duplicate"].includes(status.status)
+            ? `${status.requestId} is ${status.status}: it will not ship, and no acceptance test ran.`
+            : `${status.requestId} is ${status.status}, not shipped: no acceptance test ran. Check again once it ships.`,
     );
   }
 }
@@ -530,11 +532,11 @@ function fingerprintOf(input: SubmitParams): string {
 
 /**
  * The fingerprint ledgers before client 0.10.0 kept, so their exact retries are still
- * found. It joined the target with "/", so it is used only when no part holds one.
+ * found. It joined the target with "/"; it is only compared with entries already written,
+ * so a name and component that split the same text differently is the one old ambiguity left.
  */
-function legacyFingerprintOf(input: SubmitParams): string | undefined {
+function legacyFingerprintOf(input: SubmitParams): string {
   const parts = input.target ? [input.target.type, input.target.name ?? "", input.target.component ?? ""] : [];
-  if (parts.some((p) => p.includes("/"))) return undefined;
   const norm = (s: string | undefined) => (s ?? "").trim().replace(/\s+/g, " ").toLowerCase();
   return createHash("sha256").update([input.kind, norm(input.title), norm(input.description), parts.join("/")].join("\n")).digest("hex").slice(0, 32);
 }
@@ -1324,8 +1326,9 @@ export class ChangeRequestsClient {
     // a tool that writes would take effect) unless it shipped. confirmShipped passes only
     // requests the inbox showed as verifiable.
     // Without consent no call is made at all: every known test is not_evaluated, even if
-    // consent comes on while this runs, since the status was never read.
-    if (!this.enabled()) {
+    // consent comes on while this runs, since the status was never read. A server that does
+    // not advertise the extension is still an error, below.
+    if (!allowed(this.options)) {
       const known = (validTests(entry?.acceptanceTests) ? entry.acceptanceTests : undefined) ?? (validTests(inboxTests) ? inboxTests : undefined) ?? [];
       return { outcome: "not_evaluated", tests: known.map((_, index) => ({ index, outcome: "not_evaluated" as const })), status: null };
     }

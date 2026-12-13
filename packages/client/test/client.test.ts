@@ -322,6 +322,18 @@ describe("safe replay (SEP section 11)", () => {
     expect(calls).toBe(0);
   });
 
+  it("says a duplicate of a request still open can ship later", async () => {
+    const ctx = await setup({ trustReadOnlyHints: true });
+    const first = await ctx.cr.submit(gap);
+    const second = await ctx.cr.submit({ ...gap, title: "Same gap, other words" }, { newProblem: true });
+    if (!first.submitted || !second.submitted) throw new Error("not submitted");
+    await ctx.service.transition(second.result.requestId, { status: "duplicate", duplicateOf: first.result.requestId });
+    const refused = await ctx.cr.retestAndConfirm(second.result.requestId).then(() => null, (e: Error & { data?: { reason?: string } }) => e);
+    expect(refused?.data?.reason).toBe("not_shipped");
+    expect(refused?.message).toContain("has not shipped yet");
+    expect(refused?.message).not.toContain("will not ship");
+  });
+
   it("runs nothing when consent is off at the start, even if it comes on during the run", async () => {
     let consent = false;
     const ctx = await setup({ trustReadOnlyHints: true, consent: () => consent });

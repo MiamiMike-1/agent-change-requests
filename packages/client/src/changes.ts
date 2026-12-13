@@ -36,7 +36,9 @@ const NOTICE_PATTERNS = [UPDATE_NOTICE_LINE, UNCONFIRMED_NOTICE_LINE, CHANGES_NO
  * ordinary output. Internal: client.ts uses it to find and remove notices.
  */
 export function trailingNotices(text: string): { body: string; notices: string[] } {
-  const lines = text.split(/\r?\n/);
+  // Each line keeps its own terminator, so the app's text before the notices is returned
+  // as it was, line endings included, less only the break before the first notice.
+  const lines = text.split(/(?<=\n)/);
   const notices: string[] = [];
   let end = lines.length;
   for (let i = lines.length - 1; i >= 0; i -= 1) {
@@ -46,7 +48,7 @@ export function trailingNotices(text: string): { body: string; notices: string[]
     notices.unshift(line);
     end = i;
   }
-  return { body: notices.length ? lines.slice(0, end).join("\n").replace(/\s+$/, "") : text, notices };
+  return { body: notices.length ? lines.slice(0, end).join("").replace(/(?:\r?\n[ \t]*)+$/, "") : text, notices };
 }
 
 /** The first notice line in content that matches pattern, or undefined. Internal. */
@@ -218,6 +220,12 @@ export interface ChangesCheck {
   notable: ChangeEntry[];
   /** Set when the ledger could not record this check; the next check reads the feed again and reports the same entries, onChange included. */
   notRecorded?: Error;
+  /**
+   * Set when inspect() stopped because consent was withdrawn. The entries it did not
+   * announce are not recorded, but the server already counts them as read, so no later
+   * notice brings them back: call check() once consent returns.
+   */
+  stopped?: true;
 }
 
 /** Whether an entry is one a client should surface to the user. */
@@ -329,13 +337,17 @@ export class ChangesFeed {
     const partial = (): ChangesCheck => {
       const out: ChangesCheck = { currentVersion, changes, notable };
       if (recordError !== undefined) out.notRecorded = recordError instanceof Error ? recordError : new Error(String(recordError));
+      if (stopped) out.stopped = true;
       return out;
     };
     let cursor: string | undefined;
     let stopped = false;
     do {
       // Consent withdrawn while a notice-started read runs: read and announce no more.
-      if (!mayGoOn()) break;
+      if (!mayGoOn()) {
+        stopped = true;
+        break;
+      }
       const query: ChangesQuery = {};
       if (cursor) query.cursor = cursor;
       let page: ChangesPage;

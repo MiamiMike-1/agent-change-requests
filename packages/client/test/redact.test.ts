@@ -142,6 +142,13 @@ describe("secrets in target names", () => {
     expect((redactSubmission({ kind: "bug", title: "t", description: "d", target: { type: "tool", name: "list_invoices" } }).params.target as { name: string }).name).toBe("list_invoices");
   });
 
+  it("keeps long tool names and names that start like a key prefix", () => {
+    for (const name of ["list_invoices_for_customer_by_period_2024_v2_extended", "pk_lookup_customer_records", "sk_search_documents_by_tag"]) {
+      const { params } = redactSubmission({ kind: "bug", title: "t", description: "d", target: { type: "tool", name } });
+      expect((params.target as { name: string }).name).toBe(name);
+    }
+  });
+
   it("removes both the credentials and the local path from a URL in a tool name", () => {
     const { params } = redactSubmission({ kind: "bug", title: "t", description: "d", target: { type: "tool", name: "https://alice:password@localhost/private-project/data" } });
     const name = (params.target as { name: string }).name;

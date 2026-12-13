@@ -4,6 +4,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { describe, expect, it } from "vitest";
 import { ChangeRequestsClient, ChangesCheckError, ChangesFeed, MemoryChangesLedger, MemoryLedger, changesCount, discoverSettings, knownSettings, type ChangeEntry } from "../src/index.js";
+import { trailingNotices } from "../src/changes.js";
 import { McpError } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 
@@ -256,7 +257,8 @@ describe("ChangesFeed.inspect() and consent withdrawn mid-read", () => {
     await service.publishChange({ version: "1.0.0", type: "deprecated", summary: "first" });
     await service.publishChange({ version: "1.1.0", type: "deprecated", summary: "second" });
     const result = (await client.callTool({ name: "list_invoices", arguments: {} })) as { content: unknown[]; _meta?: Record<string, unknown> };
-    await feed.inspect(result);
+    const stoppedRun = await feed.inspect(result);
+    expect(stoppedRun?.stopped).toBe(true);
     expect(told).toHaveLength(1);
     // The one not announced is not recorded either: a later check with consent announces it.
     expect(feed.notices()).toHaveLength(1);
@@ -266,5 +268,11 @@ describe("ChangesFeed.inspect() and consent withdrawn mid-read", () => {
     expect(new Set(told).size).toBe(2);
     expect(again.notable).toHaveLength(1);
     expect(feed.notices()).toHaveLength(2);
+    expect(again.stopped).toBeUndefined();
+  });
+
+  it("keeps the app's own line endings when it removes a trailing notice", () => {
+    const text = "a,b\r\n1,2\r\n3,4\r\n\r\n2 of your change requests have an update.";
+    expect(trailingNotices(text)).toEqual({ body: "a,b\r\n1,2\r\n3,4", notices: ["2 of your change requests have an update."] });
   });
 });

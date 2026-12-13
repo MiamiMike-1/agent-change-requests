@@ -157,6 +157,15 @@ describe("secrets in target names", () => {
     expect((params.target as { name: string }).name).toBe("<redacted>");
   });
 
+  it("applies the host's local schemes to a tool name with no //", () => {
+    const { params, findings } = redactSubmission(
+      { kind: "bug", title: "t", description: "d", target: { type: "tool", name: "myeditor:open?path=/srv/acme/a.ts" } },
+      { localSchemes: ["myeditor"] },
+    );
+    expect((params.target as { name: string }).name).toBe("myeditor:<path>");
+    expect(findings.some((f) => f.path === "target.name")).toBe(true);
+  });
+
   it("removes both the credentials and the local path from a URL in a tool name", () => {
     const { params } = redactSubmission({ kind: "bug", title: "t", description: "d", target: { type: "tool", name: "https://alice:password@localhost/private-project/data" } });
     const name = (params.target as { name: string }).name;

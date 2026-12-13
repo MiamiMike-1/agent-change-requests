@@ -181,8 +181,11 @@ export function redactSubmission<T extends Record<string, unknown>>(
     } else if (key === "target" && value && typeof value === "object") {
       // Identifiers keep their shape. The host's own values and other servers' names go
       // first, then the path rules, then only clear secret formats.
+      // The host's local schemes run here too, unconditionally: "myeditor:open?path=..."
+      // has no "//", so the path gate below would not catch it.
       const literals = new Redactor({
         rules: [],
+        ...(options.localSchemes ? { localSchemes: options.localSchemes } : {}),
         ...(options.foreignNames ? { foreignNames: options.foreignNames } : {}),
         ...(options.sensitiveValues ? { sensitiveValues: options.sensitiveValues } : {}),
       });

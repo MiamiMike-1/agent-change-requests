@@ -15,7 +15,7 @@ import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { ClientCapabilities } from "@modelcontextprotocol/sdk/types.js";
 import { ResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { AcceptanceTestError, runAcceptanceTest } from "./acceptance.js";
-import { CHANGES_NOTICE_LINE } from "./changes.js";
+import { CHANGES_NOTICE_LINE, isNoticeText } from "./changes.js";
 import { discoverSettings, knownSettings } from "./discover.js";
 import { LedgerError, LedgerLockTimeout } from "./json-file.js";
 import { MemoryLedger, type Ledger, type LedgerData, type LedgerEntry } from "./ledger.js";
@@ -355,12 +355,15 @@ function isRequestRefusal(error: unknown): boolean {
   return reason !== undefined && REQUEST_REASONS.includes(reason);
 }
 
-/** retestAndConfirm found no acceptance tests, in the ledger or on the server. */
 /** retestAndConfirm on a request that has not shipped: no test runs. Refuses that one request. */
 class NotShippedError extends Error {
   readonly data = { reason: "not_shipped" };
-  constructor(requestId: string, status: string) {
-    super(`${requestId} is ${status}, not shipped: no acceptance test ran. Check again once it ships.`);
+  constructor(status: StatusObject) {
+    super(
+      status.status === "duplicate" && status.original?.status === "shipped"
+        ? `${status.requestId} is a duplicate of a request whose fix reached only that request's requester: there is nothing this requester can check, and no acceptance test ran.`
+        : `${status.requestId} is ${status.status}, not shipped: no acceptance test ran. Check again once it ships.`,
+    );
   }
 }
 
@@ -372,6 +375,7 @@ function verifiable(s: StatusObject): boolean {
   return s.status === "shipped" || (s.status === "duplicate" && s.original?.status === "shipped" && s.original.resolution?.availability !== "requester");
 }
 
+/** retestAndConfirm found no acceptance tests, in the ledger or on the server. */
 class NoTestsError extends Error {
   constructor() {
     super("No acceptance tests recorded for this request. Call confirm() with your own outcome.");
@@ -477,19 +481,10 @@ export function changesNoticeLine(count: number, changesTool: string): string {
   return `${count} ${noun} may affect your use of this server. Call ${changesTool} to see them.`;
 }
 
-/**
- * A notice is a text block of its own: one short line. A longer block that only quotes
- * the wording (help text, a document about the extension) is ordinary output.
- */
 function isTextMatching(c: unknown, pattern: RegExp): boolean {
   const text = (c as { type?: string; text?: string }).text;
-  if ((c as { type?: string }).type !== "text" || typeof text !== "string") return false;
-  const line = text.trim();
-  return line.length <= NOTICE_MAX_LENGTH && !/[\r\n]/.test(line) && pattern.test(line);
+  return (c as { type?: string }).type === "text" && typeof text === "string" && isNoticeText(text, pattern);
 }
-
-/** Longest text block still read as a notice line. */
-const NOTICE_MAX_LENGTH = 300;
 
 function isUpdateBlock(c: unknown): boolean {
   return isTextMatching(c, NOTICE_LINE);
@@ -525,7 +520,9 @@ export function changeRequestsCapabilities(
     const existing = (base as { extensions?: Record<string, object> }).extensions;
     if (!existing || !(extensionId in existing)) return base;
     const { [extensionId]: _dropped, ...extensions } = existing;
-    return { ...base, extensions } as ClientCapabilities;
+    if (Object.keys(extensions).length > 0) return { ...base, extensions } as ClientCapabilities;
+    const { extensions: _none, ...rest } = base as { extensions?: unknown };
+    return rest as ClientCapabilities;
   }
   const extensions = { ...((base as { extensions?: Record<string, object> }).extensions ?? {}), [extensionId]: {} };
   return { ...base, extensions } as ClientCapabilities;
@@ -636,7 +633,7 @@ export class ChangeRequestsClient {
           component: { type: "string", description: "For an extension target: the part of it, such as spec." },
         },
         required: ["type"],
-        description: `Which of ${server}'s tools, resources, or prompts this is about.`,
+        description: `Which of ${server}'s tools, resources, or prompts this is about, or type extension with the extension's identifier as name (and optionally a component, such as spec) for a request about an extension it implements.`,
       },
       context: {
         type: "object",
@@ -708,6 +705,12 @@ export class ChangeRequestsClient {
     const text = (t: string, isError = false) => ({ content: [{ type: "text" as const, text: t }], ...(isError ? { isError } : {}) });
     try {
       const { newProblem, ...params } = args as SubmitParams & { newProblem?: unknown };
+      // component belongs only to an extension target; the server refuses it elsewhere.
+      const target = params.target as { type?: unknown; component?: unknown } | undefined;
+      if (target && typeof target === "object" && target.type !== "extension" && "component" in target) {
+        const { component: _component, ...rest } = target;
+        (params as { target?: unknown }).target = rest;
+      }
       const outcome = await this.submit(params as SubmitParams, { newProblem: newProblem === true });
       if (outcome.submitted) {
         const filed = outcome.result.replayed
@@ -1327,7 +1330,7 @@ export class ChangeRequestsClient {
     // Without consent no call is made at all, and every test below is not_evaluated.
     if (inboxTests === undefined && this.enabled()) {
       current = await this.getWith(requestId, ticket);
-      if (!verifiable(current)) throw new NotShippedError(requestId, current.status);
+      if (!verifiable(current)) throw new NotShippedError(current);
     }
     let tests = (validTests(entry?.acceptanceTests) ? entry.acceptanceTests : undefined) ?? (validTests(inboxTests) ? inboxTests : undefined) ?? [];
     if (tests.length === 0) {

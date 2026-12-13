@@ -7,10 +7,10 @@
 No change to the SEP or to `SPEC_VERSION`.
 
 - `retestAndConfirm()` reads the request's current status first and runs nothing unless it shipped, or is a duplicate whose original shipped to everyone. Before, it ran the stored tests on a request that had not shipped (a test of a tool that writes would take effect) and only then failed to confirm. It now throws an error with `data.reason` `not_shipped`, which `confirmShipped()` treats as a refusal of that one request. Without consent no call is made, as before.
-- `ChangesFeed.inspect()` acts on a changes notice only with consent and never in an ephemeral session, since acting reads the feed, writes the ledger and calls `onChange`. `read()` and `check()` still work without consent.
+- `ChangesFeed.inspect()` acts on a changes notice only with consent and never in an ephemeral session, since acting reads the feed, writes the ledger and calls `onChange`. `read()` and `check()` still work without consent. **Upgrading:** a host that calls `inspect()` must now pass `consent` to `ChangesFeed`, or call `check()` itself; without it, `inspect()` returns null.
 - `changeRequestsCapabilities()` with consent off removes this extension from a `base` reused from a session with consent, and keeps every other entry.
-- A notice is now only a text block of its own: one line, at most 300 characters. A longer block that quotes the wording (help text, documentation) is ordinary output: it is no longer stripped without consent, and no longer triggers an inbox or feed read with it. `changesCount()` follows the same rule.
-- `submissionTool()` lets the model name an `extension` target, with an optional `component`, as the SEP and the server accept.
+- A notice is now only a text block of its own, a single line. A block of several lines that quotes the wording (help text, documentation) is ordinary output: it is no longer stripped without consent, and no longer triggers an inbox or feed read with it. `changesCount()` follows the same rule.
+- `submissionTool()` lets the model name an `extension` target, with an optional `component`, as the SEP and the server accept; `callSubmissionTool()` drops a `component` the model put on another target type, which the server would refuse.
 - Already fixed in earlier releases and checked again here: a call that gets no answer fails the check rather than scoring as an error result, and an acceptance schema that cannot be compiled makes that test `not_evaluated` without stopping `confirmShipped()`.
 
 ## Status events: one listener, no shared credentials (December 12, 2026)

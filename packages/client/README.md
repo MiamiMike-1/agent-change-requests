@@ -97,6 +97,7 @@ import { ChangesFeed, FileChangesLedger } from "@agent-change-requests/client";
 
 const feed = new ChangesFeed(client, {
   extensionId: "com.example/change-requests",
+  consent: true,                              // the user's choice; inspect() acts only with it
   ledger: new FileChangesLedger(".agent/invoices-changes.json"),
   targets: ["list_invoices"],                 // only surface entries about tools you use
   onChange: (entry) => tellTheUser(entry),    // breaking and deprecated entries, once each
@@ -105,7 +106,7 @@ await feed.inspect(toolResult);               // checks when a result announces 
 const { notable } = await feed.check();       // or check yourself
 ```
 
-Additions and fixes never reach `onChange`, so they don't interrupt. `feed.notices()` lists what was recorded for a later session, and `feed.tool()` / `feed.callTool()` give the model one `whats_new` tool. Reading the feed sends nothing about the user, so it works without submission consent; the extension is advertised on the call only with consent.
+Additions and fixes never reach `onChange`, so they don't interrupt. `feed.notices()` lists what was recorded for a later session, and `feed.tool()` / `feed.callTool()` give the model one `whats_new` tool. Reading the feed sends nothing about the user, so `read()` and `check()` work without consent; the extension is advertised on the call, and `inspect()` acts on a notice, only with consent (never in an ephemeral session).
 
 ## The server's scorecard
 

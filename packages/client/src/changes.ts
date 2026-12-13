@@ -135,7 +135,11 @@ export class FileChangesLedger implements ChangesLedger {
 export interface ChangesFeedOptions {
   /** The identifier the server advertises, e.g. "com.example/change-requests". */
   extensionId: string;
-  /** Whether the user or operator enabled the extension for this server. Only decides whether the call advertises it. */
+  /**
+   * Whether the user or operator enabled the extension for this server. It decides whether
+   * a call advertises the extension, and whether inspect() acts on a notice; read() and
+   * check() work without it.
+   */
   consent?: boolean | (() => boolean);
   ephemeral?: boolean;
   serverName?: string;
@@ -167,16 +171,23 @@ export function isNotable(entry: ChangeEntry): boolean {
 }
 
 /** The unread changes count a result carries, in _meta or in the text line. 0 when none. */
+/**
+ * A notice is a text block of its own, a single line. A block of several lines that only
+ * quotes the wording (help text, a document about the extension) is ordinary output.
+ * Internal: client.ts uses it for the update and reminder lines too.
+ */
+export function isNoticeText(text: string, pattern: RegExp): boolean {
+  const line = text.trim();
+  return !/[\r\n]/.test(line) && pattern.test(line);
+}
+
 export function changesCount(result: { content?: unknown[]; _meta?: Record<string, unknown> }, extensionId: string): number {
   const fromMeta = (result._meta?.[extensionId] as { changes?: unknown } | undefined)?.changes;
   if (typeof fromMeta === "number") return fromMeta;
   for (const c of result.content ?? []) {
     const text = (c as { type?: string; text?: unknown }).text;
     if ((c as { type?: string }).type !== "text" || typeof text !== "string") continue;
-    // A notice is a text block of its own, one short line; a block that quotes the wording is not.
-    const line = text.trim();
-    if (line.length > 300 || /[\r\n]/.test(line)) continue;
-    const match = CHANGES_NOTICE_LINE.exec(line);
+    const match = isNoticeText(text, CHANGES_NOTICE_LINE) ? CHANGES_NOTICE_LINE.exec(text.trim()) : null;
     if (match) return Number(match[1]);
   }
   return 0;

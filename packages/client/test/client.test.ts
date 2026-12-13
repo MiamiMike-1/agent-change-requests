@@ -89,6 +89,7 @@ describe("advertising", () => {
     // A base reused from a session with consent loses this extension, and only this one.
     const base = { extensions: { [EXT]: {}, "com.example/other": {} } } as never;
     expect(changeRequestsCapabilities(EXT, { consent: false }, base)).toEqual({ extensions: { "com.example/other": {} } });
+    expect(changeRequestsCapabilities(EXT, { consent: false }, { extensions: { [EXT]: {} } } as never)).toEqual({});
   });
 
   it("lets the model name an extension target in the submission tool", async () => {

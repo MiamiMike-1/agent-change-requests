@@ -1,5 +1,14 @@
 # Changelog
 
+## A duplicate check that reads the inbox without clearing it (December 13, 2026)
+
+**Server package 0.30.0, client package 0.11.0, SEP revision 2026.12.13**
+
+- SEP section 7: `changeRequests/list` and `changeRequests/get` accept `markSeen: false`. The server returns the same result and leaves every update unread; any other non-boolean value is refused with `invalid_params`. A client uses it for reads that are not the requester collecting its answers. Section 6: an open request's status object in `list` carries its `target`. Section 9: the duplicate check before filing reads with `markSeen: false` and covers requests filed by other sessions of the same principal. `SPEC_VERSION` is `2026.12.13`.
+- Server: `service.list()` and `service.get()` take `markSeen`, and the middleware passes it through. A read with `markSeen: false` carries no reminder to confirm and does not spend its cadence (`service.notices(principal, { quiet: true })`), so a client's own check cannot use up a reminder the model never sees. The model-facing `change_requests_list` and `change_requests_get` tools are unchanged: a model reading its inbox is collecting its answers.
+- Client: against a server at revision 2026.12.13 or later, `submit()` also reads the caller's open requests on the server about the same target, so a gap another session already reported comes back as `possible_duplicate`, and it checks its own ledger's open requests with `markSeen: false`, so the check no longer clears their update notices. Older servers are not sent `markSeen`. An anonymous caller, who has no inbox, and a failed read fall back to the ledger check. The same kind and title as an open request from another session comes back as `already_filed`. A caller that sends its own `idempotencyKey` skips the server check: a key used before gets the server's first answer back. A check leaves the ledger as it was, so `checkInbox()` still reports the update it saw. A client that is refused for want of an inbox (an anonymous caller, a shared credential) stops asking. A target that redaction changed is matched only in the ledger, by its digest, since two different files can redact to the same text.
+- An adopted request now records its target from the inbox, which `list` now sends for open requests.
+
 ## Generic names in the evidence (December 13, 2026)
 
 Documentation only: no package release, no change to the SEP's protocol or to `SPEC_VERSION`.

@@ -524,7 +524,8 @@ describe("inbox adoption (adoptFromInbox)", () => {
       return (args[0] as { method: string }).method === "changeRequests/get" ? { ...answer, target: big } : answer;
     }) as typeof call;
     await two.cr.get(id);
-    expect(two.ledger.load().requests[id]!.target).toBeUndefined();
+    // The inbox names an open request's target (SEP 2026.12.13); a later, oversized one does not replace it.
+    expect(two.ledger.load().requests[id]!.target).toEqual({ type: "tool", name: "tool_1" });
   });
 
   it("asks belongsToProject only about requests it could adopt", async () => {
@@ -569,8 +570,10 @@ describe("inbox adoption (adoptFromInbox)", () => {
     if (!filed.submitted) throw new Error("not filed");
     const two = await setup({ adoptFromInbox: true }, { service: one.service } as never);
     await two.cr.checkInbox();
-    await two.cr.submit({ ...gap(1), idempotencyKey: "key-a" });
-    await two.cr.submit({ ...gap(1), idempotencyKey: "key-a" });
+    // The adopted request is open about the same target: pointed out, then replayed on request.
+    expect(await two.cr.submit({ ...gap(1), idempotencyKey: "key-a" })).toMatchObject({ reason: "possible_duplicate" });
+    await two.cr.submit({ ...gap(1), idempotencyKey: "key-a" }, { newProblem: true });
+    await two.cr.submit({ ...gap(1), idempotencyKey: "key-a" }, { newProblem: true });
     expect(Object.values(two.ledger.load().submissions)).toEqual([1]);
     expect(two.ledger.load().requests[filed.result.requestId]).toMatchObject({ adopted: false, workaround: "Workaround 1" });
   });

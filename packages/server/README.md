@@ -99,6 +99,7 @@ installChangeRequests(server, { /* ... */ anonymous: true, anonymousDailyCap: 50
 
 - When `getPrincipal` returns `null`, `changeRequests/submit` still accepts the request and returns a `ticket` (`crt_...`). The ticket is a bearer credential for that one request: pass `requestId` and `ticket` to `changeRequests/get` (and `change_requests_get`) to read it, and to `changeRequests/confirm` (and `change_requests_confirm`) to report whether the shipped change worked, at most 10 times. A wrong ticket reads as `not_found`.
 - Anonymous callers have no inbox, no update notice, no withdraw, and no status events.
+- `changeRequests/list` and `changeRequests/get` take `markSeen: false` (SEP revision 2026.12.13): the same answer, with every update left unread, for reads that are not the requester collecting its answers, such as a client's duplicate check. Open requests in `list` carry their `target`.
 - They share one principal, `ANONYMOUS_PRINCIPAL`: one daily cap across all of them (`anonymousDailyCap`, default 50), and one unit of demand however many of them ask. A signed-in principal with that value is refused.
 - The store keeps the ticket so a repeated idempotency key gets the same answer back, so treat the store as holding credentials.
 

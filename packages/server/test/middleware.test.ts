@@ -98,6 +98,10 @@ describe("installChangeRequests", () => {
 
     const another = await call("changeRequests/submit", request({ idempotencyKey: "k0", target: { type: "tool", name: "x" } }));
     expect(another._meta).toEqual({ [EXT]: { updates: 1, specVersion: SPEC_VERSION } });
+    // markSeen: false reads without collecting the update.
+    const peeked = await call("changeRequests/list", { status: ["shipped"], markSeen: false });
+    expect(peeked._meta).toEqual({ [EXT]: { updates: 1, specVersion: SPEC_VERSION } });
+    expect((await call("changeRequests/get", { requestId, markSeen: false }))._meta).toEqual({ [EXT]: { updates: 1, specVersion: SPEC_VERSION } });
     const listed = await call("changeRequests/list", { status: ["shipped"] });
     expect(listed.requests).toHaveLength(1);
     // Reading the inbox cleared the update; the reminder to confirm takes its place.

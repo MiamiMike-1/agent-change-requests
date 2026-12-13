@@ -426,24 +426,33 @@ export class ChangeRequestService {
   }
 
   /**
-   * Reads one of the caller's own requests and clears its update. With a ticket, reads
-   * the one anonymous request the ticket was issued for, whoever calls.
+   * Reads one of the caller's own requests and clears its update, unless markSeen is
+   * false (SEP section 7). With a ticket, reads the one anonymous request the ticket was
+   * issued for, whoever calls.
    */
-  async get(principal: string | null | undefined, requestId: string, ticket?: string): Promise<StatusObject> {
+  async get(principal: string | null | undefined, requestId: string, ticket?: string, options: { markSeen?: unknown } = {}): Promise<StatusObject> {
+    const markSeen = markSeenOption(options.markSeen);
     if (ticket !== undefined) return this.getByTicket(requestId, ticket);
     const who = this.requireInbox(principal);
     const record = await this.ownRecord(who, requestId);
     const links = await this.readLinks([record]);
-    await this.markSeen([record]);
+    if (markSeen) await this.markSeen([record]);
     return this.buildStatus(record, { submitted: true }, links.demand.get(record.requestId) ?? 1, links.original.get(record.requestId));
   }
 
   /** The caller's inbox. Reading a page clears the updates of the requests on it. */
   async list(principal: string | null | undefined, query: unknown = {}): Promise<Page<StatusObject>> {
     const who = this.requireInbox(principal);
+    // markSeen: false reads the inbox and leaves every update unread (SEP section 7).
+    let markSeen = true;
+    if (query && typeof query === "object" && !Array.isArray(query) && "markSeen" in query) {
+      const { markSeen: raw, ...rest } = query as Record<string, unknown>;
+      markSeen = markSeenOption(raw);
+      query = rest;
+    }
     const page = await this.store.list(who, validateListQuery(query));
     const links = await this.readLinks(page.items);
-    await this.markSeen(page.items);
+    if (markSeen) await this.markSeen(page.items);
     const result: Page<StatusObject> = {
       items: page.items.map((r) => this.buildStatus(r, {}, links.demand.get(r.requestId) ?? 1, links.original.get(r.requestId))),
     };
@@ -1489,6 +1498,10 @@ export class ChangeRequestService {
       status.description = record.description;
       if (record.target) status.target = record.target;
       if (record.acceptanceTests) status.acceptanceTests = record.acceptanceTests;
+    } else if (record.target && !isTerminal(record.status)) {
+      // An open request names its target, so a later session of the same principal can
+      // see it already reported this gap before filing it again (SEP section 9).
+      status.target = record.target;
     }
     if (options.submitted) {
       if (record.failureMode !== undefined) status.failureMode = record.failureMode;
@@ -1576,4 +1589,11 @@ function decodeFeedCursor(cursor: string): FeedCursor | null {
   } catch {
     return null;
   }
+}
+
+/** markSeen: absent or true marks updates seen; false leaves them unread; anything else is refused. */
+function markSeenOption(value: unknown): boolean {
+  if (value === undefined || value === true) return true;
+  if (value === false) return false;
+  throw new ChangeRequestError("invalid_params", "markSeen must be true or false.");
 }

@@ -1,5 +1,14 @@
 # Changelog
 
+## A duplicate check that reads the inbox without clearing it (December 13, 2026)
+
+**Server package 0.30.0, client package 0.11.0, SEP revision 2026.12.13**
+
+- SEP section 7: `changeRequests/list` and `changeRequests/get` accept `markSeen: false`. The server returns the same result and leaves every update unread; any other non-boolean value is refused with `invalid_params`. A client uses it for reads that are not the requester collecting its answers. Section 6: an open request's status object in `list` carries its `target`. Section 9: the duplicate check before filing reads with `markSeen: false` and covers requests filed by other sessions of the same principal. `SPEC_VERSION` is `2026.12.13`.
+- Server: `service.list()` and `service.get()` take `markSeen`, and the middleware passes it through. The model-facing `change_requests_list` and `change_requests_get` tools are unchanged: a model reading its inbox is collecting its answers.
+- Client: against a server at revision 2026.12.13 or later, `submit()` also reads the caller's open requests on the server about the same target, so a gap another session already reported comes back as `possible_duplicate`, and it checks its own ledger's open requests with `markSeen: false`, so the check no longer clears their update notices. Older servers are not sent `markSeen`. An anonymous caller, who has no inbox, and a failed read fall back to the ledger check. A caller that sends its own `idempotencyKey` skips the server check, and requests adopted from the inbox no longer count as possible duplicates of such a call: a key used before gets the server's first answer back.
+- An adopted request now records its target from the inbox, which `list` now sends for open requests.
+
 ## Generic names in the evidence (December 13, 2026)
 
 Documentation only: no package release, no change to the SEP's protocol or to `SPEC_VERSION`.

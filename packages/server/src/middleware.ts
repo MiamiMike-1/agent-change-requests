@@ -351,7 +351,7 @@ export function installChangeRequests(server: McpServer, options: ChangeRequests
     if (ticket !== undefined && typeof ticket !== "string") {
       throw new McpError(-32602, "ticket must be a string.", { reason: "invalid_params" });
     }
-    return { ...(await service.get(principal, stringParam(params, "requestId"), ticket)) };
+    return { ...(await service.get(principal, stringParam(params, "requestId"), ticket, { markSeen: params.markSeen })) };
   });
   handle(METHODS.list, async (principal, params) => {
     const { remind, ...query } = params;

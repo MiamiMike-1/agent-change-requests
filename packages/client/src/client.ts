@@ -303,6 +303,20 @@ export function workaroundObsolete(status: StatusObject): boolean {
 const obsoletes = workaroundObsolete;
 
 /** Statuses a request can still move on from; a declined or withdrawn one is never adopted. */
+/** The SEP revision that added markSeen: false to list and get. */
+const PEEK_REVISION = "2026.12.13";
+
+/** Compares two SEP revisions (YYYY.MM.DD with an optional .N), part by part as numbers. */
+function compareRevisions(a: string, b: string): number {
+  const pa = a.split(".").map((n) => Number.parseInt(n, 10) || 0);
+  const pb = b.split(".").map((n) => Number.parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (d !== 0) return d;
+  }
+  return 0;
+}
+
 const OPEN_STATUSES: ReadonlySet<string> = new Set(["received", "needs_info", "triaged", "planned", "building"] satisfies Status[]);
 
 const STATUSES: readonly string[] = ["received", "needs_info", "triaged", "planned", "building", "shipped", "declined", "duplicate", "withdrawn"] satisfies Status[];
@@ -781,20 +795,31 @@ export class ChangeRequestsClient {
     const salt = input.target ? this.saltOf(data) : undefined;
     const targetKey = targetKeyOf(input.target, salt);
     const legacyKey = targetKeyOf(input.target);
+    // A request adopted from the inbox was filed by another session; with the caller's own
+    // idempotency key it is left to the server's replay, as the inbox check below is.
+    const ownKey = input.idempotencyKey !== undefined;
     const open = await this.openRequests(
       data,
       (e) =>
         sameRequest(e.fingerprint) ||
-        (e.targetKey !== undefined && (e.targetKey === targetKey || e.targetKey === legacyKey)) ||
-        sameTarget(input.target, e.target),
+        (!(ownKey && e.adopted) &&
+          ((e.targetKey !== undefined && (e.targetKey === targetKey || e.targetKey === legacyKey)) || sameTarget(input.target, e.target))),
     );
     const retry = open.find((o) => sameRequest(o.entry.fingerprint));
     if (retry) return { submitted: false, reason: "already_filed", requestId: retry.status.requestId, status: retry.status.status };
-    if (open.length > 0 && !options.newProblem) {
+    // Requests this principal filed from other sessions, which this ledger does not know.
+    // A caller that sends its own idempotency key is retrying or keeping its own record:
+    // a key it used before gets the first answer back from the server, so that call goes on.
+    const elsewhere =
+      options.newProblem || ownKey ? [] : await this.openInInbox(input.target, new Set(open.map((o) => o.status.requestId)));
+    if ((open.length > 0 || elsewhere.length > 0) && !options.newProblem) {
       return {
         submitted: false,
         reason: "possible_duplicate",
-        matches: open.map((o) => ({ requestId: o.status.requestId, title: o.entry.title, status: o.status.status })),
+        matches: [
+          ...open.map((o) => ({ requestId: o.status.requestId, title: o.entry.title, status: o.status.status })),
+          ...elsewhere.map((s) => ({ requestId: s.requestId, title: s.title ?? "", status: s.status })),
+        ],
       };
     }
 
@@ -960,8 +985,9 @@ export class ChangeRequestsClient {
     return this.getWith(requestId, own(this.ledger.load().requests, requestId)?.ticket);
   }
 
-  private async getWith(requestId: string, ticket: string | undefined, errors?: Error[]): Promise<StatusObject> {
+  private async getWith(requestId: string, ticket: string | undefined, errors?: Error[], peek = false): Promise<StatusObject> {
     const params: Record<string, unknown> = ticket ? { requestId, ticket } : { requestId };
+    if (peek && !ticket && this.canPeek()) params.markSeen = false;
     const status = (await this.call("changeRequests/get", params)) as unknown as StatusObject;
     if (!validStatus(status) || status.requestId !== requestId) throw new InvalidAnswerError(`The server's answer for ${requestId} is not a status of that request.`);
     const failed = await this.remember([status]);
@@ -1549,6 +1575,46 @@ export class ChangeRequestsClient {
     return (await this.client.request({ method, params: withMeta } as never, ResultSchema)) as Record<string, unknown>;
   }
 
+  /** Whether the server's revision has markSeen: false (SEP 2026.12.13), so a check can read without clearing updates. */
+  private canPeek(): boolean {
+    const version = this.specVersion();
+    return version !== null && compareRevisions(version, PEEK_REVISION) >= 0;
+  }
+
+  /**
+   * The caller's open requests on the server about this target, read with markSeen: false
+   * so the check clears no update. Only on a server that has markSeen; an anonymous caller,
+   * who has no inbox, or a failed read finds none. Reads at most five pages.
+   */
+  private async openInInbox(target: SubmitParams["target"], known: Set<string>): Promise<StatusObject[]> {
+    if (!target || !this.canPeek()) return [];
+    const found: StatusObject[] = [];
+    try {
+      let cursor: string | undefined;
+      for (let pages = 0; pages < 5; pages += 1) {
+        const page = await this.call("changeRequests/list", {
+          status: [...OPEN_STATUSES],
+          markSeen: false,
+          limit: 100,
+          ...(cursor ? { cursor } : {}),
+        });
+        const items = Array.isArray(page.requests) ? page.requests : [];
+        for (const s of items) {
+          if (!validStatus(s) || known.has(s.requestId) || !OPEN_STATUSES.has(s.status)) continue;
+          if (s.target && sameTarget(target, s.target)) {
+            known.add(s.requestId);
+            found.push(s);
+          }
+        }
+        cursor = typeof page.nextCursor === "string" && page.nextCursor !== cursor ? page.nextCursor : undefined;
+        if (!cursor) break;
+      }
+    } catch {
+      // No inbox (an anonymous caller) or a failed read: the local check still stands.
+    }
+    return found;
+  }
+
   /** This client's open requests that match, each checked against the server. */
   /** The ledger's salt for target digests, made and saved on first use (or kept in memory when the ledger cannot be written). */
   private saltOf(data: LedgerData): string | undefined {
@@ -1571,7 +1637,8 @@ export class ChangeRequestsClient {
     const out: { entry: LedgerEntry; status: StatusObject }[] = [];
     for (const entry of Object.values(data.requests).filter((e) => match(e) && isOpen(e.status))) {
       try {
-        const status = await this.get(entry.requestId);
+        // A check, not the requester collecting its answer: leave the update unread.
+        const status = await this.getWith(entry.requestId, own(data.requests, entry.requestId)?.ticket, undefined, true);
         if (isOpen(status.status)) out.push({ entry, status });
       } catch {
         // Gone from the server: not a reason to skip filing.

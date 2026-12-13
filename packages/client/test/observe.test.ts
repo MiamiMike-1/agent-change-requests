@@ -524,7 +524,8 @@ describe("inbox adoption (adoptFromInbox)", () => {
       return (args[0] as { method: string }).method === "changeRequests/get" ? { ...answer, target: big } : answer;
     }) as typeof call;
     await two.cr.get(id);
-    expect(two.ledger.load().requests[id]!.target).toBeUndefined();
+    // The inbox names an open request's target (SEP 2026.12.13); a later, oversized one does not replace it.
+    expect(two.ledger.load().requests[id]!.target).toEqual({ type: "tool", name: "tool_1" });
   });
 
   it("asks belongsToProject only about requests it could adopt", async () => {

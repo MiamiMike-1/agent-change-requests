@@ -739,3 +739,36 @@ describe("concurrency and edge cases", () => {
     expect(asked.sort()).toEqual(["admin_1", "user_a", "user_b"]);
   });
 });
+
+describe("markSeen: false", () => {
+  it("reads the inbox and one request without clearing their updates", async () => {
+    const { service } = makeService();
+    const filed = await service.submit("user_a", request());
+    await service.transition(filed.requestId, { status: "needs_info", message: "Which customer?" });
+    expect(await service.pendingUpdates("user_a")).toBe(1);
+    const page = await service.list("user_a", { markSeen: false });
+    expect(page.items.map((s) => s.requestId)).toEqual([filed.requestId]);
+    await service.get("user_a", filed.requestId, undefined, { markSeen: false });
+    expect(await service.pendingUpdates("user_a")).toBe(1);
+    await service.list("user_a", {});
+    expect(await service.pendingUpdates("user_a")).toBe(0);
+  });
+
+  it("refuses a markSeen that is not true or false", async () => {
+    const { service } = makeService();
+    const filed = await service.submit("user_a", request());
+    expect(await reason(service.list("user_a", { markSeen: "no" }))).toBe("invalid_params");
+    expect(await reason(service.get("user_a", filed.requestId, undefined, { markSeen: 0 }))).toBe("invalid_params");
+  });
+
+  it("names the target of an open request in the inbox, so a later session can see it filed this gap", async () => {
+    const { service } = makeService();
+    const filed = await service.submit("user_a", request({ target: { type: "tool", name: "list_invoices" } }));
+    const [open] = (await service.list("user_a", { markSeen: false })).items;
+    expect(open?.target).toEqual({ type: "tool", name: "list_invoices" });
+    expect(open?.description).toBeUndefined();
+    await service.transition(filed.requestId, { status: "declined", message: "No." });
+    const [closed] = (await service.list("user_a")).items;
+    expect(closed?.target).toBeUndefined();
+  });
+});

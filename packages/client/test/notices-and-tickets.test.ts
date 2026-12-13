@@ -797,3 +797,35 @@ describe("inbox and replays across sessions", () => {
     expect(workaroundObsolete(dup("requester"))).toBe(false);
   });
 });
+
+describe("the duplicate check reads the inbox without clearing it (SEP 2026.12.13)", () => {
+  it("finds an open request another session of the same principal filed, and leaves its update unread", async () => {
+    const one = await setup();
+    const filed = await one.cr.submit(gap);
+    if (!filed.submitted) throw new Error("not filed");
+    await one.service.transition(filed.result.requestId, { status: "needs_info", message: "Which customer field?" });
+    const two = await setup({ service: one.service } as never);
+    const outcome = await two.cr.submit({ ...gap, title: "Cannot filter invoices by customer", description: "Same gap, other words." });
+    expect(outcome).toMatchObject({ submitted: false, reason: "possible_duplicate", matches: [{ requestId: filed.result.requestId, status: "needs_info" }] });
+    expect(await one.service.pendingUpdates("user_a")).toBe(1);
+    // With newProblem the caller decides it is a different gap, and it is filed.
+    expect((await two.cr.submit({ ...gap, title: "Another gap" }, { newProblem: true })).submitted).toBe(true);
+  });
+
+  it("checks this ledger's own open requests without clearing their updates", async () => {
+    const { cr, service } = await setup();
+    const filed = await cr.submit(gap);
+    if (!filed.submitted) throw new Error("not filed");
+    await service.transition(filed.result.requestId, { status: "needs_info", message: "Which customer field?" });
+    expect(await cr.submit({ ...gap, title: "Other words" })).toMatchObject({ reason: "possible_duplicate" });
+    expect(await service.pendingUpdates("user_a")).toBe(1);
+  });
+
+  it("files as before for an anonymous caller, who has no inbox", async () => {
+    const anon = { anonymous: true, getPrincipal: () => null };
+    const one = await setup(anon);
+    expect((await one.cr.submit(gap)).submitted).toBe(true);
+    const two = await setup({ ...anon, service: one.service } as never);
+    expect((await two.cr.submit({ ...gap, title: "Other words" })).submitted).toBe(true);
+  });
+});

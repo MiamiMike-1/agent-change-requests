@@ -2,6 +2,18 @@
   "about": "Revisions of the Agent Change Requests draft, newest first. Each entry has the shape of a changes feed entry (SEP section 12), so the maintainers' endpoint can publish it as is. `version` is the value servers advertise as `specVersion` (SEP section 1). Drafts before 2026.12.03 were not versioned; CHANGELOG.md has their history.",
   "revisions": [
     {
+      "version": "2026.12.13",
+      "type": "added",
+      "summary": "The inbox (Section 7): changeRequests/list and changeRequests/get accept markSeen: false, which returns the same result and leaves every update unread; a server refuses any other non-boolean value. Open requests carry their target in list. The duplicate check before filing (Section 9) uses markSeen: false and covers requests filed by other sessions of the same principal.",
+      "changed": [
+        {
+          "type": "extension",
+          "name": "org.agentchangerequests/change-requests",
+          "component": "spec"
+        }
+      ]
+    },
+    {
       "version": "2026.12.12.3",
       "type": "changed",
       "summary": "Status events (Section 7): a server MUST NOT emit a status event for a request filed anonymously or by a credential it treats as shared, since neither has a principal of its own to deliver to. No method or field changes.",

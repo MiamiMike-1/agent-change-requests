@@ -90,6 +90,7 @@ describe("advertising", () => {
     const base = { extensions: { [EXT]: {}, "com.example/other": {} } } as never;
     expect(changeRequestsCapabilities(EXT, { consent: false }, base)).toEqual({ extensions: { "com.example/other": {} } });
     expect(changeRequestsCapabilities(EXT, { consent: false }, { extensions: { [EXT]: {} } } as never)).toEqual({});
+    expect(changeRequestsCapabilities(EXT, { consent: false }, { extensions: { [EXT]: {}, "com.example/old-name": {} } } as never, ["com.example/old-name"])).toEqual({});
   });
 
   it("lets the model name an extension target in the submission tool", async () => {
@@ -318,6 +319,22 @@ describe("safe replay (SEP section 11)", () => {
     ctx.client.callTool = (async (...args: Parameters<typeof callTool>) => ((calls += 1), callTool(...args))) as typeof callTool;
     const refused = await ctx.cr.retestAndConfirm(filed.result.requestId).then(() => null, (e: { data?: { reason?: string } }) => e);
     expect(refused?.data?.reason).toBe("not_shipped");
+    expect(calls).toBe(0);
+  });
+
+  it("runs nothing when consent is off at the start, even if it comes on during the run", async () => {
+    let consent = false;
+    const ctx = await setup({ trustReadOnlyHints: true, consent: () => consent });
+    consent = true;
+    const filed = await ctx.cr.submit(gap);
+    if (!filed.submitted) throw new Error("not submitted");
+    consent = false;
+    let calls = 0;
+    const callTool = ctx.client.callTool.bind(ctx.client);
+    ctx.client.callTool = (async (...args: Parameters<typeof callTool>) => ((calls += 1), callTool(...args))) as typeof callTool;
+    const listTools = ctx.client.listTools.bind(ctx.client);
+    ctx.client.listTools = (async (...args: Parameters<typeof listTools>) => ((consent = true), listTools(...args))) as typeof listTools;
+    expect((await ctx.cr.retestAndConfirm(filed.result.requestId)).outcome).toBe("not_evaluated");
     expect(calls).toBe(0);
   });
 

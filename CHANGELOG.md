@@ -6,10 +6,14 @@
 
 No change to the SEP or to `SPEC_VERSION`.
 
-- `retestAndConfirm()` reads the request's current status first and runs nothing unless it shipped, or is a duplicate whose original shipped to everyone. Before, it ran the stored tests on a request that had not shipped (a test of a tool that writes would take effect) and only then failed to confirm. It now throws an error with `data.reason` `not_shipped`, which `confirmShipped()` treats as a refusal of that one request. Without consent no call is made, as before.
+- `retestAndConfirm()` reads the request's current status first and runs nothing unless it shipped, or is a duplicate whose original shipped to everyone (for a fix released only to the original's requester, check the original). With consent off at the start it makes no call at all, even if consent comes on during the run. Before, it ran the stored tests on a request that had not shipped (a test of a tool that writes would take effect) and only then failed to confirm. It now throws an error with `data.reason` `not_shipped`, which `confirmShipped()` treats as a refusal of that one request. Without consent no call is made, as before.
 - `ChangesFeed.inspect()` acts on a changes notice only with consent and never in an ephemeral session, since acting reads the feed, writes the ledger and calls `onChange`. `read()` and `check()` still work without consent. **Upgrading:** a host that calls `inspect()` must now pass `consent` to `ChangesFeed`, or call `check()` itself; without it, `inspect()` returns null.
 - `changeRequestsCapabilities()` with consent off removes this extension from a `base` reused from a session with consent, and keeps every other entry.
-- A notice is now only a text block of its own, a single line. A block of several lines that quotes the wording (help text, documentation) is ordinary output: it is no longer stripped without consent, and no longer triggers an inbox or feed read with it. `changesCount()` follows the same rule.
+- Notices are now read line by line: a notice is one of the last lines of a text block (a block of its own, or the end of the app's text, as SEP section 7 places it). A line that quotes the wording earlier in a block (help text, documentation) is ordinary output. Without consent only the notice lines are removed, not the app's text with them. `changesCount()` follows the same rule.
+- `inspect()` stops reading pages and calling `onChange` once consent is withdrawn during the read.
+- `changeRequestsCapabilities()` takes an optional list of the extension's other identifiers to drop too.
+- The duplicate check's fingerprint keeps a target's name and component apart, so `a/b` + `c` and `a` + `b/c` are two requests.
+- The secret rules (tokens, keys, credentials in URLs) now apply to target names too; identifiers otherwise keep their shape.
 - `submissionTool()` lets the model name an `extension` target, with an optional `component`, as the SEP and the server accept; `callSubmissionTool()` drops a `component` the model put on another target type, which the server would refuse.
 - Already fixed in earlier releases and checked again here: a call that gets no answer fails the check rather than scoring as an error result, and an acceptance schema that cannot be compiled makes that test `not_evaluated` without stopping `confirmShipped()`.
 

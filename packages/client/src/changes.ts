@@ -21,6 +21,61 @@ const CLIENT_CAPABILITIES_META_KEY = "io.modelcontextprotocol/clientCapabilities
 /** The changes line servers add while breaking or deprecated entries are unread. */
 export const CHANGES_NOTICE_LINE = /\b(\d+) changes? may affect your use of this server\b/;
 
+/** The update line servers add while updates wait (SEP section 7). Internal: client.ts uses it. */
+export const UPDATE_NOTICE_LINE = /\b(\d+) of your change requests (?:has|have) an update\b/;
+
+/** The reminder line for shipped requests not yet confirmed (SEP section 7). Internal. */
+export const UNCONFIRMED_NOTICE_LINE = /\b(\d+) of your shipped change requests (?:has|have) not been checked\b/;
+
+const NOTICE_PATTERNS = [UPDATE_NOTICE_LINE, UNCONFIRMED_NOTICE_LINE, CHANGES_NOTICE_LINE];
+
+/**
+ * The notice lines at the end of a text block, and the text before them. A server puts
+ * its notice lines at the end of the result (SEP section 7), as a block of their own or
+ * as the last lines of its text. A line that quotes the wording earlier in a block is
+ * ordinary output. Internal: client.ts uses it to find and remove notices.
+ */
+export function trailingNotices(text: string): { body: string; notices: string[] } {
+  const lines = text.split(/\r?\n/);
+  const notices: string[] = [];
+  let end = lines.length;
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i]!.trim();
+    if (line === "") continue;
+    if (!NOTICE_PATTERNS.some((p) => p.test(line))) break;
+    notices.unshift(line);
+    end = i;
+  }
+  return { body: notices.length ? lines.slice(0, end).join("\n").replace(/\s+$/, "") : text, notices };
+}
+
+/** The first notice line in content that matches pattern, or undefined. Internal. */
+export function noticeIn(content: unknown[], pattern: RegExp): string | undefined {
+  for (const c of content) {
+    const text = (c as { type?: string; text?: unknown }).text;
+    if ((c as { type?: string }).type !== "text" || typeof text !== "string") continue;
+    const found = trailingNotices(text).notices.find((n) => pattern.test(n));
+    if (found) return found;
+  }
+  return undefined;
+}
+
+/** content with its notice lines removed; a block left empty is dropped. Internal. */
+export function withoutNotices(content: unknown[]): unknown[] {
+  const out: unknown[] = [];
+  for (const c of content) {
+    const text = (c as { type?: string; text?: unknown }).text;
+    if ((c as { type?: string }).type !== "text" || typeof text !== "string") {
+      out.push(c);
+      continue;
+    }
+    const { body, notices } = trailingNotices(text);
+    if (notices.length === 0) out.push(c);
+    else if (body.trim() !== "") out.push({ ...(c as object), text: body });
+  }
+  return out;
+}
+
 export interface ChangesLedgerData {
   /** currentVersion at the last check. Kept for reference: a check reads the whole feed, since an entry can be published under a version already seen. */
   lastVersion?: string;
@@ -171,23 +226,14 @@ export function isNotable(entry: ChangeEntry): boolean {
 }
 
 /** The unread changes count a result carries, in _meta or in the text line. 0 when none. */
-/**
- * A notice is a text block of its own, a single line. A block of several lines that only
- * quotes the wording (help text, a document about the extension) is ordinary output.
- * Internal: client.ts uses it for the update and reminder lines too.
- */
-export function isNoticeText(text: string, pattern: RegExp): boolean {
-  const line = text.trim();
-  return !/[\r\n]/.test(line) && pattern.test(line);
-}
-
 export function changesCount(result: { content?: unknown[]; _meta?: Record<string, unknown> }, extensionId: string): number {
   const fromMeta = (result._meta?.[extensionId] as { changes?: unknown } | undefined)?.changes;
   if (typeof fromMeta === "number") return fromMeta;
   for (const c of result.content ?? []) {
     const text = (c as { type?: string; text?: unknown }).text;
     if ((c as { type?: string }).type !== "text" || typeof text !== "string") continue;
-    const match = isNoticeText(text, CHANGES_NOTICE_LINE) ? CHANGES_NOTICE_LINE.exec(text.trim()) : null;
+    const line = trailingNotices(text).notices.find((n) => CHANGES_NOTICE_LINE.test(n));
+    const match = line ? CHANGES_NOTICE_LINE.exec(line) : null;
     if (match) return Number(match[1]);
   }
   return 0;
@@ -251,6 +297,11 @@ export class ChangesFeed {
    * lastVersion is saved only after the last page.
    */
   async check(): Promise<ChangesCheck> {
+    return this.run(() => true);
+  }
+
+  /** check(), stopping before the next page or callback once mayGoOn() is false. */
+  private async run(mayGoOn: () => boolean): Promise<ChangesCheck> {
     const before = this.ledger.load();
     const watched = this.targets();
     const affects = (e: ChangeEntry) =>
@@ -281,7 +332,10 @@ export class ChangesFeed {
       return out;
     };
     let cursor: string | undefined;
+    let stopped = false;
     do {
+      // Consent withdrawn while a notice-started read runs: read and announce no more.
+      if (!mayGoOn()) break;
       const query: ChangesQuery = {};
       if (cursor) query.cursor = cursor;
       let page: ChangesPage;
@@ -316,13 +370,17 @@ export class ChangesFeed {
       notable.push(...fresh);
       // Every entry is announced even if a callback for another one fails.
       for (const entry of fresh) {
+        if (!mayGoOn()) {
+          stopped = true;
+          break;
+        }
         try {
           await this.options.onChange?.(entry);
         } catch (error) {
           callbackError ??= error;
         }
       }
-    } while (cursor);
+    } while (cursor && !stopped);
 
     if (callbackError !== undefined) throw new ChangesCheckError(callbackError, partial());
     return partial();
@@ -339,7 +397,7 @@ export class ChangesFeed {
     // consent, and never in an ephemeral session. read() and check() stay usable without it.
     if (!this.advertise()) return null;
     if (!this.available() || changesCount(result, this.options.extensionId) === 0) return null;
-    return this.check();
+    return this.run(() => this.advertise());
   }
 
   /** The one tool to show the model. Its description is the client's. */

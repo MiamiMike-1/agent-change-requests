@@ -132,3 +132,13 @@ describe("local paths in other forms (client 0.8.0)", () => {
     expect(name("resource", "file:///Users/dana/My Documents/a.txt")).toBe("file://<path>");
   });
 });
+
+describe("secrets in target names", () => {
+  it("removes a secret pasted into a tool or extension name, and keeps ordinary identifiers", () => {
+    for (const type of ["tool", "extension"]) {
+      const { params } = redactSubmission({ kind: "bug", title: "t", description: "d", target: { type, name: "Bearer sampletoken1234567890" } });
+      expect((params.target as { name: string }).name).toBe("Bearer <token>");
+    }
+    expect((redactSubmission({ kind: "bug", title: "t", description: "d", target: { type: "tool", name: "list_invoices" } }).params.target as { name: string }).name).toBe("list_invoices");
+  });
+});

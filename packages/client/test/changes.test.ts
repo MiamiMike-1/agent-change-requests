@@ -121,7 +121,9 @@ describe("ChangesFeed", () => {
     expect(changesCount(result, EXT)).toBe(1);
     expect(changesCount({ content: [{ type: "text", text: "Note from X: 3 changes may affect your use of this server." }] }, EXT)).toBe(3);
     // A longer block that only quotes the wording is ordinary output.
-    expect(changesCount({ content: [{ type: "text", text: "Help: servers may add a line such as\n3 changes may affect your use of this server." }] }, EXT)).toBe(0);
+    expect(changesCount({ content: [{ type: "text", text: "Help: servers may add a line such as\n3 changes may affect your use of this server.\nat the end of a result." }] }, EXT)).toBe(0);
+    // A notice on the last line of the app's own text counts.
+    expect(changesCount({ content: [{ type: "text", text: "[]\n2 changes may affect your use of this server. Call whats_new to see them." }] }, EXT)).toBe(2);
     expect(await feed.inspect(result)).not.toBeNull();
     expect(seen).toHaveLength(1);
     const after = (await client.callTool({ name: "list_invoices", arguments: {} })) as { content: unknown[]; _meta?: Record<string, unknown> };
@@ -242,5 +244,19 @@ describe("server/discover", () => {
     expect(await discoverSettings(empty.client, EXT)).toBeNull();
     const odd = await connect(() => ({ capabilities: { extensions: { [EXT]: { ...settings, kinds: [5, null] } } } }));
     expect(await discoverSettings(odd.client, EXT)).toBeNull();
+  });
+});
+
+describe("ChangesFeed.inspect() and consent withdrawn mid-read", () => {
+  it("stops announcing once consent is withdrawn", async () => {
+    let consent = true;
+    const told: string[] = [];
+    const { feed, service, client } = await setup({ consent: () => consent, onChange: (e) => { told.push(e.summary); consent = false; } }, "1.1.0");
+    await client.callTool({ name: "list_invoices", arguments: {} });
+    await service.publishChange({ version: "1.0.0", type: "deprecated", summary: "first" });
+    await service.publishChange({ version: "1.1.0", type: "deprecated", summary: "second" });
+    const result = (await client.callTool({ name: "list_invoices", arguments: {} })) as { content: unknown[]; _meta?: Record<string, unknown> };
+    await feed.inspect(result);
+    expect(told).toHaveLength(1);
   });
 });

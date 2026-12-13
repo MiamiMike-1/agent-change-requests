@@ -147,6 +147,9 @@ export class Redactor {
 
 /** The default rules that find paths, run over a tool, prompt or extension name that looks like one. */
 const PATH_RULES = new Set(["file_uri", "local_uri", "windows_path", "file_path"]);
+
+/** Rules for secrets, applied to target names too. */
+const SECRET_RULES = new Set(["private_key", "jwt", "bearer", "api_key", "assigned_secret", "url_credentials", "long_token"]);
 const PATH_LIKE = /\\|^\s*(?:[A-Za-z]:\/|~\/|\/(?:[^/]+\/){2,}|[a-z][a-z0-9+.-]*:\/\/)/i;
 
 /** Fields that hold fixed vocabulary, never model-written text. */
@@ -169,7 +172,8 @@ export function redactSubmission<T extends Record<string, unknown>>(
     if (FIXED_FIELDS.has(key)) {
       out[key] = value;
     } else if (key === "target" && value && typeof value === "object") {
-      const names = new Redactor({ ...options, rules: [], extraRules: [] });
+      // Identifiers keep their shape, but a secret pasted into one is still removed.
+      const names = new Redactor({ ...options, rules: (options.rules ?? DEFAULT_RULES).filter((r) => SECRET_RULES.has(r.name)), extraRules: [] });
       const paths = new Redactor({
         rules: (options.rules ?? DEFAULT_RULES).filter((r) => PATH_RULES.has(r.name)),
         ...(options.localSchemes ? { localSchemes: options.localSchemes } : {}),

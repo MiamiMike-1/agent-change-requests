@@ -15,7 +15,7 @@ import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { ClientCapabilities } from "@modelcontextprotocol/sdk/types.js";
 import { ResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { AcceptanceTestError, runAcceptanceTest } from "./acceptance.js";
-import { CHANGES_NOTICE_LINE, isNoticeText } from "./changes.js";
+import { CHANGES_NOTICE_LINE, UNCONFIRMED_NOTICE_LINE, UPDATE_NOTICE_LINE, noticeIn, withoutNotices } from "./changes.js";
 import { discoverSettings, knownSettings } from "./discover.js";
 import { LedgerError, LedgerLockTimeout } from "./json-file.js";
 import { MemoryLedger, type Ledger, type LedgerData, type LedgerEntry } from "./ledger.js";
@@ -361,8 +361,10 @@ class NotShippedError extends Error {
   constructor(status: StatusObject) {
     super(
       status.status === "duplicate" && status.original?.status === "shipped"
-        ? `${status.requestId} is a duplicate of a request whose fix reached only that request's requester: there is nothing this requester can check, and no acceptance test ran.`
-        : `${status.requestId} is ${status.status}, not shipped: no acceptance test ran. Check again once it ships.`,
+        ? `${status.requestId} is a duplicate of a request whose fix reached only that request's requester, so no acceptance test ran. If you filed that request too, check it instead.`
+        : ["declined", "withdrawn", "duplicate"].includes(status.status)
+          ? `${status.requestId} is ${status.status}: it will not ship, and no acceptance test ran.`
+          : `${status.requestId} is ${status.status}, not shipped: no acceptance test ran. Check again once it ships.`,
     );
   }
 }
@@ -452,7 +454,7 @@ export interface ToolResultLike {
 }
 
 /** The text line servers add while updates wait. Matches any wording that carries the count. */
-const NOTICE_LINE = /\b(\d+) of your change requests (?:has|have) an update\b/;
+const NOTICE_LINE = UPDATE_NOTICE_LINE;
 
 /** The server's default inbox tool (SEP section 7 example). */
 const DEFAULT_INBOX_TOOL = "change_requests_list";
@@ -464,7 +466,7 @@ export function updateNoticeLine(count: number, inboxTool: string): string {
 }
 
 /** The reminder line servers add for shipped requests not yet confirmed. Matches any wording that carries the count. */
-const UNCONFIRMED_LINE = /\b(\d+) of your shipped change requests (?:has|have) not been checked\b/;
+const UNCONFIRMED_LINE = UNCONFIRMED_NOTICE_LINE;
 
 /** The fixed reminder line a client adds from the _meta count. It carries no request content. */
 export function unconfirmedNoticeLine(count: number, inboxTool: string): string {
@@ -481,28 +483,6 @@ export function changesNoticeLine(count: number, changesTool: string): string {
   return `${count} ${noun} may affect your use of this server. Call ${changesTool} to see them.`;
 }
 
-function isTextMatching(c: unknown, pattern: RegExp): boolean {
-  const text = (c as { type?: string; text?: string }).text;
-  return (c as { type?: string }).type === "text" && typeof text === "string" && isNoticeText(text, pattern);
-}
-
-function isUpdateBlock(c: unknown): boolean {
-  return isTextMatching(c, NOTICE_LINE);
-}
-
-function isChangesBlock(c: unknown): boolean {
-  return isTextMatching(c, CHANGES_NOTICE_LINE);
-}
-
-function isUnconfirmedBlock(c: unknown): boolean {
-  return isTextMatching(c, UNCONFIRMED_LINE);
-}
-
-/** Any notice line: the update line and the reminder (section 7), or the changes line (section 12). */
-function isNoticeBlock(c: unknown): boolean {
-  return isUpdateBlock(c) || isUnconfirmedBlock(c) || isChangesBlock(c);
-}
-
 function textBlocks(content: unknown[]): { type: "text"; text: string }[] {
   return content
     .filter((c) => (c as { type?: string }).type === "text" && typeof (c as { text?: unknown }).text === "string")
@@ -514,12 +494,15 @@ export function changeRequestsCapabilities(
   extensionId: string,
   consent: ConsentOptions,
   base: ClientCapabilities = {},
+  /** Other identifiers of the same extension to drop from base when consent is off. */
+  aliases: readonly string[] = [],
 ): ClientCapabilities {
   if (!allowed(consent)) {
     // A base reused from a session with consent must not keep advertising the extension.
     const existing = (base as { extensions?: Record<string, object> }).extensions;
-    if (!existing || !(extensionId in existing)) return base;
-    const { [extensionId]: _dropped, ...extensions } = existing;
+    const ids = [extensionId, ...aliases];
+    if (!existing || !ids.some((id) => id in existing)) return base;
+    const extensions = Object.fromEntries(Object.entries(existing).filter(([id]) => !ids.includes(id)));
     if (Object.keys(extensions).length > 0) return { ...base, extensions } as ClientCapabilities;
     const { extensions: _none, ...rest } = base as { extensions?: unknown };
     return rest as ClientCapabilities;
@@ -540,7 +523,8 @@ function utcDay(date: Date): string {
 /** Identifies an exact retry: the same kind, title, description and target. */
 function fingerprintOf(input: SubmitParams): string {
   const norm = (s: string | undefined) => (s ?? "").trim().replace(/\s+/g, " ").toLowerCase();
-  const target = input.target ? [input.target.type, input.target.name ?? "", input.target.component ?? ""].join("/") : "";
+  // JSON, so a name and a component that contain "/" cannot run together.
+  const target = input.target ? JSON.stringify([input.target.type, input.target.name ?? "", input.target.component ?? ""]) : "";
   return createHash("sha256").update([input.kind, norm(input.title), norm(input.description), target].join("\n")).digest("hex").slice(0, 32);
 }
 
@@ -633,7 +617,7 @@ export class ChangeRequestsClient {
           component: { type: "string", description: "For an extension target: the part of it, such as spec." },
         },
         required: ["type"],
-        description: `Which of ${server}'s tools, resources, or prompts this is about, or type extension with the extension's identifier as name (and optionally a component, such as spec) for a request about an extension it implements.`,
+        description: `Which of ${server}'s tools, resources, or prompts this is about, or type extension with the extension's identifier as name (name is required then; component, such as spec, is optional) for a request about an extension it implements.`,
       },
       context: {
         type: "object",
@@ -1094,7 +1078,7 @@ export class ChangeRequestsClient {
         updates: 0,
         unconfirmed: 0,
         changes: 0,
-        result: { ...result, content: content.filter((c) => !isNoticeBlock(c)) },
+        result: { ...result, content: withoutNotices(content) },
         notice,
         confirmNotice,
         changesNotice,
@@ -1129,8 +1113,8 @@ export class ChangeRequestsClient {
   async noticeLine(result: ToolResultLike): Promise<string | null> {
     if (!allowed(this.options)) return null;
     const content = Array.isArray(result.content) ? result.content : [];
-    const serverLine = content.find(isUpdateBlock) as { text: string } | undefined;
-    if (serverLine) return serverLine.text;
+    const serverLine = noticeIn(content, NOTICE_LINE);
+    if (serverLine) return serverLine;
     const count = this.announced(result);
     if (count <= 0) return null;
     const tool = this.options.inboxToolName ?? ((await this.serverHasTool(DEFAULT_INBOX_TOOL)) ? DEFAULT_INBOX_TOOL : null);
@@ -1162,8 +1146,8 @@ export class ChangeRequestsClient {
   async confirmNoticeLine(result: ToolResultLike): Promise<string | null> {
     if (!allowed(this.options)) return null;
     const content = Array.isArray(result.content) ? result.content : [];
-    const serverLine = content.find(isUnconfirmedBlock) as { text: string } | undefined;
-    if (serverLine) return serverLine.text;
+    const serverLine = noticeIn(content, UNCONFIRMED_LINE);
+    if (serverLine) return serverLine;
     const count = this.announcedUnconfirmed(result);
     if (count <= 0) return null;
     const tool = this.options.inboxToolName ?? ((await this.serverHasTool(DEFAULT_INBOX_TOOL)) ? DEFAULT_INBOX_TOOL : null);
@@ -1179,8 +1163,8 @@ export class ChangeRequestsClient {
   async changesNoticeLine(result: ToolResultLike): Promise<string | null> {
     if (!allowed(this.options)) return null;
     const content = Array.isArray(result.content) ? result.content : [];
-    const serverLine = content.find(isChangesBlock) as { text: string } | undefined;
-    if (serverLine) return serverLine.text;
+    const serverLine = noticeIn(content, CHANGES_NOTICE_LINE);
+    if (serverLine) return serverLine;
     const count = this.announcedChanges(result);
     if (count <= 0) return null;
     const tool = this.options.whatsNewToolName ?? ((await this.serverHasTool(DEFAULT_CHANGES_TOOL)) ? DEFAULT_CHANGES_TOOL : null);
@@ -1193,7 +1177,7 @@ export class ChangeRequestsClient {
     if (result.structuredContent !== undefined && result.structuredContent !== null) {
       return [{ type: "text" as const, text: JSON.stringify(result.structuredContent) }, ...lines];
     }
-    return [...textBlocks(content.filter((c) => !isNoticeBlock(c))), ...lines];
+    return [...textBlocks(withoutNotices(content)), ...lines];
   }
 
   /** The unread changes count a result announces, from _meta or else from the text line. */
@@ -1201,8 +1185,8 @@ export class ChangeRequestsClient {
     const fromMeta = (result._meta?.[this.extensionId] as { changes?: unknown } | undefined)?.changes;
     if (typeof fromMeta === "number" && fromMeta > 0) return fromMeta;
     const content = Array.isArray(result.content) ? result.content : [];
-    const line = content.find(isChangesBlock) as { text: string } | undefined;
-    const match = line ? CHANGES_NOTICE_LINE.exec(line.text) : null;
+    const line = noticeIn(content, CHANGES_NOTICE_LINE);
+    const match = line ? CHANGES_NOTICE_LINE.exec(line) : null;
     return match ? Number(match[1]) : 0;
   }
 
@@ -1211,8 +1195,8 @@ export class ChangeRequestsClient {
     const fromMeta = (result._meta?.[this.extensionId] as { unconfirmed?: unknown } | undefined)?.unconfirmed;
     if (typeof fromMeta === "number" && fromMeta > 0) return fromMeta;
     const content = Array.isArray(result.content) ? result.content : [];
-    const line = content.find(isUnconfirmedBlock) as { text: string } | undefined;
-    const match = line ? UNCONFIRMED_LINE.exec(line.text) : null;
+    const line = noticeIn(content, UNCONFIRMED_LINE);
+    const match = line ? UNCONFIRMED_LINE.exec(line) : null;
     return match ? Number(match[1]) : 0;
   }
 
@@ -1221,8 +1205,8 @@ export class ChangeRequestsClient {
     const fromMeta = (result._meta?.[this.extensionId] as { updates?: unknown } | undefined)?.updates;
     if (typeof fromMeta === "number" && fromMeta > 0) return fromMeta;
     const content = Array.isArray(result.content) ? result.content : [];
-    const line = content.find(isUpdateBlock) as { text: string } | undefined;
-    const match = line ? NOTICE_LINE.exec(line.text) : null;
+    const line = noticeIn(content, NOTICE_LINE);
+    const match = line ? NOTICE_LINE.exec(line) : null;
     return match ? Number(match[1]) : 0;
   }
 
@@ -1326,9 +1310,14 @@ export class ChangeRequestsClient {
     // Called directly, the request's current status is read first: nothing runs (a test of
     // a tool that writes would take effect) unless it shipped. confirmShipped passes only
     // requests the inbox showed as verifiable.
+    // Without consent no call is made at all: every known test is not_evaluated, even if
+    // consent comes on while this runs, since the status was never read.
+    if (!this.enabled()) {
+      const known = (validTests(entry?.acceptanceTests) ? entry.acceptanceTests : undefined) ?? (validTests(inboxTests) ? inboxTests : undefined) ?? [];
+      return { outcome: "not_evaluated", tests: known.map((_, index) => ({ index, outcome: "not_evaluated" as const })), status: null };
+    }
     let current: StatusObject | undefined;
-    // Without consent no call is made at all, and every test below is not_evaluated.
-    if (inboxTests === undefined && this.enabled()) {
+    if (inboxTests === undefined) {
       current = await this.getWith(requestId, ticket);
       if (!verifiable(current)) throw new NotShippedError(current);
     }

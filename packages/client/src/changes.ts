@@ -369,9 +369,20 @@ export class ChangesFeed {
       }
       notable.push(...fresh);
       // Every entry is announced even if a callback for another one fails.
-      for (const entry of fresh) {
+      for (const [i, entry] of fresh.entries()) {
         if (!mayGoOn()) {
           stopped = true;
+          // Recorded but never announced: take them out again, so a later check()
+          // with consent finds them unknown and announces them.
+          const skipped = new Set(fresh.slice(i).map(key));
+          notable.splice(notable.length - (fresh.length - i));
+          try {
+            const after = this.ledger.load();
+            after.notices = after.notices.filter((n) => !skipped.has(key(n)));
+            this.ledger.save(after);
+          } catch (error) {
+            recordError ??= error;
+          }
           break;
         }
         try {

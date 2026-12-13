@@ -258,5 +258,13 @@ describe("ChangesFeed.inspect() and consent withdrawn mid-read", () => {
     const result = (await client.callTool({ name: "list_invoices", arguments: {} })) as { content: unknown[]; _meta?: Record<string, unknown> };
     await feed.inspect(result);
     expect(told).toHaveLength(1);
+    // The one not announced is not recorded either: a later check with consent announces it.
+    expect(feed.notices()).toHaveLength(1);
+    consent = true;
+    const again = await feed.check();
+    expect(told).toHaveLength(2);
+    expect(new Set(told).size).toBe(2);
+    expect(again.notable).toHaveLength(1);
+    expect(feed.notices()).toHaveLength(2);
   });
 });

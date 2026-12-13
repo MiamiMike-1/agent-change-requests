@@ -173,7 +173,10 @@ export function changesCount(result: { content?: unknown[]; _meta?: Record<strin
   for (const c of result.content ?? []) {
     const text = (c as { type?: string; text?: unknown }).text;
     if ((c as { type?: string }).type !== "text" || typeof text !== "string") continue;
-    const match = CHANGES_NOTICE_LINE.exec(text);
+    // A notice is a text block of its own, one short line; a block that quotes the wording is not.
+    const line = text.trim();
+    if (line.length > 300 || /[\r\n]/.test(line)) continue;
+    const match = CHANGES_NOTICE_LINE.exec(line);
     if (match) return Number(match[1]);
   }
   return 0;
@@ -321,6 +324,9 @@ export class ChangesFeed {
 
   /** Looks at any result; when it announces unread changes, runs check(). */
   async inspect(result: { content?: unknown[]; _meta?: Record<string, unknown> }): Promise<ChangesCheck | null> {
+    // Acting on a notice reads the feed, writes the ledger and calls onChange: only with
+    // consent, and never in an ephemeral session. read() and check() stay usable without it.
+    if (!this.advertise()) return null;
     if (!this.available() || changesCount(result, this.options.extensionId) === 0) return null;
     return this.check();
   }

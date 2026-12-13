@@ -114,16 +114,29 @@ describe("ChangesFeed", () => {
   });
 
   it("checks when a tool result announces unread changes", async () => {
-    const { feed, service, client, seen } = await setup();
+    const { feed, service, client, seen } = await setup({ consent: true });
     await client.callTool({ name: "list_invoices", arguments: {} });
     await service.publishChange({ version: "1.1.0", type: "deprecated", summary: "list_invoices cursor format changes in 2.0." });
     const result = (await client.callTool({ name: "list_invoices", arguments: {} })) as { content: unknown[]; _meta?: Record<string, unknown> };
     expect(changesCount(result, EXT)).toBe(1);
     expect(changesCount({ content: [{ type: "text", text: "Note from X: 3 changes may affect your use of this server." }] }, EXT)).toBe(3);
+    // A longer block that only quotes the wording is ordinary output.
+    expect(changesCount({ content: [{ type: "text", text: "Help: servers may add a line such as\n3 changes may affect your use of this server." }] }, EXT)).toBe(0);
     expect(await feed.inspect(result)).not.toBeNull();
     expect(seen).toHaveLength(1);
     const after = (await client.callTool({ name: "list_invoices", arguments: {} })) as { content: unknown[]; _meta?: Record<string, unknown> };
     expect(changesCount(after, EXT)).toBe(0);
+  });
+
+  it("does not act on a notice without consent, or in an ephemeral session", async () => {
+    for (const options of [{}, { consent: false }, { consent: true, ephemeral: true }]) {
+      const { feed, service, client, seen } = await setup(options);
+      await client.callTool({ name: "list_invoices", arguments: {} });
+      await service.publishChange({ version: "1.1.0", type: "deprecated", summary: "Old flag goes." });
+      const result = (await client.callTool({ name: "list_invoices", arguments: {} })) as { content: unknown[]; _meta?: Record<string, unknown> };
+      expect(await feed.inspect(result)).toBeNull();
+      expect(seen).toEqual([]);
+    }
   });
 
   it("gives the model one whats_new tool", async () => {

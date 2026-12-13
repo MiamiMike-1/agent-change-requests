@@ -356,6 +356,22 @@ function isRequestRefusal(error: unknown): boolean {
 }
 
 /** retestAndConfirm found no acceptance tests, in the ledger or on the server. */
+/** retestAndConfirm on a request that has not shipped: no test runs. Refuses that one request. */
+class NotShippedError extends Error {
+  readonly data = { reason: "not_shipped" };
+  constructor(requestId: string, status: string) {
+    super(`${requestId} is ${status}, not shipped: no acceptance test ran. Check again once it ships.`);
+  }
+}
+
+/**
+ * A request this requester can check: shipped, or a duplicate whose original shipped to
+ * everyone (a fix only the original's requester gets is not one this requester can check).
+ */
+function verifiable(s: StatusObject): boolean {
+  return s.status === "shipped" || (s.status === "duplicate" && s.original?.status === "shipped" && s.original.resolution?.availability !== "requester");
+}
+
 class NoTestsError extends Error {
   constructor() {
     super("No acceptance tests recorded for this request. Call confirm() with your own outcome.");
@@ -461,10 +477,19 @@ export function changesNoticeLine(count: number, changesTool: string): string {
   return `${count} ${noun} may affect your use of this server. Call ${changesTool} to see them.`;
 }
 
+/**
+ * A notice is a text block of its own: one short line. A longer block that only quotes
+ * the wording (help text, a document about the extension) is ordinary output.
+ */
 function isTextMatching(c: unknown, pattern: RegExp): boolean {
   const text = (c as { type?: string; text?: string }).text;
-  return (c as { type?: string }).type === "text" && typeof text === "string" && pattern.test(text);
+  if ((c as { type?: string }).type !== "text" || typeof text !== "string") return false;
+  const line = text.trim();
+  return line.length <= NOTICE_MAX_LENGTH && !/[\r\n]/.test(line) && pattern.test(line);
 }
+
+/** Longest text block still read as a notice line. */
+const NOTICE_MAX_LENGTH = 300;
 
 function isUpdateBlock(c: unknown): boolean {
   return isTextMatching(c, NOTICE_LINE);
@@ -495,7 +520,13 @@ export function changeRequestsCapabilities(
   consent: ConsentOptions,
   base: ClientCapabilities = {},
 ): ClientCapabilities {
-  if (!allowed(consent)) return base;
+  if (!allowed(consent)) {
+    // A base reused from a session with consent must not keep advertising the extension.
+    const existing = (base as { extensions?: Record<string, object> }).extensions;
+    if (!existing || !(extensionId in existing)) return base;
+    const { [extensionId]: _dropped, ...extensions } = existing;
+    return { ...base, extensions } as ClientCapabilities;
+  }
   const extensions = { ...((base as { extensions?: Record<string, object> }).extensions ?? {}), [extensionId]: {} };
   return { ...base, extensions } as ClientCapabilities;
 }
@@ -599,7 +630,11 @@ export class ChangeRequestsClient {
       description: { type: "string", maxLength: 4000, description: "What is broken or missing and what would have helped. Plain text." },
       target: {
         type: "object",
-        properties: { type: { type: "string", enum: ["tool", "resource", "prompt", "server"] }, name: { type: "string" } },
+        properties: {
+          type: { type: "string", enum: ["tool", "resource", "prompt", "server", "extension"] },
+          name: { type: "string" },
+          component: { type: "string", description: "For an extension target: the part of it, such as spec." },
+        },
         required: ["type"],
         description: `Which of ${server}'s tools, resources, or prompts this is about.`,
       },
@@ -1285,9 +1320,18 @@ export class ChangeRequestsClient {
     const ticket = entry ? entry.ticket : this.afterCall(() => own(this.ledger.load().requests, requestId)?.ticket, undefined);
     // Tests from any source are checked before they run: a ledger written by hand or by an
     // earlier build may hold one this client cannot run as written.
+    // Called directly, the request's current status is read first: nothing runs (a test of
+    // a tool that writes would take effect) unless it shipped. confirmShipped passes only
+    // requests the inbox showed as verifiable.
+    let current: StatusObject | undefined;
+    // Without consent no call is made at all, and every test below is not_evaluated.
+    if (inboxTests === undefined && this.enabled()) {
+      current = await this.getWith(requestId, ticket);
+      if (!verifiable(current)) throw new NotShippedError(requestId, current.status);
+    }
     let tests = (validTests(entry?.acceptanceTests) ? entry.acceptanceTests : undefined) ?? (validTests(inboxTests) ? inboxTests : undefined) ?? [];
     if (tests.length === 0) {
-      const fromServer = (await this.getWith(requestId, ticket)).acceptanceTests;
+      const fromServer = (current ?? (await this.getWith(requestId, ticket))).acceptanceTests;
       tests = validTests(fromServer) ? fromServer : [];
     }
     if (tests.length === 0) throw new NoTestsError();
@@ -1393,8 +1437,6 @@ export class ChangeRequestsClient {
       const page = await this.list({ status: ["shipped", "duplicate"], ...(cursor ? { cursor } : {}) });
       // A duplicate whose original shipped is verified like a shipped request (SEP section 11).
       // A fix only the original's requester gets is not one this requester can check.
-      const verifiable = (s: StatusObject) =>
-        s.status === "shipped" || (s.status === "duplicate" && s.original?.status === "shipped" && s.original.resolution?.availability !== "requester");
       for (const s of page.requests) {
         latest.delete(s.requestId);
         if (verifiable(s)) latest.set(s.requestId, s);

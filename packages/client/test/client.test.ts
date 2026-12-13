@@ -86,6 +86,16 @@ describe("advertising", () => {
     expect(changeRequestsCapabilities(EXT, { consent: true })).toEqual({ extensions: { [EXT]: {} } });
     expect(changeRequestsCapabilities(EXT, { consent: false })).toEqual({});
     expect(changeRequestsCapabilities(EXT, { consent: true, ephemeral: true })).toEqual({});
+    // A base reused from a session with consent loses this extension, and only this one.
+    const base = { extensions: { [EXT]: {}, "com.example/other": {} } } as never;
+    expect(changeRequestsCapabilities(EXT, { consent: false }, base)).toEqual({ extensions: { "com.example/other": {} } });
+  });
+
+  it("lets the model name an extension target in the submission tool", async () => {
+    const { cr } = await setup();
+    const target = (cr.submissionTool().inputSchema as { properties: { target: { properties: { type: { enum: string[] }; component?: unknown } } } }).properties.target;
+    expect(target.properties.type.enum).toContain("extension");
+    expect(target.properties.component).toBeDefined();
   });
 
   it("reads the server's settings and hides the legacy submit tool from an extension client", async () => {
@@ -296,6 +306,18 @@ describe("safe replay (SEP section 11)", () => {
     });
     expect((await cr.retestAndConfirm(requestId)).outcome).toBe("not_evaluated");
     expect(seen).toEqual([true]);
+  });
+
+  it("runs nothing for a request that has not shipped", async () => {
+    const ctx = await setup({ trustReadOnlyHints: true });
+    const filed = await ctx.cr.submit(gap);
+    if (!filed.submitted) throw new Error("not submitted");
+    let calls = 0;
+    const callTool = ctx.client.callTool.bind(ctx.client);
+    ctx.client.callTool = (async (...args: Parameters<typeof callTool>) => ((calls += 1), callTool(...args))) as typeof callTool;
+    const refused = await ctx.cr.retestAndConfirm(filed.result.requestId).then(() => null, (e: { data?: { reason?: string } }) => e);
+    expect(refused?.data?.reason).toBe("not_shipped");
+    expect(calls).toBe(0);
   });
 
   it("stops when consent is withdrawn before the call", async () => {

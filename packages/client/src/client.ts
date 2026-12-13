@@ -583,9 +583,10 @@ export class ChangeRequestsClient {
   readonly extensionId: string;
   private readonly client: Client;
   private readonly options: ChangeRequestsClientOptions;
-  /** Set once the server refused an inbox read for want of an inbox. */
   /** Until when the inbox check is not tried: no inbox, or a refusal that may pass. */
   private noInboxUntil = 0;
+  /** Set once an inbox read succeeded, so a later unauthenticated refusal is an expired sign-in. */
+  private inboxWorked = false;
   private readonly ledger: Ledger;
   private readonly now: () => Date;
   /** Shipments this client reported, so a ledger that cannot be written does not mean reporting them on every read. */
@@ -811,7 +812,8 @@ export class ChangeRequestsClient {
     // The server holds each target as redacted; a target redaction changed is matched only
     // here in the ledger, by its digest, since two different files can redact to the same
     // text. A caller that sends its own idempotency key is retrying or keeping its own
-    // record, and a key used before gets the server's first answer back: no inbox check.
+    // record: no inbox check, so a key used before gets the server's first answer back
+    // (an open request this ledger holds on the target was already answered above).
     const elsewhere =
       options.newProblem || input.idempotencyKey !== undefined
         ? []
@@ -1598,7 +1600,7 @@ export class ChangeRequestsClient {
    * who has no inbox, or a failed read finds none. Reads at most five pages.
    */
   private async openInInbox(targets: SubmitParams["target"][], known: Set<string>): Promise<StatusObject[]> {
-    if (!targets[0] || !this.canPeek() || Date.now() < this.noInboxUntil) return [];
+    if (!targets[0] || !this.canPeek() || this.now().getTime() < this.noInboxUntil) return [];
     const found: StatusObject[] = [];
     try {
       let cursor: string | undefined;
@@ -1608,6 +1610,7 @@ export class ChangeRequestsClient {
           markSeen: false,
           ...(cursor ? { cursor } : {}),
         });
+        this.inboxWorked = true;
         const items = Array.isArray(page.requests) ? page.requests : [];
         for (const s of items) {
           if (!validStatus(s) || known.has(s.requestId) || !OPEN_STATUSES.has(s.status)) continue;
@@ -1620,11 +1623,12 @@ export class ChangeRequestsClient {
         if (!cursor) break;
       }
     } catch (error) {
-      // A shared credential has no inbox: not asked again by this client. An unauthenticated
-      // refusal may be an expired token that is about to be refreshed: asked again in an hour.
+      // No inbox (an anonymous caller, a shared credential): not asked again by this client.
+      // An unauthenticated refusal after an inbox read worked is a sign-in that expired and
+      // may be refreshed: asked again in an hour.
       const reason = (error as { data?: { reason?: unknown } }).data?.reason;
-      if (reason === "shared_credential") this.noInboxUntil = Number.POSITIVE_INFINITY;
-      else if (reason === "unauthenticated") this.noInboxUntil = Date.now() + 60 * 60 * 1000;
+      if (reason === "unauthenticated" && this.inboxWorked) this.noInboxUntil = this.now().getTime() + 60 * 60 * 1000;
+      else if (reason === "unauthenticated" || reason === "shared_credential") this.noInboxUntil = Number.POSITIVE_INFINITY;
       // Otherwise a failed read: the local check still stands.
     }
     return found;

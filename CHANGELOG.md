@@ -8,7 +8,7 @@ No change to the SEP or to `SPEC_VERSION` (still 2026.12.13).
 
 - Server: only `changeRequests/list` and `changeRequests/get` read `markSeen: false` as a quiet read. Before, any `changeRequests/*` call that sent it, such as a submit or a confirmation built from shared parameters, left the reminder to confirm out of its `_meta` though nothing was read.
 - Server: the per-request view the fetch handler's anonymous scorecard path builds now passes the quiet option on to `service.notices()`, as the service itself does.
-- Client: after an `unauthenticated` refusal the duplicate check skips the server's inbox for an hour instead of for the client's whole life, since an expired token may be refreshed. A `shared_credential` refusal still stops it for good.
+- Client: a signed-in caller whose inbox read worked and is later refused as `unauthenticated` (an expired sign-in) has the duplicate check's inbox read skipped for an hour, by the client's own clock (`now`), instead of for the client's whole life. An anonymous caller, refused before any read worked, and a `shared_credential` refusal still stop it for good.
 - Docs: a caller's own `idempotencyKey` gets the server's first answer back unless the client's ledger already holds an open request on that target. An exact retry then comes back as `already_filed`, and a request adopted from the inbox as `possible_duplicate`; `newProblem: true` replays it. The 0.11.0 notes said the key always got the first answer back.
 
 ## A duplicate check that reads the inbox without clearing it (December 13, 2026)

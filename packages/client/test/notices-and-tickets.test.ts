@@ -2,7 +2,7 @@ import { installChangeRequests, type ChangeRequestsOptions } from "@agent-change
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { ChangeRequestsClient, LedgerError, MemoryLedger, changeRequestsCapabilities, workaroundObsolete, type ChangeRequestsClientOptions, type StatusObject } from "../src/index.js";
 
@@ -832,28 +832,47 @@ describe("the duplicate check reads the inbox without clearing it (SEP 2026.12.1
     expect((await two.cr.submit({ ...gap, title: "Other words" })).submitted).toBe(true);
   });
 
-  it("asks again an hour after an unauthenticated refusal, since a token may have been refreshed", async () => {
-    const { cr } = await setup({ anonymous: true, getPrincipal: () => null });
-    const lists: number[] = [];
-    const real = (cr as unknown as { call: (m: string, p: Record<string, unknown>) => Promise<Record<string, unknown>> }).call.bind(cr);
-    (cr as unknown as { call: typeof real }).call = async (method, params) => {
-      if (method === "changeRequests/list") lists.push(Date.now());
-      return real(method, params);
+  it("stops asking an anonymous caller, and asks a signed-in one again an hour after its sign-in lapsed", async () => {
+    let clock = Date.parse("2026-12-13T10:00:00Z");
+    const now = () => new Date(clock);
+    const spy = (cr: unknown, refuse: () => boolean) => {
+      const lists: number[] = [];
+      const target = cr as { call: (m: string, p: Record<string, unknown>) => Promise<Record<string, unknown>> };
+      const real = target.call.bind(cr);
+      target.call = async (method, params) => {
+        if (method === "changeRequests/list") {
+          lists.push(clock);
+          if (refuse()) throw Object.assign(new Error("Sign in again."), { code: -32602, data: { reason: "unauthenticated" } });
+        }
+        return real(method, params);
+      };
+      return lists;
     };
-    vi.useFakeTimers({ toFake: ["Date"] });
-    try {
-      vi.setSystemTime(new Date("2026-12-13T10:00:00Z"));
-      await cr.submit(gap);
-      await cr.submit({ ...gap, title: "Second" });
-      const afterRefusal = lists.length;
-      expect(afterRefusal).toBe(1);
-      await cr.submit({ ...gap, title: "Third" });
-      expect(lists.length).toBe(afterRefusal);
-      vi.setSystemTime(new Date("2026-12-13T11:01:00Z"));
-      await cr.submit({ ...gap, title: "Fourth" });
-      expect(lists.length).toBe(afterRefusal + 1);
-    } finally {
-      vi.useRealTimers();
-    }
+
+    // Anonymous: refused once, never asked again, however long it waits.
+    const anon = await setup({ anonymous: true, getPrincipal: () => null }, { now });
+    const anonLists = spy(anon.cr, () => false);
+    await anon.cr.submit(gap);
+    await anon.cr.submit({ ...gap, title: "Second" });
+    expect(anonLists).toHaveLength(1);
+    clock += 2 * 60 * 60 * 1000;
+    await anon.cr.submit({ ...gap, title: "Third" });
+    expect(anonLists).toHaveLength(1);
+
+    // Signed in: a read works, then the sign-in lapses.
+    let lapsed = false;
+    const signed = await setup({}, { now });
+    const lists = spy(signed.cr, () => lapsed);
+    await signed.cr.submit(gap);
+    await signed.cr.submit({ ...gap, title: "Second", target: { type: "tool", name: "tool_second" } });
+    lapsed = true;
+    await signed.cr.submit({ ...gap, title: "Third", target: { type: "tool", name: "tool_third" } });
+    const atLapse = lists.length;
+    await signed.cr.submit({ ...gap, title: "Fourth", target: { type: "tool", name: "tool_fourth" } });
+    expect(lists.length).toBe(atLapse);
+    lapsed = false;
+    clock += 61 * 60 * 1000;
+    await signed.cr.submit({ ...gap, title: "Fifth", target: { type: "tool", name: "tool_fifth" } });
+    expect(lists.length).toBe(atLapse + 1);
   });
 });

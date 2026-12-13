@@ -143,10 +143,18 @@ describe("secrets in target names", () => {
   });
 
   it("keeps long tool names and names that start like a key prefix", () => {
-    for (const name of ["list_invoices_for_customer_by_period_2024_v2_extended", "pk_lookup_customer_records", "sk_search_documents_by_tag"]) {
+    for (const name of ["list_invoices_for_customer_by_period_2024_v2_extended", "pk_lookup_customer_records", "sk_search_documents_by_tag", "password:reset", "com.example/enterprise-audit-logging-compatibility-v2026"]) {
       const { params } = redactSubmission({ kind: "bug", title: "t", description: "d", target: { type: "tool", name } });
       expect((params.target as { name: string }).name).toBe(name);
     }
+  });
+
+  it("removes a host's sensitive value from a tool name whole, before the path rules", () => {
+    const { params } = redactSubmission(
+      { kind: "bug", title: "t", description: "d", target: { type: "tool", name: "/home/alex/Project AcmeMerger" } },
+      { sensitiveValues: ["/home/alex/Project AcmeMerger"] },
+    );
+    expect((params.target as { name: string }).name).toBe("<redacted>");
   });
 
   it("removes both the credentials and the local path from a URL in a tool name", () => {

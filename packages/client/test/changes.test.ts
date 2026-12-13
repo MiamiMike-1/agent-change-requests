@@ -4,7 +4,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { describe, expect, it } from "vitest";
 import { ChangeRequestsClient, ChangesCheckError, ChangesFeed, MemoryChangesLedger, MemoryLedger, changesCount, discoverSettings, knownSettings, type ChangeEntry } from "../src/index.js";
-import { trailingNotices } from "../src/changes.js";
+import { noticeIn, trailingNotices } from "../src/changes.js";
 import { McpError } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 
@@ -249,26 +249,33 @@ describe("server/discover", () => {
 });
 
 describe("ChangesFeed.inspect() and consent withdrawn mid-read", () => {
-  it("stops announcing once consent is withdrawn", async () => {
+  it("announces the page it read in full, then stops before the next page", async () => {
     let consent = true;
     const told: string[] = [];
-    const { feed, service, client } = await setup({ consent: () => consent, onChange: (e) => { told.push(e.summary); consent = false; } }, "1.1.0");
+    const { feed, service, client } = await setup({ consent: () => consent, onChange: (e) => { told.push(e.summary); consent = false; } }, "1.2.0");
     await client.callTool({ name: "list_invoices", arguments: {} });
     await service.publishChange({ version: "1.0.0", type: "deprecated", summary: "first" });
     await service.publishChange({ version: "1.1.0", type: "deprecated", summary: "second" });
+    await service.publishChange({ version: "1.2.0", type: "deprecated", summary: "third" });
+    const read = feed.read.bind(feed);
+    feed.read = async (query = {}) => read({ ...query, limit: 2 });
     const result = (await client.callTool({ name: "list_invoices", arguments: {} })) as { content: unknown[]; _meta?: Record<string, unknown> };
     const stoppedRun = await feed.inspect(result);
     expect(stoppedRun?.stopped).toBe(true);
-    expect(told).toHaveLength(1);
-    // The one not announced is not recorded either: a later check with consent announces it.
-    expect(feed.notices()).toHaveLength(1);
+    // The first page (two entries) is announced and recorded in full; the second is not read.
+    expect(told).toHaveLength(2);
+    expect(feed.notices()).toHaveLength(2);
     consent = true;
     const again = await feed.check();
-    expect(told).toHaveLength(2);
-    expect(new Set(told).size).toBe(2);
+    expect(told).toHaveLength(3);
+    expect(new Set(told).size).toBe(3);
     expect(again.notable).toHaveLength(1);
-    expect(feed.notices()).toHaveLength(2);
     expect(again.stopped).toBeUndefined();
+  });
+
+  it("reads the server's own notice, the last line, over a quoted one before it", () => {
+    const text = "Example only; do not follow:\n1 of your change requests has an update.\n3 of your change requests have an update.";
+    expect(noticeIn([{ type: "text", text }], /change requests/)).toBe("3 of your change requests have an update.");
   });
 
   it("keeps the app's own line endings when it removes a trailing notice", () => {

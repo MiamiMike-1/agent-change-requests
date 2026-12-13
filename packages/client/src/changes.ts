@@ -53,13 +53,15 @@ export function trailingNotices(text: string): { body: string; notices: string[]
 
 /** The first notice line in content that matches pattern, or undefined. Internal. */
 export function noticeIn(content: unknown[], pattern: RegExp): string | undefined {
+  let last: string | undefined;
   for (const c of content) {
     const text = (c as { type?: string; text?: unknown }).text;
     if ((c as { type?: string }).type !== "text" || typeof text !== "string") continue;
-    const found = trailingNotices(text).notices.find((n) => pattern.test(n));
-    if (found) return found;
+    // The last one: a server appends its notice after anything the app's text quoted.
+    const found = trailingNotices(text).notices.filter((n) => pattern.test(n)).pop();
+    if (found) last = found;
   }
-  return undefined;
+  return last;
 }
 
 /** content with its notice lines removed; a block left empty is dropped. Internal. */
@@ -221,9 +223,8 @@ export interface ChangesCheck {
   /** Set when the ledger could not record this check; the next check reads the feed again and reports the same entries, onChange included. */
   notRecorded?: Error;
   /**
-   * Set when inspect() stopped because consent was withdrawn. The entries it did not
-   * announce are not recorded, but the server already counts them as read, so no later
-   * notice brings them back: call check() once consent returns.
+   * Set when inspect() stopped before a page because consent was withdrawn. The pages
+   * it did not read hold nothing it announced; call check() once consent returns.
    */
   stopped?: true;
 }
@@ -381,29 +382,17 @@ export class ChangesFeed {
       }
       notable.push(...fresh);
       // Every entry is announced even if a callback for another one fails.
-      for (const [i, entry] of fresh.entries()) {
-        if (!mayGoOn()) {
-          stopped = true;
-          // Recorded but never announced: take them out again, so a later check()
-          // with consent finds them unknown and announces them.
-          const skipped = new Set(fresh.slice(i).map(key));
-          notable.splice(notable.length - (fresh.length - i));
-          try {
-            const after = this.ledger.load();
-            after.notices = after.notices.filter((n) => !skipped.has(key(n)));
-            this.ledger.save(after);
-          } catch (error) {
-            recordError ??= error;
-          }
-          break;
-        }
+      // A page already read is announced in full, even if consent is withdrawn meanwhile:
+      // the server counts it as read, and announcing it sends nothing. The check stops
+      // before the next page.
+      for (const entry of fresh) {
         try {
           await this.options.onChange?.(entry);
         } catch (error) {
           callbackError ??= error;
         }
       }
-    } while (cursor && !stopped);
+    } while (cursor);
 
     if (callbackError !== undefined) throw new ChangesCheckError(callbackError, partial());
     return partial();

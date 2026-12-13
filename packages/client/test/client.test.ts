@@ -334,6 +334,16 @@ describe("safe replay (SEP section 11)", () => {
     expect(refused?.message).not.toContain("will not ship");
   });
 
+  it("keeps the maintainers' message on a refused retest", async () => {
+    const ctx = await setup({ trustReadOnlyHints: true });
+    const filed = await ctx.cr.submit(gap);
+    if (!filed.submitted) throw new Error("not submitted");
+    await ctx.service.transition(filed.result.requestId, { status: "needs_info", message: "Which customer id did you pass?" });
+    const refused = await ctx.cr.retestAndConfirm(filed.result.requestId).then(() => null, (e: Error & { data?: { reason?: string; status?: { status: string } } }) => e);
+    expect(refused?.message).toContain("Which customer id did you pass?");
+    expect(refused?.data?.status?.status).toBe("needs_info");
+  });
+
   it("runs nothing when consent is off at the start, even if it comes on during the run", async () => {
     let consent = false;
     const ctx = await setup({ trustReadOnlyHints: true, consent: () => consent });

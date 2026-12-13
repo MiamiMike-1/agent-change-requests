@@ -149,12 +149,14 @@ export class Redactor {
 const PATH_RULES = new Set(["file_uri", "local_uri", "windows_path", "file_path"]);
 
 /**
- * Rules for secrets, applied to target names too. long_token is left out, since a long
- * identifier with a digit is an ordinary tool name, and the sk_/pk_/rk_ key shape is
- * narrowed to keys marked live or test, so a name like pk_lookup_records stays.
+ * Secret formats clear enough to remove from a target name too. A long identifier
+ * (long_token) or one that reads like "password:reset" (assigned_secret) is an ordinary
+ * name, so those rules are left out; the default bearer and key rules are narrowed to
+ * tokens that hold a digit, and sk_/pk_/rk_ to keys marked live or test.
  */
-const SECRET_RULES = new Set(["private_key", "jwt", "bearer", "api_key", "assigned_secret", "url_credentials"]);
-const NAME_API_KEY = /\b(?:sk|pk|rk)[-_](?:live|test)[-_][A-Za-z0-9]{16,}\b|\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b|\bAKIA[0-9A-Z]{16}\b|\bxox[abprs]-[A-Za-z0-9-]{10,}\b|\bAIza[0-9A-Za-z_-]{30,}\b/g;
+const SECRET_RULES = new Set(["private_key", "jwt", "bearer", "api_key", "url_credentials"]);
+const NAME_BEARER = /\bBearer\s+(?=[\w.~+/=-]*\d)[\w.~+/=-]{8,}/gi;
+const NAME_API_KEY = /\b(?:sk|pk|rk)[-_](?:live|test)[-_](?=[A-Za-z0-9]*\d)[A-Za-z0-9]{16,}\b|\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b|\bAKIA[0-9A-Z]{16}\b|\bxox[abprs]-[A-Za-z0-9-]{10,}\b|\bAIza[0-9A-Za-z_-]{30,}\b/g;
 const PATH_LIKE = /\\|^\s*(?:[A-Za-z]:\/|~\/|\/(?:[^/]+\/){2,}|[a-z][a-z0-9+.-]*:\/\/)/i;
 
 /** Fields that hold fixed vocabulary, never model-written text. */
@@ -177,13 +179,19 @@ export function redactSubmission<T extends Record<string, unknown>>(
     if (FIXED_FIELDS.has(key)) {
       out[key] = value;
     } else if (key === "target" && value && typeof value === "object") {
-      // Identifiers keep their shape, but a secret pasted into one is still removed.
-      const names = new Redactor({
-        ...options,
+      // Identifiers keep their shape. The host's own values and other servers' names go
+      // first, then the path rules, then only clear secret formats.
+      const literals = new Redactor({
+        rules: [],
+        ...(options.foreignNames ? { foreignNames: options.foreignNames } : {}),
+        ...(options.sensitiveValues ? { sensitiveValues: options.sensitiveValues } : {}),
+      });
+      const secrets = new Redactor({
         rules: (options.rules ?? DEFAULT_RULES)
           .filter((r) => SECRET_RULES.has(r.name))
-          .map((r) => (r.name === "api_key" && DEFAULT_RULES.includes(r) ? { ...r, pattern: NAME_API_KEY } : r)),
-        extraRules: [],
+          .map((r) =>
+            !DEFAULT_RULES.includes(r) ? r : r.name === "api_key" ? { ...r, pattern: NAME_API_KEY } : r.name === "bearer" ? { ...r, pattern: NAME_BEARER } : r,
+          ),
       });
       const paths = new Redactor({
         rules: (options.rules ?? DEFAULT_RULES).filter((r) => PATH_RULES.has(r.name)),
@@ -201,9 +209,10 @@ export function redactSubmission<T extends Record<string, unknown>>(
           // An identifier is checked against other servers' names. One that is a path (a
           // drive, a home folder, three or more levels, a backslash, a URI) goes through the
           // path rules too; a name like /fs/read stays.
-          // Paths go first: a URI's credentials, once replaced, would hide its local path.
-          const pathed = PATH_LIKE.test(inner) ? paths.text(inner, "target.name", findings) : inner;
-          target[field] = names.text(pathed, "target.name", findings);
+          // Paths before secrets: a URI's credentials, once replaced, would hide its local path.
+          const named = literals.text(inner, "target.name", findings);
+          const pathed = PATH_LIKE.test(named) ? paths.text(named, "target.name", findings) : named;
+          target[field] = secrets.text(pathed, "target.name", findings);
         } else target[field] = redactor.value(inner, `target.${field}`, findings);
       }
       out[key] = target;

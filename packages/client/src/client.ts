@@ -357,18 +357,27 @@ function isRequestRefusal(error: unknown): boolean {
 
 /** retestAndConfirm on a request that has not shipped: no test runs. Refuses that one request. */
 class NotShippedError extends Error {
-  readonly data = { reason: "not_shipped" };
+  /** The status object read, so a maintainer's message on it is not lost. */
+  readonly data: { reason: "not_shipped"; status: StatusObject };
   constructor(status: StatusObject) {
     super(
+      notShippedText(status) +
+        (typeof status.message === "string" && status.message.trim() !== "" ? ` The maintainers wrote: ${JSON.stringify(status.message)}` : ""),
+    );
+    this.data = { reason: "not_shipped", status };
+  }
+}
+
+function notShippedText(status: StatusObject): string {
+  return (
       status.status === "duplicate" && status.original?.status === "shipped"
         ? `${status.requestId} is a duplicate of a request whose fix reached only that request's requester, so no acceptance test ran. If you filed that request too, check it instead.`
         : status.status === "duplicate" && status.original && !["declined", "withdrawn", "duplicate"].includes(status.original.status)
           ? `${status.requestId} is a duplicate of a request that has not shipped yet (${status.original.status}): no acceptance test ran. Check again once it ships.`
           : ["declined", "withdrawn", "duplicate"].includes(status.status)
             ? `${status.requestId} is ${status.status}: it will not ship, and no acceptance test ran.`
-            : `${status.requestId} is ${status.status}, not shipped: no acceptance test ran. Check again once it ships.`,
-    );
-  }
+            : `${status.requestId} is ${status.status}, not shipped: no acceptance test ran. Check again once it ships.`
+  );
 }
 
 /**
@@ -1336,6 +1345,11 @@ export class ChangeRequestsClient {
     if (inboxTests === undefined) {
       current = await this.getWith(requestId, ticket);
       if (!verifiable(current)) throw new NotShippedError(current);
+      // Consent withdrawn during the status read: nothing more runs.
+      if (!allowed(this.options)) {
+        const known = (validTests(entry?.acceptanceTests) ? entry.acceptanceTests : undefined) ?? [];
+        return { outcome: "not_evaluated", tests: known.map((_, index) => ({ index, outcome: "not_evaluated" as const })), status: null };
+      }
     }
     let tests = (validTests(entry?.acceptanceTests) ? entry.acceptanceTests : undefined) ?? (validTests(inboxTests) ? inboxTests : undefined) ?? [];
     if (tests.length === 0) {

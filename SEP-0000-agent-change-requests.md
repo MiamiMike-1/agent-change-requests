@@ -9,7 +9,7 @@ Draft of December 12, 2026 · Mike Lingle
 | Title | Agent Change Requests Extension |
 | Author | Mike Lingle (@MiamiMike-1 on GitHub, @miamimike_ on X) |
 | Status | Community extension, published outside MCP's governance. It is written in the Extensions Track format so it can be proposed as an official extension (SEP) later, but it is not submitted as one |
-| Revision | 2026.12.12.2 (the value servers advertise as `specVersion`, Section 1) |
+| Revision | 2026.12.12.3 (the value servers advertise as `specVersion`, Section 1) |
 | Identifier | `org.agentchangerequests/change-requests` |
 | Targets | MCP specification 2026-07-28 and later |
 | Builds on | SEP-3415 Events Extension (optional, for push delivery) |
@@ -321,7 +321,7 @@ Status events are optional. A server that leaves `events` off, for example becau
 
 - A server that sets `events: true` MUST also advertise the Events extension and MUST list an event type named `changeRequest.updated` in `events/list`.
 - The event's `payloadSchema` MUST be the status object from Section 6. Its `inputSchema` MAY accept a `requestId` argument that filters the subscription to one request.
-- The server MUST emit one event on every status change, and MUST deliver it only to subscriptions held by the principal that submitted the request.
+- The server MUST emit one event on every status change, and MUST deliver it only to subscriptions held by the principal that submitted the request. A request filed anonymously, or by a credential the server treats as shared (Section 3), has no principal of its own to deliver to: the server MUST NOT emit an event for it, and its requester reads the status by ticket or not at all.
 - The server SHOULD offer `poll` delivery at minimum, so that a client with no public endpoint can resume from a stored cursor in a later session.
 - Subscription, cursors, replay, webhook signing, endpoint verification, and expiry are governed entirely by the Events extension.
 - `changeRequests/list` remains REQUIRED. It is the fallback for clients that do not implement Events.
@@ -558,7 +558,7 @@ A community extension needs no reference implementation in an official SDK. MCP'
 
 **What exists today.** The plan has three parts, and each now has a working prototype (MIT):
 
-1. **Server middleware.** [`@agent-change-requests/server`](packages/server) 0.28.0. One call, `installChangeRequests(server, options)`, adds the extension to any `McpServer`:
+1. **Server middleware.** [`@agent-change-requests/server`](packages/server) 0.29.0. One call, `installChangeRequests(server, options)`, adds the extension to any `McpServer`:
    - It advertises the Section 1 settings object under `capabilities.extensions`, under `extensionId` and any `extensionAliases` a server keeps while its clients move, in the `initialize` result and in its answer to `server/discover`. SDK 1.x has no `server/discover` of its own yet, so the middleware registers one, unless the server already answers it, that returns the SDK's protocol versions, every capability the server registered, its name and MCP's caching hints. It answers before `initialize` for a client on a protocol version the SDK speaks; a client on a newer one is told the versions it does speak and falls back to `initialize`.
    - It answers `changeRequests/submit`, `/get`, `/list`, `/withdraw`, `/confirm`, `/changes`, and `/scorecard`, with the error reasons in Section 10.
    - It stores requests in SQLite, with idempotency keys and a daily cap per principal, checked in one step with the insert so concurrent submits cannot pass it (on the Postgres and Supabase stores the cap is checked first, so a burst can pass it by a few). Marking a request a duplicate links it to the end of its original's chain in one locked step, so merges running at once cannot leave a circle with no survivor; demand and the outcome a duplicate's requester sees are read through those links. A Postgres store, a store that goes through a Supabase client, a store interface, and a conformance suite cover other databases.

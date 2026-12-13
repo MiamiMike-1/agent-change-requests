@@ -360,3 +360,58 @@ describe("retention terms warning, repeated installs", () => {
     await new Promise((r) => setTimeout(r, 0));
   });
 });
+
+describe("status events", () => {
+  it("publishes nothing for a shared credential, keeps publishing after a server closes, and keeps each publisher", async () => {
+    const { ChangeRequestService } = await import("../src/service.js");
+    const { MemoryStore } = await import("../src/store.js");
+    const service = new ChangeRequestService({ store: new MemoryStore(), isSharedCredential: (p) => p === "team_key" });
+    const events: { principal: string }[] = [];
+    const server = new McpServer({ name: "app", version: "1.0.0" });
+    installChangeRequests(server, { appName: "App", extensionId: "com.example/change-requests", getPrincipal: () => "user_a", service, publishEvent: (e) => void events.push(e) });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "agent", version: "1.0.0" });
+    await Promise.all([server.connect(a), client.connect(b)]);
+    const shared = await service.submit("team_key", request({ idempotencyKey: "team-6f1e2d3c4b5a69788796a5b4c3d2e1f0" }));
+    await service.transition(shared.requestId, { status: "declined", message: "No." });
+    const mine = await service.submit("user_a", request());
+    await service.transition(mine.requestId, { status: "declined", message: "No." });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(events.map((e) => e.principal)).toEqual(["user_a"]);
+    // Closing the server does not stop events: a change made between requests still goes out.
+    await client.close();
+    await server.close();
+    const later = await service.submit("user_a", request());
+    await service.transition(later.requestId, { status: "declined", message: "No." });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(events).toHaveLength(2);
+    // Another publisher gets its own events, and the first keeps getting them.
+    const other: unknown[] = [];
+    installChangeRequests(new McpServer({ name: "app", version: "1.0.0" }), { appName: "App", extensionId: "com.example/change-requests", getPrincipal: () => "user_a", service, publishEvent: (e) => void other.push(e) });
+    const last = await service.submit("user_a", request());
+    await service.transition(last.requestId, { status: "declined", message: "No." });
+    await new Promise((r) => setTimeout(r, 0));
+    expect([events.length, other.length]).toEqual([3, 1]);
+  });
+});
+
+describe("status events through a wrapped service", () => {
+  it("subscribes through the wrapper, so its own rules apply", async () => {
+    const { ChangeRequestService } = await import("../src/service.js");
+    const { MemoryStore } = await import("../src/store.js");
+    const inner = new ChangeRequestService({ store: new MemoryStore() });
+    const wrapped = new Proxy(inner, {
+      get(target, prop) {
+        if (prop === "statusOf") return async (id: string) => ({ ...(await target.statusOf(id)), title: "[redacted]" });
+        const value = Reflect.get(target, prop, target) as unknown;
+        return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+    const events: { payload: { title?: string } }[] = [];
+    installChangeRequests(new McpServer({ name: "app", version: "1.0.0" }), { appName: "App", extensionId: "com.example/change-requests", getPrincipal: () => "user_a", service: wrapped, publishEvent: (e) => void events.push(e as never) });
+    const filed = await inner.submit("user_a", request());
+    await inner.transition(filed.requestId, { status: "declined", message: "No." });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(events.map((e) => e.payload.title)).toEqual(["[redacted]"]);
+  });
+});

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { computeScorecard, computeServerScorecard } from "../src/scorecard.js";
 import { sampleRecord } from "../src/testing/conformance.js";
 
-// Two of Tasker's real ledger rows, so the math matches the scorecard it already publishes.
+// Two real ledger rows from the task-app test in scorecard.md, so the math matches the scorecard it already publishes.
 const repeats = sampleRecord({
   requestId: "crq_seed_04",
   title: "Repeats and alarms through MCP",
@@ -55,7 +55,7 @@ const open = sampleRecord({
 describe("computeScorecard", () => {
   const card = computeScorecard([refresh, open, repeats], [], { timeZone: "America/New_York" });
 
-  it("matches Tasker's hours for the same rows", () => {
+  it("matches the task-app test's hours for the same rows", () => {
     const [first, second] = card.ledger;
     expect(first?.requestId).toBe("crq_seed_04");
     expect(first?.hoursToLive).toBeCloseTo(20.3167, 3);

@@ -1,5 +1,12 @@
 # Changelog
 
+## Generic names in the evidence (December 13, 2026)
+
+Documentation only: no package release, no change to the SEP's protocol or to `SPEC_VERSION`.
+
+- The README, the SEP's Rationale and Reference Implementation, both scorecards and the server's scorecard test refer to the live test's server as "the task app", with no product name, and no longer name its vendor prefix.
+- The recorded Claude Code run shows the demo's current prefix, `com.example/change-requests`, in place of the earlier one. Nothing else in the recording changed.
+
 ## Client consent, notices and acceptance tests (December 13, 2026)
 
 **Client package 0.10.0**
@@ -663,7 +670,7 @@ Follows two outside reviews of the draft.
 **Docs**
 
 - README: the prior art section no longer says nothing is two-way, and adds Standard Support, Emic, Feedback.now, #1877/#1879, Pact, and OSLC. A new "What the evidence shows, and what it doesn't yet" section. Next steps add the SDK maintainers, the controlled run, and a field mapping.
-- Both scorecards: notes on why confirmations are missing. On Tasker, the 6 later shipped requests were picked up but never confirmed. On the maintainers' endpoint, pickup and confirmation can't be measured for anonymous requests.
+- Both scorecards: notes on why confirmations are missing. On the task app, the 6 later shipped requests were picked up but never confirmed. On the maintainers' endpoint, pickup and confirmation can't be measured for anonymous requests.
 
 **Demo**
 

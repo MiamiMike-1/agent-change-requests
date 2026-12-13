@@ -360,10 +360,9 @@ class NotShippedError extends Error {
   /** The status object read, so a maintainer's message on it is not lost. */
   readonly data: { reason: "not_shipped"; status: StatusObject };
   constructor(status: StatusObject) {
-    super(
-      notShippedText(status) +
-        (typeof status.message === "string" && status.message.trim() !== "" ? ` The maintainers wrote: ${JSON.stringify(status.message)}` : ""),
-    );
+    // The maintainers' words stay out of the message, which hosts log or show a model:
+    // they are untrusted text, kept in data.status.
+    super(notShippedText(status) + (typeof status.message === "string" && status.message.trim() !== "" ? " The maintainers left a message; see data.status." : ""));
     this.data = { reason: "not_shipped", status };
   }
 }
@@ -1353,7 +1352,13 @@ export class ChangeRequestsClient {
     }
     let tests = (validTests(entry?.acceptanceTests) ? entry.acceptanceTests : undefined) ?? (validTests(inboxTests) ? inboxTests : undefined) ?? [];
     if (tests.length === 0) {
-      const fromServer = (current ?? (await this.getWith(requestId, ticket))).acceptanceTests;
+      if (!current) {
+        // Read now, so checked now: the list this request came from may be out of date.
+        current = await this.getWith(requestId, ticket);
+        if (!verifiable(current)) throw new NotShippedError(current);
+        if (!allowed(this.options)) return { outcome: "not_evaluated", tests: [], status: null };
+      }
+      const fromServer = current.acceptanceTests;
       tests = validTests(fromServer) ? fromServer : [];
     }
     if (tests.length === 0) throw new NoTestsError();

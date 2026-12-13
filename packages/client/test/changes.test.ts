@@ -278,6 +278,13 @@ describe("ChangesFeed.inspect() and consent withdrawn mid-read", () => {
     expect(noticeIn([{ type: "text", text }], /change requests/)).toBe("3 of your change requests have an update.");
   });
 
+  it("strips a long run of blank lines before a notice quickly", () => {
+    const started = Date.now();
+    const out = trailingNotices("a" + "\n".repeat(100000) + "b\n2 of your change requests have an update.");
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(out.body).toBe("a" + "\n".repeat(100000) + "b");
+  });
+
   it("keeps the app's own line endings when it removes a trailing notice", () => {
     const text = "a,b\r\n1,2\r\n3,4\r\n\r\n2 of your change requests have an update.";
     expect(trailingNotices(text)).toEqual({ body: "a,b\r\n1,2\r\n3,4", notices: ["2 of your change requests have an update."] });

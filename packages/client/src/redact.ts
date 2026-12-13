@@ -156,7 +156,7 @@ const PATH_RULES = new Set(["file_uri", "local_uri", "windows_path", "file_path"
  */
 const SECRET_RULES = new Set(["private_key", "jwt", "bearer", "api_key", "url_credentials"]);
 const NAME_BEARER = /\bBearer\s+(?=[\w.~+/=-]*\d)[\w.~+/=-]{8,}/gi;
-const NAME_API_KEY = /\b(?:sk|pk|rk)[-_](?:live|test)[-_](?=[A-Za-z0-9]*\d)[A-Za-z0-9]{16,}\b|\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b|\bAKIA[0-9A-Z]{16}\b|\bxox[abprs]-[A-Za-z0-9-]{10,}\b|\bAIza[0-9A-Za-z_-]{30,}\b/g;
+const NAME_API_KEY = /\bsk-(?:ant|proj)-[A-Za-z0-9_-]{16,}|\b(?:sk|pk|rk)[-_](?:live|test)[-_](?=[A-Za-z0-9]*\d)[A-Za-z0-9]{16,}\b|\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b|\bAKIA[0-9A-Z]{16}\b|\bxox[abprs]-[A-Za-z0-9-]{10,}\b|\bAIza[0-9A-Za-z_-]{30,}\b/g;
 const PATH_LIKE = /\\|^\s*(?:[A-Za-z]:\/|~\/|\/(?:[^/]+\/){2,}|[a-z][a-z0-9+.-]*:\/\/)/i;
 
 /** Fields that hold fixed vocabulary, never model-written text. */

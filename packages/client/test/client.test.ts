@@ -340,7 +340,9 @@ describe("safe replay (SEP section 11)", () => {
     if (!filed.submitted) throw new Error("not submitted");
     await ctx.service.transition(filed.result.requestId, { status: "needs_info", message: "Which customer id did you pass?" });
     const refused = await ctx.cr.retestAndConfirm(filed.result.requestId).then(() => null, (e: Error & { data?: { reason?: string; status?: { status: string } } }) => e);
-    expect(refused?.message).toContain("Which customer id did you pass?");
+    expect(refused?.message).not.toContain("Which customer id did you pass?");
+    expect(refused?.message).toContain("see data.status");
+    expect((refused?.data?.status as { message?: string } | undefined)?.message).toBe("Which customer id did you pass?");
     expect(refused?.data?.status?.status).toBe("needs_info");
   });
 

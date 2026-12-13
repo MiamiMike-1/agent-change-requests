@@ -48,7 +48,13 @@ export function trailingNotices(text: string): { body: string; notices: string[]
     notices.unshift(line);
     end = i;
   }
-  return { body: notices.length ? lines.slice(0, end).join("").replace(/(?:\r?\n[ \t]*)+$/, "") : text, notices };
+  if (!notices.length) return { body: text, notices };
+  // Drop the blank lines and the break before the first notice, walking back (a regex
+  // over a long run of blank lines would take quadratic time).
+  let keep = end;
+  while (keep > 0 && lines[keep - 1]!.trim() === "") keep -= 1;
+  const body = lines.slice(0, keep).join("");
+  return { body: body.endsWith("\r\n") ? body.slice(0, -2) : body.endsWith("\n") ? body.slice(0, -1) : body, notices };
 }
 
 /** The first notice line in content that matches pattern, or undefined. Internal. */

@@ -15,7 +15,7 @@ import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { ClientCapabilities } from "@modelcontextprotocol/sdk/types.js";
 import { ResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { AcceptanceTestError, runAcceptanceTest } from "./acceptance.js";
-import { CHANGES_NOTICE_LINE } from "./changes.js";
+import { CHANGES_NOTICE_LINE, UNCONFIRMED_NOTICE_LINE, UPDATE_NOTICE_LINE, noticeIn, withoutNotices } from "./changes.js";
 import { discoverSettings, knownSettings } from "./discover.js";
 import { LedgerError, LedgerLockTimeout } from "./json-file.js";
 import { MemoryLedger, type Ledger, type LedgerData, type LedgerEntry } from "./ledger.js";
@@ -355,6 +355,38 @@ function isRequestRefusal(error: unknown): boolean {
   return reason !== undefined && REQUEST_REASONS.includes(reason);
 }
 
+/** retestAndConfirm on a request that has not shipped: no test runs. Refuses that one request. */
+class NotShippedError extends Error {
+  /** The status object read, so a maintainer's message on it is not lost. */
+  readonly data: { reason: "not_shipped"; status: StatusObject };
+  constructor(status: StatusObject) {
+    // The maintainers' words stay out of the message, which hosts log or show a model:
+    // they are untrusted text, kept in data.status.
+    super(notShippedText(status) + (typeof status.message === "string" && status.message.trim() !== "" ? " The maintainers left a message; see data.status." : ""));
+    this.data = { reason: "not_shipped", status };
+  }
+}
+
+function notShippedText(status: StatusObject): string {
+  return (
+      status.status === "duplicate" && status.original?.status === "shipped"
+        ? `${status.requestId} is a duplicate of a request whose fix reached only that request's requester, so no acceptance test ran. If you filed that request too, check it instead.`
+        : status.status === "duplicate" && status.original && !["declined", "withdrawn", "duplicate"].includes(status.original.status)
+          ? `${status.requestId} is a duplicate of a request that has not shipped yet (${status.original.status}): no acceptance test ran. Check again once it ships.`
+          : ["declined", "withdrawn", "duplicate"].includes(status.status)
+            ? `${status.requestId} is ${status.status}: it will not ship, and no acceptance test ran.`
+            : `${status.requestId} is ${status.status}, not shipped: no acceptance test ran. Check again once it ships.`
+  );
+}
+
+/**
+ * A request this requester can check: shipped, or a duplicate whose original shipped to
+ * everyone (a fix only the original's requester gets is not one this requester can check).
+ */
+function verifiable(s: StatusObject): boolean {
+  return s.status === "shipped" || (s.status === "duplicate" && s.original?.status === "shipped" && s.original.resolution?.availability !== "requester");
+}
+
 /** retestAndConfirm found no acceptance tests, in the ledger or on the server. */
 class NoTestsError extends Error {
   constructor() {
@@ -432,7 +464,7 @@ export interface ToolResultLike {
 }
 
 /** The text line servers add while updates wait. Matches any wording that carries the count. */
-const NOTICE_LINE = /\b(\d+) of your change requests (?:has|have) an update\b/;
+const NOTICE_LINE = UPDATE_NOTICE_LINE;
 
 /** The server's default inbox tool (SEP section 7 example). */
 const DEFAULT_INBOX_TOOL = "change_requests_list";
@@ -444,7 +476,7 @@ export function updateNoticeLine(count: number, inboxTool: string): string {
 }
 
 /** The reminder line servers add for shipped requests not yet confirmed. Matches any wording that carries the count. */
-const UNCONFIRMED_LINE = /\b(\d+) of your shipped change requests (?:has|have) not been checked\b/;
+const UNCONFIRMED_LINE = UNCONFIRMED_NOTICE_LINE;
 
 /** The fixed reminder line a client adds from the _meta count. It carries no request content. */
 export function unconfirmedNoticeLine(count: number, inboxTool: string): string {
@@ -461,28 +493,6 @@ export function changesNoticeLine(count: number, changesTool: string): string {
   return `${count} ${noun} may affect your use of this server. Call ${changesTool} to see them.`;
 }
 
-function isTextMatching(c: unknown, pattern: RegExp): boolean {
-  const text = (c as { type?: string; text?: string }).text;
-  return (c as { type?: string }).type === "text" && typeof text === "string" && pattern.test(text);
-}
-
-function isUpdateBlock(c: unknown): boolean {
-  return isTextMatching(c, NOTICE_LINE);
-}
-
-function isChangesBlock(c: unknown): boolean {
-  return isTextMatching(c, CHANGES_NOTICE_LINE);
-}
-
-function isUnconfirmedBlock(c: unknown): boolean {
-  return isTextMatching(c, UNCONFIRMED_LINE);
-}
-
-/** Any notice line: the update line and the reminder (section 7), or the changes line (section 12). */
-function isNoticeBlock(c: unknown): boolean {
-  return isUpdateBlock(c) || isUnconfirmedBlock(c) || isChangesBlock(c);
-}
-
 function textBlocks(content: unknown[]): { type: "text"; text: string }[] {
   return content
     .filter((c) => (c as { type?: string }).type === "text" && typeof (c as { text?: unknown }).text === "string")
@@ -494,8 +504,19 @@ export function changeRequestsCapabilities(
   extensionId: string,
   consent: ConsentOptions,
   base: ClientCapabilities = {},
+  /** Other identifiers of the same extension to drop from base when consent is off. */
+  aliases: readonly string[] = [],
 ): ClientCapabilities {
-  if (!allowed(consent)) return base;
+  if (!allowed(consent)) {
+    // A base reused from a session with consent must not keep advertising the extension.
+    const existing = (base as { extensions?: Record<string, object> }).extensions;
+    const ids = [extensionId, ...aliases];
+    if (!existing || !ids.some((id) => id in existing)) return base;
+    const extensions = Object.fromEntries(Object.entries(existing).filter(([id]) => !ids.includes(id)));
+    if (Object.keys(extensions).length > 0) return { ...base, extensions } as ClientCapabilities;
+    const { extensions: _none, ...rest } = base as { extensions?: unknown };
+    return rest as ClientCapabilities;
+  }
   const extensions = { ...((base as { extensions?: Record<string, object> }).extensions ?? {}), [extensionId]: {} };
   return { ...base, extensions } as ClientCapabilities;
 }
@@ -512,8 +533,20 @@ function utcDay(date: Date): string {
 /** Identifies an exact retry: the same kind, title, description and target. */
 function fingerprintOf(input: SubmitParams): string {
   const norm = (s: string | undefined) => (s ?? "").trim().replace(/\s+/g, " ").toLowerCase();
-  const target = input.target ? [input.target.type, input.target.name ?? "", input.target.component ?? ""].join("/") : "";
+  // JSON, so a name and a component that contain "/" cannot run together.
+  const target = input.target ? JSON.stringify([input.target.type, input.target.name ?? "", input.target.component ?? ""]) : "";
   return createHash("sha256").update([input.kind, norm(input.title), norm(input.description), target].join("\n")).digest("hex").slice(0, 32);
+}
+
+/**
+ * The fingerprint ledgers before client 0.10.0 kept, so their exact retries are still
+ * found. It joined the target with "/"; it is only compared with entries already written,
+ * so a name and component that split the same text differently is the one old ambiguity left.
+ */
+function legacyFingerprintOf(input: SubmitParams): string {
+  const parts = input.target ? [input.target.type, input.target.name ?? "", input.target.component ?? ""] : [];
+  const norm = (s: string | undefined) => (s ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+  return createHash("sha256").update([input.kind, norm(input.title), norm(input.description), parts.join("/")].join("\n")).digest("hex").slice(0, 32);
 }
 
 /**
@@ -599,9 +632,13 @@ export class ChangeRequestsClient {
       description: { type: "string", maxLength: 4000, description: "What is broken or missing and what would have helped. Plain text." },
       target: {
         type: "object",
-        properties: { type: { type: "string", enum: ["tool", "resource", "prompt", "server"] }, name: { type: "string" } },
+        properties: {
+          type: { type: "string", enum: ["tool", "resource", "prompt", "server", "extension"] },
+          name: { type: "string" },
+          component: { type: "string", description: "For an extension target: the part of it, such as spec." },
+        },
         required: ["type"],
-        description: `Which of ${server}'s tools, resources, or prompts this is about.`,
+        description: `Which of ${server}'s tools, resources, or prompts this is about, or type extension with the extension's identifier as name (name is required then; component, such as spec, is optional) for a request about an extension it implements.`,
       },
       context: {
         type: "object",
@@ -673,6 +710,12 @@ export class ChangeRequestsClient {
     const text = (t: string, isError = false) => ({ content: [{ type: "text" as const, text: t }], ...(isError ? { isError } : {}) });
     try {
       const { newProblem, ...params } = args as SubmitParams & { newProblem?: unknown };
+      // component belongs only to an extension target; the server refuses it elsewhere.
+      const target = params.target as { type?: unknown; component?: unknown } | undefined;
+      if (target && typeof target === "object" && target.type !== "extension" && "component" in target) {
+        const { component: _component, ...rest } = target;
+        (params as { target?: unknown }).target = rest;
+      }
       const outcome = await this.submit(params as SubmitParams, { newProblem: newProblem === true });
       if (outcome.submitted) {
         const filed = outcome.result.replayed
@@ -732,6 +775,8 @@ export class ChangeRequestsClient {
     // An exact retry is suppressed. A different request about the same target is only
     // pointed out: two problems can share a tool, so the caller decides.
     const fingerprint = fingerprintOf(input);
+    const legacyFingerprint = legacyFingerprintOf(input);
+    const sameRequest = (f: string | undefined) => f !== undefined && (f === fingerprint || f === legacyFingerprint);
     // Redaction may have changed the target the ledger holds, so match on its digest.
     const salt = input.target ? this.saltOf(data) : undefined;
     const targetKey = targetKeyOf(input.target, salt);
@@ -739,11 +784,11 @@ export class ChangeRequestsClient {
     const open = await this.openRequests(
       data,
       (e) =>
-        e.fingerprint === fingerprint ||
+        sameRequest(e.fingerprint) ||
         (e.targetKey !== undefined && (e.targetKey === targetKey || e.targetKey === legacyKey)) ||
         sameTarget(input.target, e.target),
     );
-    const retry = open.find((o) => o.entry.fingerprint === fingerprint);
+    const retry = open.find((o) => sameRequest(o.entry.fingerprint));
     if (retry) return { submitted: false, reason: "already_filed", requestId: retry.status.requestId, status: retry.status.status };
     if (open.length > 0 && !options.newProblem) {
       return {
@@ -1056,7 +1101,7 @@ export class ChangeRequestsClient {
         updates: 0,
         unconfirmed: 0,
         changes: 0,
-        result: { ...result, content: content.filter((c) => !isNoticeBlock(c)) },
+        result: { ...result, content: withoutNotices(content) },
         notice,
         confirmNotice,
         changesNotice,
@@ -1091,8 +1136,8 @@ export class ChangeRequestsClient {
   async noticeLine(result: ToolResultLike): Promise<string | null> {
     if (!allowed(this.options)) return null;
     const content = Array.isArray(result.content) ? result.content : [];
-    const serverLine = content.find(isUpdateBlock) as { text: string } | undefined;
-    if (serverLine) return serverLine.text;
+    const serverLine = noticeIn(content, NOTICE_LINE);
+    if (serverLine) return serverLine;
     const count = this.announced(result);
     if (count <= 0) return null;
     const tool = this.options.inboxToolName ?? ((await this.serverHasTool(DEFAULT_INBOX_TOOL)) ? DEFAULT_INBOX_TOOL : null);
@@ -1124,8 +1169,8 @@ export class ChangeRequestsClient {
   async confirmNoticeLine(result: ToolResultLike): Promise<string | null> {
     if (!allowed(this.options)) return null;
     const content = Array.isArray(result.content) ? result.content : [];
-    const serverLine = content.find(isUnconfirmedBlock) as { text: string } | undefined;
-    if (serverLine) return serverLine.text;
+    const serverLine = noticeIn(content, UNCONFIRMED_LINE);
+    if (serverLine) return serverLine;
     const count = this.announcedUnconfirmed(result);
     if (count <= 0) return null;
     const tool = this.options.inboxToolName ?? ((await this.serverHasTool(DEFAULT_INBOX_TOOL)) ? DEFAULT_INBOX_TOOL : null);
@@ -1141,8 +1186,8 @@ export class ChangeRequestsClient {
   async changesNoticeLine(result: ToolResultLike): Promise<string | null> {
     if (!allowed(this.options)) return null;
     const content = Array.isArray(result.content) ? result.content : [];
-    const serverLine = content.find(isChangesBlock) as { text: string } | undefined;
-    if (serverLine) return serverLine.text;
+    const serverLine = noticeIn(content, CHANGES_NOTICE_LINE);
+    if (serverLine) return serverLine;
     const count = this.announcedChanges(result);
     if (count <= 0) return null;
     const tool = this.options.whatsNewToolName ?? ((await this.serverHasTool(DEFAULT_CHANGES_TOOL)) ? DEFAULT_CHANGES_TOOL : null);
@@ -1155,7 +1200,7 @@ export class ChangeRequestsClient {
     if (result.structuredContent !== undefined && result.structuredContent !== null) {
       return [{ type: "text" as const, text: JSON.stringify(result.structuredContent) }, ...lines];
     }
-    return [...textBlocks(content.filter((c) => !isNoticeBlock(c))), ...lines];
+    return [...textBlocks(withoutNotices(content)), ...lines];
   }
 
   /** The unread changes count a result announces, from _meta or else from the text line. */
@@ -1163,8 +1208,8 @@ export class ChangeRequestsClient {
     const fromMeta = (result._meta?.[this.extensionId] as { changes?: unknown } | undefined)?.changes;
     if (typeof fromMeta === "number" && fromMeta > 0) return fromMeta;
     const content = Array.isArray(result.content) ? result.content : [];
-    const line = content.find(isChangesBlock) as { text: string } | undefined;
-    const match = line ? CHANGES_NOTICE_LINE.exec(line.text) : null;
+    const line = noticeIn(content, CHANGES_NOTICE_LINE);
+    const match = line ? CHANGES_NOTICE_LINE.exec(line) : null;
     return match ? Number(match[1]) : 0;
   }
 
@@ -1173,8 +1218,8 @@ export class ChangeRequestsClient {
     const fromMeta = (result._meta?.[this.extensionId] as { unconfirmed?: unknown } | undefined)?.unconfirmed;
     if (typeof fromMeta === "number" && fromMeta > 0) return fromMeta;
     const content = Array.isArray(result.content) ? result.content : [];
-    const line = content.find(isUnconfirmedBlock) as { text: string } | undefined;
-    const match = line ? UNCONFIRMED_LINE.exec(line.text) : null;
+    const line = noticeIn(content, UNCONFIRMED_LINE);
+    const match = line ? UNCONFIRMED_LINE.exec(line) : null;
     return match ? Number(match[1]) : 0;
   }
 
@@ -1183,8 +1228,8 @@ export class ChangeRequestsClient {
     const fromMeta = (result._meta?.[this.extensionId] as { updates?: unknown } | undefined)?.updates;
     if (typeof fromMeta === "number" && fromMeta > 0) return fromMeta;
     const content = Array.isArray(result.content) ? result.content : [];
-    const line = content.find(isUpdateBlock) as { text: string } | undefined;
-    const match = line ? NOTICE_LINE.exec(line.text) : null;
+    const line = noticeIn(content, NOTICE_LINE);
+    const match = line ? NOTICE_LINE.exec(line) : null;
     return match ? Number(match[1]) : 0;
   }
 
@@ -1285,9 +1330,35 @@ export class ChangeRequestsClient {
     const ticket = entry ? entry.ticket : this.afterCall(() => own(this.ledger.load().requests, requestId)?.ticket, undefined);
     // Tests from any source are checked before they run: a ledger written by hand or by an
     // earlier build may hold one this client cannot run as written.
+    // Called directly, the request's current status is read first: nothing runs (a test of
+    // a tool that writes would take effect) unless it shipped. confirmShipped passes only
+    // requests the inbox showed as verifiable.
+    // Without consent no call is made at all: every known test is not_evaluated, even if
+    // consent comes on while this runs, since the status was never read. A server that does
+    // not advertise the extension is still an error, below.
+    if (!allowed(this.options)) {
+      const known = (validTests(entry?.acceptanceTests) ? entry.acceptanceTests : undefined) ?? (validTests(inboxTests) ? inboxTests : undefined) ?? [];
+      return { outcome: "not_evaluated", tests: known.map((_, index) => ({ index, outcome: "not_evaluated" as const })), status: null };
+    }
+    let current: StatusObject | undefined;
+    if (inboxTests === undefined) {
+      current = await this.getWith(requestId, ticket);
+      if (!verifiable(current)) throw new NotShippedError(current);
+      // Consent withdrawn during the status read: nothing more runs.
+      if (!allowed(this.options)) {
+        const known = (validTests(entry?.acceptanceTests) ? entry.acceptanceTests : undefined) ?? [];
+        return { outcome: "not_evaluated", tests: known.map((_, index) => ({ index, outcome: "not_evaluated" as const })), status: null };
+      }
+    }
     let tests = (validTests(entry?.acceptanceTests) ? entry.acceptanceTests : undefined) ?? (validTests(inboxTests) ? inboxTests : undefined) ?? [];
     if (tests.length === 0) {
-      const fromServer = (await this.getWith(requestId, ticket)).acceptanceTests;
+      if (!current) {
+        // Read now, so checked now: the list this request came from may be out of date.
+        current = await this.getWith(requestId, ticket);
+        if (!verifiable(current)) throw new NotShippedError(current);
+        if (!allowed(this.options)) return { outcome: "not_evaluated", tests: [], status: null };
+      }
+      const fromServer = current.acceptanceTests;
       tests = validTests(fromServer) ? fromServer : [];
     }
     if (tests.length === 0) throw new NoTestsError();
@@ -1393,8 +1464,6 @@ export class ChangeRequestsClient {
       const page = await this.list({ status: ["shipped", "duplicate"], ...(cursor ? { cursor } : {}) });
       // A duplicate whose original shipped is verified like a shipped request (SEP section 11).
       // A fix only the original's requester gets is not one this requester can check.
-      const verifiable = (s: StatusObject) =>
-        s.status === "shipped" || (s.status === "duplicate" && s.original?.status === "shipped" && s.original.resolution?.availability !== "requester");
       for (const s of page.requests) {
         latest.delete(s.requestId);
         if (verifiable(s)) latest.set(s.requestId, s);

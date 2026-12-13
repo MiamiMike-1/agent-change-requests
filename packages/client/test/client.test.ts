@@ -86,6 +86,18 @@ describe("advertising", () => {
     expect(changeRequestsCapabilities(EXT, { consent: true })).toEqual({ extensions: { [EXT]: {} } });
     expect(changeRequestsCapabilities(EXT, { consent: false })).toEqual({});
     expect(changeRequestsCapabilities(EXT, { consent: true, ephemeral: true })).toEqual({});
+    // A base reused from a session with consent loses this extension, and only this one.
+    const base = { extensions: { [EXT]: {}, "com.example/other": {} } } as never;
+    expect(changeRequestsCapabilities(EXT, { consent: false }, base)).toEqual({ extensions: { "com.example/other": {} } });
+    expect(changeRequestsCapabilities(EXT, { consent: false }, { extensions: { [EXT]: {} } } as never)).toEqual({});
+    expect(changeRequestsCapabilities(EXT, { consent: false }, { extensions: { [EXT]: {}, "com.example/old-name": {} } } as never, ["com.example/old-name"])).toEqual({});
+  });
+
+  it("lets the model name an extension target in the submission tool", async () => {
+    const { cr } = await setup();
+    const target = (cr.submissionTool().inputSchema as { properties: { target: { properties: { type: { enum: string[] }; component?: unknown } } } }).properties.target;
+    expect(target.properties.type.enum).toContain("extension");
+    expect(target.properties.component).toBeDefined();
   });
 
   it("reads the server's settings and hides the legacy submit tool from an extension client", async () => {
@@ -296,6 +308,58 @@ describe("safe replay (SEP section 11)", () => {
     });
     expect((await cr.retestAndConfirm(requestId)).outcome).toBe("not_evaluated");
     expect(seen).toEqual([true]);
+  });
+
+  it("runs nothing for a request that has not shipped", async () => {
+    const ctx = await setup({ trustReadOnlyHints: true });
+    const filed = await ctx.cr.submit(gap);
+    if (!filed.submitted) throw new Error("not submitted");
+    let calls = 0;
+    const callTool = ctx.client.callTool.bind(ctx.client);
+    ctx.client.callTool = (async (...args: Parameters<typeof callTool>) => ((calls += 1), callTool(...args))) as typeof callTool;
+    const refused = await ctx.cr.retestAndConfirm(filed.result.requestId).then(() => null, (e: { data?: { reason?: string } }) => e);
+    expect(refused?.data?.reason).toBe("not_shipped");
+    expect(calls).toBe(0);
+  });
+
+  it("says a duplicate of a request still open can ship later", async () => {
+    const ctx = await setup({ trustReadOnlyHints: true });
+    const first = await ctx.cr.submit(gap);
+    const second = await ctx.cr.submit({ ...gap, title: "Same gap, other words" }, { newProblem: true });
+    if (!first.submitted || !second.submitted) throw new Error("not submitted");
+    await ctx.service.transition(second.result.requestId, { status: "duplicate", duplicateOf: first.result.requestId });
+    const refused = await ctx.cr.retestAndConfirm(second.result.requestId).then(() => null, (e: Error & { data?: { reason?: string } }) => e);
+    expect(refused?.data?.reason).toBe("not_shipped");
+    expect(refused?.message).toContain("has not shipped yet");
+    expect(refused?.message).not.toContain("will not ship");
+  });
+
+  it("keeps the maintainers' message on a refused retest", async () => {
+    const ctx = await setup({ trustReadOnlyHints: true });
+    const filed = await ctx.cr.submit(gap);
+    if (!filed.submitted) throw new Error("not submitted");
+    await ctx.service.transition(filed.result.requestId, { status: "needs_info", message: "Which customer id did you pass?" });
+    const refused = await ctx.cr.retestAndConfirm(filed.result.requestId).then(() => null, (e: Error & { data?: { reason?: string; status?: { status: string } } }) => e);
+    expect(refused?.message).not.toContain("Which customer id did you pass?");
+    expect(refused?.message).toContain("see data.status");
+    expect((refused?.data?.status as { message?: string } | undefined)?.message).toBe("Which customer id did you pass?");
+    expect(refused?.data?.status?.status).toBe("needs_info");
+  });
+
+  it("runs nothing when consent is off at the start, even if it comes on during the run", async () => {
+    let consent = false;
+    const ctx = await setup({ trustReadOnlyHints: true, consent: () => consent });
+    consent = true;
+    const filed = await ctx.cr.submit(gap);
+    if (!filed.submitted) throw new Error("not submitted");
+    consent = false;
+    let calls = 0;
+    const callTool = ctx.client.callTool.bind(ctx.client);
+    ctx.client.callTool = (async (...args: Parameters<typeof callTool>) => ((calls += 1), callTool(...args))) as typeof callTool;
+    const listTools = ctx.client.listTools.bind(ctx.client);
+    ctx.client.listTools = (async (...args: Parameters<typeof listTools>) => ((consent = true), listTools(...args))) as typeof listTools;
+    expect((await ctx.cr.retestAndConfirm(filed.result.requestId)).outcome).toBe("not_evaluated");
+    expect(calls).toBe(0);
   });
 
   it("stops when consent is withdrawn before the call", async () => {

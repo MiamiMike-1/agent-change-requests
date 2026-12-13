@@ -132,3 +132,49 @@ describe("local paths in other forms (client 0.8.0)", () => {
     expect(name("resource", "file:///Users/dana/My Documents/a.txt")).toBe("file://<path>");
   });
 });
+
+describe("secrets in target names", () => {
+  it("removes a secret pasted into a tool or extension name, and keeps ordinary identifiers", () => {
+    for (const type of ["tool", "extension"]) {
+      const { params } = redactSubmission({ kind: "bug", title: "t", description: "d", target: { type, name: "Bearer sampletoken1234567890" } });
+      expect((params.target as { name: string }).name).toBe("Bearer <token>");
+    }
+    expect((redactSubmission({ kind: "bug", title: "t", description: "d", target: { type: "tool", name: "list_invoices" } }).params.target as { name: string }).name).toBe("list_invoices");
+  });
+
+  it("keeps long tool names and names that start like a key prefix", () => {
+    for (const name of ["list_invoices_for_customer_by_period_2024_v2_extended", "pk_lookup_customer_records", "sk_search_documents_by_tag", "password:reset", "com.example/enterprise-audit-logging-compatibility-v2026"]) {
+      const { params } = redactSubmission({ kind: "bug", title: "t", description: "d", target: { type: "tool", name } });
+      expect((params.target as { name: string }).name).toBe(name);
+    }
+  });
+
+  it("removes a host's sensitive value from a tool name whole, before the path rules", () => {
+    const { params } = redactSubmission(
+      { kind: "bug", title: "t", description: "d", target: { type: "tool", name: "/home/alex/Project AcmeMerger" } },
+      { sensitiveValues: ["/home/alex/Project AcmeMerger"] },
+    );
+    expect((params.target as { name: string }).name).toBe("<redacted>");
+  });
+
+  it("removes a provider key pasted into a tool name", () => {
+    const { params } = redactSubmission({ kind: "bug", title: "t", description: "d", target: { type: "tool", name: "sk-ant-api03-abcdEFGH1234ijklMNOP" } });
+    expect((params.target as { name: string }).name).toBe("<secret>");
+  });
+
+  it("applies the host's local schemes to a tool name with no //", () => {
+    const { params, findings } = redactSubmission(
+      { kind: "bug", title: "t", description: "d", target: { type: "tool", name: "myeditor:open?path=/srv/acme/a.ts" } },
+      { localSchemes: ["myeditor"] },
+    );
+    expect((params.target as { name: string }).name).toBe("myeditor:<path>");
+    expect(findings.some((f) => f.path === "target.name")).toBe(true);
+  });
+
+  it("removes both the credentials and the local path from a URL in a tool name", () => {
+    const { params } = redactSubmission({ kind: "bug", title: "t", description: "d", target: { type: "tool", name: "https://alice:password@localhost/private-project/data" } });
+    const name = (params.target as { name: string }).name;
+    expect(name).not.toContain("password");
+    expect(name).not.toContain("private-project");
+  });
+});

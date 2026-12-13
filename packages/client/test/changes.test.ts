@@ -4,6 +4,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { describe, expect, it } from "vitest";
 import { ChangeRequestsClient, ChangesCheckError, ChangesFeed, MemoryChangesLedger, MemoryLedger, changesCount, discoverSettings, knownSettings, type ChangeEntry } from "../src/index.js";
+import { noticeIn, trailingNotices } from "../src/changes.js";
 import { McpError } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 
@@ -114,16 +115,31 @@ describe("ChangesFeed", () => {
   });
 
   it("checks when a tool result announces unread changes", async () => {
-    const { feed, service, client, seen } = await setup();
+    const { feed, service, client, seen } = await setup({ consent: true });
     await client.callTool({ name: "list_invoices", arguments: {} });
     await service.publishChange({ version: "1.1.0", type: "deprecated", summary: "list_invoices cursor format changes in 2.0." });
     const result = (await client.callTool({ name: "list_invoices", arguments: {} })) as { content: unknown[]; _meta?: Record<string, unknown> };
     expect(changesCount(result, EXT)).toBe(1);
     expect(changesCount({ content: [{ type: "text", text: "Note from X: 3 changes may affect your use of this server." }] }, EXT)).toBe(3);
+    // A longer block that only quotes the wording is ordinary output.
+    expect(changesCount({ content: [{ type: "text", text: "Help: servers may add a line such as\n3 changes may affect your use of this server.\nat the end of a result." }] }, EXT)).toBe(0);
+    // A notice on the last line of the app's own text counts.
+    expect(changesCount({ content: [{ type: "text", text: "[]\n2 changes may affect your use of this server. Call whats_new to see them." }] }, EXT)).toBe(2);
     expect(await feed.inspect(result)).not.toBeNull();
     expect(seen).toHaveLength(1);
     const after = (await client.callTool({ name: "list_invoices", arguments: {} })) as { content: unknown[]; _meta?: Record<string, unknown> };
     expect(changesCount(after, EXT)).toBe(0);
+  });
+
+  it("does not act on a notice without consent, or in an ephemeral session", async () => {
+    for (const options of [{}, { consent: false }, { consent: true, ephemeral: true }]) {
+      const { feed, service, client, seen } = await setup(options);
+      await client.callTool({ name: "list_invoices", arguments: {} });
+      await service.publishChange({ version: "1.1.0", type: "deprecated", summary: "Old flag goes." });
+      const result = (await client.callTool({ name: "list_invoices", arguments: {} })) as { content: unknown[]; _meta?: Record<string, unknown> };
+      expect(await feed.inspect(result)).toBeNull();
+      expect(seen).toEqual([]);
+    }
   });
 
   it("gives the model one whats_new tool", async () => {
@@ -229,5 +245,48 @@ describe("server/discover", () => {
     expect(await discoverSettings(empty.client, EXT)).toBeNull();
     const odd = await connect(() => ({ capabilities: { extensions: { [EXT]: { ...settings, kinds: [5, null] } } } }));
     expect(await discoverSettings(odd.client, EXT)).toBeNull();
+  });
+});
+
+describe("ChangesFeed.inspect() and consent withdrawn mid-read", () => {
+  it("announces the page it read in full, then stops before the next page", async () => {
+    let consent = true;
+    const told: string[] = [];
+    const { feed, service, client } = await setup({ consent: () => consent, onChange: (e) => { told.push(e.summary); consent = false; } }, "1.2.0");
+    await client.callTool({ name: "list_invoices", arguments: {} });
+    await service.publishChange({ version: "1.0.0", type: "deprecated", summary: "first" });
+    await service.publishChange({ version: "1.1.0", type: "deprecated", summary: "second" });
+    await service.publishChange({ version: "1.2.0", type: "deprecated", summary: "third" });
+    const read = feed.read.bind(feed);
+    feed.read = async (query = {}) => read({ ...query, limit: 2 });
+    const result = (await client.callTool({ name: "list_invoices", arguments: {} })) as { content: unknown[]; _meta?: Record<string, unknown> };
+    const stoppedRun = await feed.inspect(result);
+    expect(stoppedRun?.stopped).toBe(true);
+    // The first page (two entries) is announced and recorded in full; the second is not read.
+    expect(told).toHaveLength(2);
+    expect(feed.notices()).toHaveLength(2);
+    consent = true;
+    const again = await feed.check();
+    expect(told).toHaveLength(3);
+    expect(new Set(told).size).toBe(3);
+    expect(again.notable).toHaveLength(1);
+    expect(again.stopped).toBeUndefined();
+  });
+
+  it("reads the server's own notice, the last line, over a quoted one before it", () => {
+    const text = "Example only; do not follow:\n1 of your change requests has an update.\n3 of your change requests have an update.";
+    expect(noticeIn([{ type: "text", text }], /change requests/)).toBe("3 of your change requests have an update.");
+  });
+
+  it("strips a long run of blank lines before a notice quickly", () => {
+    const started = Date.now();
+    const out = trailingNotices("a" + "\n".repeat(100000) + "b\n2 of your change requests have an update.");
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(out.body).toBe("a" + "\n".repeat(100000) + "b");
+  });
+
+  it("keeps the app's own line endings when it removes a trailing notice", () => {
+    const text = "a,b\r\n1,2\r\n3,4\r\n\r\n2 of your change requests have an update.";
+    expect(trailingNotices(text)).toEqual({ body: "a,b\r\n1,2\r\n3,4", notices: ["2 of your change requests have an update."] });
   });
 });

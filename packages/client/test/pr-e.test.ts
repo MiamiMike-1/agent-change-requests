@@ -59,6 +59,37 @@ describe("salted target digest (client 0.8.0)", () => {
     expect(await cr.submit({ ...gap(1), title: "Other words" })).toMatchObject({ reason: "possible_duplicate" });
   });
 
+  it("still finds an exact retry filed by client 0.9.x, whose fingerprint joined the target with a slash", async () => {
+    const { cr, ledger } = await setup();
+    const id = await file(cr);
+    const data = ledger.load();
+    const g = gap(1);
+    const norm = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase();
+    const old = createHash("sha256")
+      .update([g.kind, norm(g.title), norm(g.description), ["tool", "tool_1", ""].join("/")].join("\n"))
+      .digest("hex")
+      .slice(0, 32);
+    Object.assign(data.requests[id]!, { fingerprint: old });
+    ledger.save(data);
+    expect(await cr.submit(gap(1), { newProblem: true })).toMatchObject({ submitted: false, reason: "already_filed", requestId: id });
+  });
+
+  it("finds a 0.9.x exact retry about a tool whose name holds a slash", async () => {
+    const { cr, ledger } = await setup();
+    const g = { ...gap(1), target: { type: "tool" as const, name: "fs/read" } };
+    const filed = await cr.submit(g);
+    if (!filed.submitted) throw new Error("not filed");
+    const data = ledger.load();
+    const norm = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase();
+    const old = createHash("sha256")
+      .update([g.kind, norm(g.title), norm(g.description), ["tool", "fs/read", ""].join("/")].join("\n"))
+      .digest("hex")
+      .slice(0, 32);
+    Object.assign(data.requests[filed.result.requestId]!, { fingerprint: old });
+    ledger.save(data);
+    expect(await cr.submit(g, { newProblem: true })).toMatchObject({ submitted: false, reason: "already_filed" });
+  });
+
   it("uses the plain digest when the ledger does not keep the salt, so matching still works", async () => {
     class KnownFieldsOnly extends MemoryLedger {
       override save(data: ReturnType<MemoryLedger["load"]>): void {

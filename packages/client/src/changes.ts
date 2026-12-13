@@ -21,6 +21,71 @@ const CLIENT_CAPABILITIES_META_KEY = "io.modelcontextprotocol/clientCapabilities
 /** The changes line servers add while breaking or deprecated entries are unread. */
 export const CHANGES_NOTICE_LINE = /\b(\d+) changes? may affect your use of this server\b/;
 
+/** The update line servers add while updates wait (SEP section 7). Internal: client.ts uses it. */
+export const UPDATE_NOTICE_LINE = /\b(\d+) of your change requests (?:has|have) an update\b/;
+
+/** The reminder line for shipped requests not yet confirmed (SEP section 7). Internal. */
+export const UNCONFIRMED_NOTICE_LINE = /\b(\d+) of your shipped change requests (?:has|have) not been checked\b/;
+
+const NOTICE_PATTERNS = [UPDATE_NOTICE_LINE, UNCONFIRMED_NOTICE_LINE, CHANGES_NOTICE_LINE];
+
+/**
+ * The notice lines at the end of a text block, and the text before them. A server puts
+ * its notice lines at the end of the result (SEP section 7), as a block of their own or
+ * as the last lines of its text. A line that quotes the wording earlier in a block is
+ * ordinary output. Internal: client.ts uses it to find and remove notices.
+ */
+export function trailingNotices(text: string): { body: string; notices: string[] } {
+  // Each line keeps its own terminator, so the app's text before the notices is returned
+  // as it was, line endings included, less only the break before the first notice.
+  const lines = text.split(/(?<=\n)/);
+  const notices: string[] = [];
+  let end = lines.length;
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i]!.trim();
+    if (line === "") continue;
+    if (!NOTICE_PATTERNS.some((p) => p.test(line))) break;
+    notices.unshift(line);
+    end = i;
+  }
+  if (!notices.length) return { body: text, notices };
+  // Drop the blank lines and the break before the first notice, walking back (a regex
+  // over a long run of blank lines would take quadratic time).
+  let keep = end;
+  while (keep > 0 && lines[keep - 1]!.trim() === "") keep -= 1;
+  const body = lines.slice(0, keep).join("");
+  return { body: body.endsWith("\r\n") ? body.slice(0, -2) : body.endsWith("\n") ? body.slice(0, -1) : body, notices };
+}
+
+/** The first notice line in content that matches pattern, or undefined. Internal. */
+export function noticeIn(content: unknown[], pattern: RegExp): string | undefined {
+  let last: string | undefined;
+  for (const c of content) {
+    const text = (c as { type?: string; text?: unknown }).text;
+    if ((c as { type?: string }).type !== "text" || typeof text !== "string") continue;
+    // The last one: a server appends its notice after anything the app's text quoted.
+    const found = trailingNotices(text).notices.filter((n) => pattern.test(n)).pop();
+    if (found) last = found;
+  }
+  return last;
+}
+
+/** content with its notice lines removed; a block left empty is dropped. Internal. */
+export function withoutNotices(content: unknown[]): unknown[] {
+  const out: unknown[] = [];
+  for (const c of content) {
+    const text = (c as { type?: string; text?: unknown }).text;
+    if ((c as { type?: string }).type !== "text" || typeof text !== "string") {
+      out.push(c);
+      continue;
+    }
+    const { body, notices } = trailingNotices(text);
+    if (notices.length === 0) out.push(c);
+    else if (body.trim() !== "") out.push({ ...(c as object), text: body });
+  }
+  return out;
+}
+
 export interface ChangesLedgerData {
   /** currentVersion at the last check. Kept for reference: a check reads the whole feed, since an entry can be published under a version already seen. */
   lastVersion?: string;
@@ -135,7 +200,11 @@ export class FileChangesLedger implements ChangesLedger {
 export interface ChangesFeedOptions {
   /** The identifier the server advertises, e.g. "com.example/change-requests". */
   extensionId: string;
-  /** Whether the user or operator enabled the extension for this server. Only decides whether the call advertises it. */
+  /**
+   * Whether the user or operator enabled the extension for this server. It decides whether
+   * a call advertises the extension, and whether inspect() acts on a notice; read() and
+   * check() work without it.
+   */
   consent?: boolean | (() => boolean);
   ephemeral?: boolean;
   serverName?: string;
@@ -159,6 +228,11 @@ export interface ChangesCheck {
   notable: ChangeEntry[];
   /** Set when the ledger could not record this check; the next check reads the feed again and reports the same entries, onChange included. */
   notRecorded?: Error;
+  /**
+   * Set when inspect() stopped before a page because consent was withdrawn. The pages
+   * it did not read hold nothing it announced; call check() once consent returns.
+   */
+  stopped?: true;
 }
 
 /** Whether an entry is one a client should surface to the user. */
@@ -173,7 +247,8 @@ export function changesCount(result: { content?: unknown[]; _meta?: Record<strin
   for (const c of result.content ?? []) {
     const text = (c as { type?: string; text?: unknown }).text;
     if ((c as { type?: string }).type !== "text" || typeof text !== "string") continue;
-    const match = CHANGES_NOTICE_LINE.exec(text);
+    const line = trailingNotices(text).notices.find((n) => CHANGES_NOTICE_LINE.test(n));
+    const match = line ? CHANGES_NOTICE_LINE.exec(line) : null;
     if (match) return Number(match[1]);
   }
   return 0;
@@ -237,6 +312,11 @@ export class ChangesFeed {
    * lastVersion is saved only after the last page.
    */
   async check(): Promise<ChangesCheck> {
+    return this.run(() => true);
+  }
+
+  /** check(), stopping before the next page or callback once mayGoOn() is false. */
+  private async run(mayGoOn: () => boolean): Promise<ChangesCheck> {
     const before = this.ledger.load();
     const watched = this.targets();
     const affects = (e: ChangeEntry) =>
@@ -264,10 +344,17 @@ export class ChangesFeed {
     const partial = (): ChangesCheck => {
       const out: ChangesCheck = { currentVersion, changes, notable };
       if (recordError !== undefined) out.notRecorded = recordError instanceof Error ? recordError : new Error(String(recordError));
+      if (stopped) out.stopped = true;
       return out;
     };
     let cursor: string | undefined;
+    let stopped = false;
     do {
+      // Consent withdrawn while a notice-started read runs: read and announce no more.
+      if (!mayGoOn()) {
+        stopped = true;
+        break;
+      }
       const query: ChangesQuery = {};
       if (cursor) query.cursor = cursor;
       let page: ChangesPage;
@@ -301,6 +388,9 @@ export class ChangesFeed {
       }
       notable.push(...fresh);
       // Every entry is announced even if a callback for another one fails.
+      // A page already read is announced in full, even if consent is withdrawn meanwhile:
+      // the server counts it as read, and announcing it sends nothing. The check stops
+      // before the next page.
       for (const entry of fresh) {
         try {
           await this.options.onChange?.(entry);
@@ -321,8 +411,11 @@ export class ChangesFeed {
 
   /** Looks at any result; when it announces unread changes, runs check(). */
   async inspect(result: { content?: unknown[]; _meta?: Record<string, unknown> }): Promise<ChangesCheck | null> {
+    // Acting on a notice reads the feed, writes the ledger and calls onChange: only with
+    // consent, and never in an ephemeral session. read() and check() stay usable without it.
+    if (!this.advertise()) return null;
     if (!this.available() || changesCount(result, this.options.extensionId) === 0) return null;
-    return this.check();
+    return this.run(() => this.advertise());
   }
 
   /** The one tool to show the model. Its description is the client's. */

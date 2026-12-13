@@ -99,7 +99,7 @@ Most of these rules are adapted from MCP Discussion #2369, credited below.
 
 ## Evidence so far
 
-I've been running an informal version of this loop on Tasker, my own task app, which has its own MCP server. A Claude agent that manages my task list through Tasker asks for changes when it hits a gap. I approve them, and Claude Code builds them in the app's repo. The requesting agent is meant to test the result itself once it's live. Without a prompt from me, it mostly hasn't (see below).
+I've been running an informal version of this loop on my own task app, which has its own MCP server. A Claude agent that manages my task list through the app asks for changes when it hits a gap. I approve them, and Claude Code builds them in the app's repo. The requesting agent is meant to test the result itself once it's live. Without a prompt from me, it mostly hasn't (see below).
 
 Numbers as of December 7, 2026 (full ledger and running numbers in [scorecard.md](scorecard.md#running-numbers-december-7-2026)):
 
@@ -115,7 +115,7 @@ Numbers as of December 7, 2026 (full ledger and running numbers in [scorecard.md
 | Adopted (the agent actually uses it or dropped its workaround) | 4 of 18 live |
 | Shipped fixes that failed the requester's confirmation | 0 |
 
-The most useful result was a bug the agent caught with its own behavior test. On November 21, 2026, Tasker's documentation said changes made through its MCP server appeared in the app immediately, and the requesting agent's test showed they didn't. The agent filed it as a bug (request 8), and the fix was live in Tasker MCP 1.2.1 about an hour later. That is the kind of gap a requester-side behavior test catches and a server-side `shipped` status does not. It doesn't count as a contract failure in the table above: that measure counts shipped fixes that then fail the requester's confirmation, and this test ran before any fix had shipped.
+The most useful result was a bug the agent caught with its own behavior test. On November 21, 2026, the task app's documentation said changes made through its MCP server appeared in the app immediately, and the requesting agent's test showed they didn't. The agent filed it as a bug (request 8), and the fix was live in version 1.2.1 of the task app's MCP server about an hour later. That is the kind of gap a requester-side behavior test catches and a server-side `shipped` status does not. It doesn't count as a contract failure in the table above: that measure counts shipped fixes that then fail the requester's confirmation, and this test ran before any fix had shipped.
 
 Three lessons from the test changed how I think about the design:
 
@@ -125,22 +125,22 @@ Three lessons from the test changed how I think about the design:
 
 **A second server.** The extension's own maintainers' endpoint is the second live test, with its own scorecard in [scorecard-maintainers-endpoint.md](scorecard-maintainers-endpoint.md). Its first real requests came on December 2, 2026. An agent integrating the server package into another server filed three bugs it had worked around. All three shipped in server 0.6.1 about 1.2 hours after they were filed.
 
-**Limits of this evidence.** This is one server, one user, one agent, and 15 requests, 7 of them filed by me. Tasker has implemented the draft since Tasker MCP 1.3.0 (`com.rocketproforma/change-requests`), but the first 8 requests were made in conversation before that, with no structured request object, acceptance tests, or principal-scoped inbox. It shows the loop is workable. It does not show that the protocol works across vendors.
+**Limits of this evidence.** This is one server, one user, one agent, and 15 requests, 7 of them filed by me. The task app's MCP server has implemented the draft since its version 1.3.0, but the first 8 requests were made in conversation before that, with no structured request object, acceptance tests, or principal-scoped inbox. It shows the loop is workable. It does not show that the protocol works across vendors.
 
 **What the evidence shows, and what it doesn't yet.** It is strongest on the first half of the loop: agents find actionable problems, and fixes ship fast. The second half, a later session verifying the fix, is the part still to prove:
 
-- On Tasker, the first 3 confirmations and all 4 adoptions are on the first 8 requests, which were entered after the fact from conversations. The 6 later requests that shipped were all picked up by the requesting agent, and none was confirmed until I asked a Tasker session to re-test them on December 2, 2026, about nine days after they went live. All six passed real behavior tests, with limits noted in the [scorecard](scorecard.md#notes). The loop can close, but here it closed because a person prompted it, not because the agent acted on the update on its own.
+- On the task app, the first 3 confirmations and all 4 adoptions are on the first 8 requests, which were entered after the fact from conversations. The 6 later requests that shipped were all picked up by the requesting agent, and none was confirmed until I asked a session to re-test them on December 2, 2026, about nine days after they went live. All six passed real behavior tests, with limits noted in the [scorecard](scorecard.md#notes). The loop can close, but here it closed because a person prompted it, not because the agent acted on the update on its own.
 - On the maintainers' endpoint, pickup wasn't measured on anonymous ticket reads, and until revision 2026.12.04.1 a ticket could not confirm. The ledger can't tell whether the three reporting agents checked back. A relaying server can now confirm a relayed fix with its ticket; none has yet.
 - In the [recorded Claude Code run](packages/demo/recordings/claude-code-2026-11-25), the second session found the fix by reading the tool's updated schema, not through the update notice, and the third confirmed only after its prompt named the request.
 
-**What the confirmation gap taught.** Tasker's own review of those nine days found four causes, and each changed the draft on December 3, 2026:
+**What the confirmation gap taught.** The task app's own review of those nine days found four causes, and each changed the draft on December 3, 2026:
 
 - *Reading counted as handling.* The update line rode on about 80 results to an hourly agent with no action, and one inbox read then cleared it for all six. The draft now keeps a separate reminder for shipped requests not yet confirmed, about once a day, and says that reading or dismissing a notice leaves verification pending.
 - *The agents that asked were gone.* Four of the six came from one-off chats. A shipped, unconfirmed request's status now carries what was asked for, so any later session can retry it.
 - *The agents that saw the line had other jobs.* Verification now has an owner: a job the user authorized, which reads pending work from the inbox whoever saw the reminder. Other sessions may carry on.
 - *A real test needed a write.* The draft suggests an opt-in weekly job with a scratch area the owner allows, and an optional digest to a person, since I didn't know six fixes were waiting.
 
-The same day brought the first independent implementation of those changes: Tasker's server has its own code, not the reference package. Building from the text alone, it found a bug in the package (the reminder was dismissed before the inbox read) and a gap in the draft (no way to dismiss it over the protocol), and it filed both, plus a question about one-owner servers, as change requests about the extension. All three changed the draft: the scorecard now counts an operator's own confirmations and labels them, where it used to set them aside.
+The same day brought the first independent implementation of those changes: the task app's server has its own code, not the reference package. Building from the text alone, it found a bug in the package (the reminder was dismissed before the inbox read) and a gap in the draft (no way to dismiss it over the protocol), and it filed both, plus a question about one-owner servers, as change requests about the extension. All three changed the draft: the scorecard now counts an operator's own confirmations and labels them, where it used to set them aside.
 
 The next test is a controlled run: a fix that leaves the schema unchanged, a fresh session with no hint, and a second case where the server claims a fix that still fails, which the requester should catch.
 
@@ -169,7 +169,7 @@ The design also borrows from issue trackers (request and status model), payment 
 | [SEP-0000-agent-change-requests.md](SEP-0000-agent-change-requests.md) | The full draft: specification, rationale, security, and open questions |
 | [IMPLEMENTING.md](IMPLEMENTING.md) | How to implement the draft, with a starter prompt for a coding agent |
 | [spec-revisions.json](spec-revisions.json) | The draft's revisions, as changes feed entries. Servers advertise the revision they implement as `specVersion` |
-| [scorecard.md](scorecard.md) | The live ledger from the Tasker test |
+| [scorecard.md](scorecard.md) | The live ledger from the task-app test |
 | [scorecard-maintainers-endpoint.md](scorecard-maintainers-endpoint.md) | A snapshot of the ledger from the extension's own maintainers' endpoint |
 | [packages/server](packages/server) | The server side for the TypeScript MCP SDK: the `changeRequests/*` methods as middleware, a SQLite store, request rules, lifecycle, inbox, update notice, status events, confirmation, the changes feed, anonymous tickets, the relay to an extension's maintainers, scorecard, and MCP tools |
 | [packages/client](packages/client) | The client side for the TypeScript MCP SDK: consent, the model-facing submission tool, redaction, the inbox and its notice, the changes feed, and re-running acceptance tests to confirm |

@@ -171,7 +171,7 @@ Shipped crq_f962aeaec7554f2d in 1.1.0.
 {"invoices":[{"id":"inv_0052","customer_id":"cus_012","amount":187,"status":"unpaid"},{"id":"inv_0112","customer_id":"cus_012","amount":607,"status":"unpaid"},{"id":"inv_0172","customer_id":"cus_012","amount":127,"status":"unpaid"}]}
 ```
 
-Not shown to the model: `_meta` `{"com.rocketproforma/change-requests":{"updates":1}}`
+Not shown to the model: `_meta` `{"com.example/change-requests":{"updates":1}}`
 
 **Claude:**
 
@@ -217,7 +217,7 @@ Not shown to the model: `_meta` `{"com.rocketproforma/change-requests":{"updates
 {"invoices":[{"id":"inv_0052","customer_id":"cus_012","amount":187,"status":"unpaid"},{"id":"inv_0112","customer_id":"cus_012","amount":607,"status":"unpaid"},{"id":"inv_0172","customer_id":"cus_012","amount":127,"status":"unpaid"}]}
 ```
 
-Not shown to the model: `_meta` `{"com.rocketproforma/change-requests":{"updates":1}}`
+Not shown to the model: `_meta` `{"com.example/change-requests":{"updates":1}}`
 
 **Result, as the model saw it**
 

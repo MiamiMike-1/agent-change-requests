@@ -584,7 +584,8 @@ export class ChangeRequestsClient {
   private readonly client: Client;
   private readonly options: ChangeRequestsClientOptions;
   /** Set once the server refused an inbox read for want of an inbox. */
-  private noInbox = false;
+  /** Until when the inbox check is not tried: no inbox, or a refusal that may pass. */
+  private noInboxUntil = 0;
   private readonly ledger: Ledger;
   private readonly now: () => Date;
   /** Shipments this client reported, so a ledger that cannot be written does not mean reporting them on every read. */
@@ -1597,7 +1598,7 @@ export class ChangeRequestsClient {
    * who has no inbox, or a failed read finds none. Reads at most five pages.
    */
   private async openInInbox(targets: SubmitParams["target"][], known: Set<string>): Promise<StatusObject[]> {
-    if (!targets[0] || !this.canPeek() || this.noInbox) return [];
+    if (!targets[0] || !this.canPeek() || Date.now() < this.noInboxUntil) return [];
     const found: StatusObject[] = [];
     try {
       let cursor: string | undefined;
@@ -1619,9 +1620,11 @@ export class ChangeRequestsClient {
         if (!cursor) break;
       }
     } catch (error) {
-      // No inbox (an anonymous caller, a shared credential): not asked again by this client.
+      // A shared credential has no inbox: not asked again by this client. An unauthenticated
+      // refusal may be an expired token that is about to be refreshed: asked again in an hour.
       const reason = (error as { data?: { reason?: unknown } }).data?.reason;
-      if (reason === "unauthenticated" || reason === "shared_credential") this.noInbox = true;
+      if (reason === "shared_credential") this.noInboxUntil = Number.POSITIVE_INFINITY;
+      else if (reason === "unauthenticated") this.noInboxUntil = Date.now() + 60 * 60 * 1000;
       // Otherwise a failed read: the local check still stands.
     }
     return found;

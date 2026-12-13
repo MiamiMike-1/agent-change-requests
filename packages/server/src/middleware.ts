@@ -334,7 +334,9 @@ export function installChangeRequests(server: McpServer, options: ChangeRequests
         // out, as on the tool path: it must not turn a stored submit into an error.
         let counts: ReturnType<typeof noticeMeta>;
         try {
-          counts = noticeMeta(await service.notices(principal, { quiet: params.markSeen === false }));
+          // Only a list or get read with markSeen: false is quiet; other methods do not take it.
+          const quiet = params.markSeen === false && (method === METHODS.list || method === METHODS.get);
+          counts = noticeMeta(await service.notices(principal, { quiet }));
         } catch {
           counts = undefined;
         }

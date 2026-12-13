@@ -2,7 +2,7 @@ import { installChangeRequests, type ChangeRequestsOptions } from "@agent-change
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { ChangeRequestsClient, LedgerError, MemoryLedger, changeRequestsCapabilities, workaroundObsolete, type ChangeRequestsClientOptions, type StatusObject } from "../src/index.js";
 
@@ -830,5 +830,30 @@ describe("the duplicate check reads the inbox without clearing it (SEP 2026.12.1
     expect((await one.cr.submit(gap)).submitted).toBe(true);
     const two = await setup({ ...anon, service: one.service } as never);
     expect((await two.cr.submit({ ...gap, title: "Other words" })).submitted).toBe(true);
+  });
+
+  it("asks again an hour after an unauthenticated refusal, since a token may have been refreshed", async () => {
+    const { cr } = await setup({ anonymous: true, getPrincipal: () => null });
+    const lists: number[] = [];
+    const real = (cr as unknown as { call: (m: string, p: Record<string, unknown>) => Promise<Record<string, unknown>> }).call.bind(cr);
+    (cr as unknown as { call: typeof real }).call = async (method, params) => {
+      if (method === "changeRequests/list") lists.push(Date.now());
+      return real(method, params);
+    };
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2026-12-13T10:00:00Z"));
+      await cr.submit(gap);
+      await cr.submit({ ...gap, title: "Second" });
+      const afterRefusal = lists.length;
+      expect(afterRefusal).toBe(1);
+      await cr.submit({ ...gap, title: "Third" });
+      expect(lists.length).toBe(afterRefusal);
+      vi.setSystemTime(new Date("2026-12-13T11:01:00Z"));
+      await cr.submit({ ...gap, title: "Fourth" });
+      expect(lists.length).toBe(afterRefusal + 1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -832,6 +832,16 @@ describe("the duplicate check reads the inbox without clearing it (SEP 2026.12.1
     expect((await two.cr.submit({ ...gap, title: "Other words" })).submitted).toBe(true);
   });
 
+  it("leaves an anonymous request's question for checkTickets() when a retry reads it by ticket", async () => {
+    const { cr, service } = await setup({ anonymous: true, getPrincipal: () => null });
+    const filed = await cr.submit(gap);
+    if (!filed.submitted) throw new Error("not filed");
+    await service.transition(filed.result.requestId, { status: "needs_info", message: "Which account?" });
+    expect(await cr.submit(gap)).toMatchObject({ submitted: false, reason: "already_filed", status: "needs_info" });
+    const check = await cr.checkTickets();
+    expect(check.updated.map((u) => [u.requestId, u.status, u.message])).toEqual([[filed.result.requestId, "needs_info", "Which account?"]]);
+  });
+
   it("stops asking an anonymous caller, and asks a signed-in one again an hour after its sign-in lapsed", async () => {
     let clock = Date.parse("2026-12-13T10:00:00Z");
     const now = () => new Date(clock);

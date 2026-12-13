@@ -1001,8 +1001,15 @@ export class ChangeRequestsClient {
     const status = (await this.call("changeRequests/get", params)) as unknown as StatusObject;
     if (!validStatus(status) || status.requestId !== requestId) throw new InvalidAnswerError(`The server's answer for ${requestId} is not a status of that request.`);
     // A check that left the update unread on the server leaves the ledger as it was too, so
-    // checkInbox() still finds the update (a maintainer's question, say) and reports it.
+    // checkInbox() still finds the update (a maintainer's question, say) and reports it. A
+    // ticket read clears nothing on the server, so a check by ticket that finds a new status
+    // leaves it for checkTickets() to report the same way. One that finds the same status is
+    // recorded, so the ledger takes the server's time and reports nothing later.
     if (params.markSeen === false) return status;
+    if (peek && ticket) {
+      const entry = own(this.ledger.load().requests, requestId);
+      if (entry && (entry.status !== status.status || (status.status === "duplicate" && entry.originalStatus !== originalOf(status)))) return status;
+    }
     const failed = await this.remember([status]);
     errors?.push(...failed);
     return status;
@@ -1626,9 +1633,15 @@ export class ChangeRequestsClient {
       // No inbox (an anonymous caller, a shared credential): not asked again by this client.
       // An unauthenticated refusal after an inbox read worked is a sign-in that expired and
       // may be refreshed: asked again in an hour.
-      const reason = (error as { data?: { reason?: unknown } }).data?.reason;
-      if (reason === "unauthenticated" && this.inboxWorked) this.noInboxUntil = this.now().getTime() + 60 * 60 * 1000;
-      else if (reason === "unauthenticated" || reason === "shared_credential") this.noInboxUntil = Number.POSITIVE_INFINITY;
+      // A later refusal never shortens an earlier one (checks can run at once).
+      const reason = reasonOf(error);
+      const until =
+        reason === "unauthenticated" && this.inboxWorked
+          ? this.now().getTime() + 60 * 60 * 1000
+          : reason === "unauthenticated" || reason === "shared_credential"
+            ? Number.POSITIVE_INFINITY
+            : 0;
+      this.noInboxUntil = Math.max(this.noInboxUntil, until);
       // Otherwise a failed read: the local check still stands.
     }
     return found;

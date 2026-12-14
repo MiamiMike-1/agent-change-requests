@@ -101,18 +101,18 @@ Most of these rules are adapted from MCP Discussion #2369, credited below.
 
 I've been running an informal version of this loop on my own task app, which has its own MCP server. A Claude agent that manages my task list through the app asks for changes when it hits a gap. I approve them, and Claude Code builds them in the app's repo. The requesting agent is meant to test the result itself once it's live. Without a prompt from me, it mostly hasn't (see below).
 
-Numbers as of December 7, 2026 (full ledger and running numbers in [scorecard.md](scorecard.md#running-numbers-december-7-2026)):
+Numbers as of December 14, 2026 (full ledger and running numbers in [scorecard.md](scorecard.md#running-numbers-december-14-2026)):
 
 | Measure | Result |
 |---|---|
-| Requests filed | 26 (19 by the agent, 7 by me; 12 of them about the extension itself) |
-| Live | 18 of 26 |
-| Median time from request to live | 10.0 hours |
+| Requests filed | 29 (19 by the agent, 10 by me; 15 of them about the extension itself) |
+| Live | 19 of 29 |
+| Median time from request to live | 9.7 hours |
 | Median build time (approved to pull request) | 5.9 hours |
 | Median human time (request to approval, plus pull request to publish) | 8.4 hours |
-| Confirmed by the requester's own behavior test | 10 of 18 live (0 failed, 8 awaiting) |
+| Confirmed by the requester's own behavior test | 10 of 19 live (0 failed, 9 awaiting) |
 | Of those 10, by a requester the server's operator controls | 10 (0 independent: I run both sides) |
-| Adopted (the agent actually uses it or dropped its workaround) | 4 of 18 live |
+| Adopted (the agent actually uses it or dropped its workaround) | 4 of 19 live |
 | Shipped fixes that failed the requester's confirmation | 0 |
 
 The most useful result was a bug the agent caught with its own behavior test. On November 21, 2026, the task app's documentation said changes made through its MCP server appeared in the app immediately, and the requesting agent's test showed they didn't. The agent filed it as a bug (request 8), and the fix was live in version 1.2.1 of the task app's MCP server about an hour later. That is the kind of gap a requester-side behavior test catches and a server-side `shipped` status does not. It doesn't count as a contract failure in the table above: that measure counts shipped fixes that then fail the requester's confirmation, and this test ran before any fix had shipped.

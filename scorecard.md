@@ -18,8 +18,8 @@ Requested, approved, built (pull request), live (MCP server version), confirmed 
 | # | Request | Kind, origin | Status | Requested | Approved | Built | Merged | Published | Live | Confirmed | Adopted |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 1 | Reference items | feature_request, agent | shipped 1.1.0 | Nov 18 | Nov 18~ | Nov 18 | Nov 18 | Nov 19~ | Nov 19~ | Nov 21~ | Nov 21~ |
-| 2 | Sub-task close and AI-answer titles | feature_request, agent | shipped 1.1.0 | Nov 18 | Nov 18~ | Nov 18 | Nov 18 | Nov 19~ | Nov 19~ |  |  |
-| 3 | Checklists as data | feature_request, agent | shipped 1.1.0 | Nov 18 | Nov 18~ | Nov 18 | Nov 18 | Nov 19~ | Nov 19~ | Dec 3 |  |
+| 2 | Checklists as data | feature_request, agent | shipped 1.1.0 | Nov 18 | Nov 18~ | Nov 18 | Nov 18 | Nov 19~ | Nov 19~ | Dec 3 |  |
+| 3 | Sub-task close and AI-answer titles | feature_request, agent | shipped 1.1.0 | Nov 18 | Nov 18~ | Nov 18 | Nov 18 | Nov 19~ | Nov 19~ |  |  |
 | 4 | Email intake | feature_request, principal | building | Nov 18 | Nov 18~ | Nov 18 | Nov 18 |  |  |  |  |
 | 5 | Repeats and alarms through MCP | feature_request, agent | shipped 1.2.0 | Nov 18 | Nov 18~ | Nov 18 | Nov 19 | Nov 19 | Nov 19 |  | Nov 21~ |
 | 6 | Clear documentation (get_guide) | feature_request, principal | shipped 1.2.0 | Nov 18 |  | Nov 18 | Nov 19 | Nov 19 | Nov 19 | Nov 21~ | Nov 21~ |
@@ -43,23 +43,26 @@ Requested, approved, built (pull request), live (MCP server version), confirmed 
 | 24 | ChangeRequestsEndpointSink.poll returns no ship time, so a relayed request's live time is the poll time | bug, agent | triaged | Dec 3 |  |  |  |  |  |  |  |
 | 25 | Section 1: say how revision strings are formed and compared | friction, agent | shipped | Dec 3 |  |  |  |  | Dec 4 |  |  |
 | 26 | Server package reads the revision feed on every sync with no answer, not weekly | friction, agent | shipped | Dec 3 |  |  |  |  | Dec 4 |  |  |
+| 27 | Section 13: define a scorecard for the maintainers' endpoint, and a roll-up across servers | missing_capability, principal | shipped | Dec 8 |  |  |  |  | Dec 8 |  |  |
+| 28 | Section 13: let a server's scorecard report the requests its operator filed upstream | missing_capability, principal | declined | Dec 9 |  |  |  |  |  |  |  |
+| 29 | Revision 2026.12.10 section 1: unclear points when moving a server to the new identifier | friction, principal | triaged | Dec 11 |  |  |  |  |  |  |  |
 
 Dates are US Eastern; ~ marks an approximate time.
 
-## Running numbers (December 7, 2026)
+## Running numbers (December 14, 2026)
 
-- Requests: 26 (19 agent, 7 principal)
-- About the extension itself: 12
-- Live: 18 of 26
-- Median request to live: 10.0 h
+- Requests: 29 (19 agent, 10 principal)
+- About the extension itself: 15
+- Live: 19 of 29
+- Median request to live: 9.7 h
 - Median build time (approved to pull request): 5.9 h
 - Median human time (request to approval, plus pull request to publish): 8.4 h
-- Confirmed fixed: 10 of 18 shipped (0 failed, 8 unconfirmed)
+- Confirmed fixed: 10 of 19 shipped (0 failed, 9 unconfirmed)
 - Of the 10 passes: 10 by an operator-controlled requester, 0 independently controlled
-- Adopted: 4 of 18 shipped
+- Adopted: 4 of 19 shipped
 - Contract failures: 0
-- Picked up by the requester: 18 of 18 shipped
-- Gaps logged: 151, 2 followed by a request within 30 minutes
+- Picked up by the requester: 19 of 19 shipped
+- Gaps logged: 228, 4 followed by a request within 30 minutes
 <!-- scorecard:end -->
 
 ## Notes

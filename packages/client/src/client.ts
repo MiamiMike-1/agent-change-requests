@@ -583,8 +583,10 @@ export class ChangeRequestsClient {
   readonly extensionId: string;
   private readonly client: Client;
   private readonly options: ChangeRequestsClientOptions;
-  /** Set once the server refused an inbox read for want of an inbox. */
-  private noInbox = false;
+  /** Until when the inbox check is not tried: no inbox, or a refusal that may pass. */
+  private noInboxUntil = 0;
+  /** Set once an inbox read succeeded, so a later unauthenticated refusal is an expired sign-in. */
+  private inboxWorked = false;
   private readonly ledger: Ledger;
   private readonly now: () => Date;
   /** Shipments this client reported, so a ledger that cannot be written does not mean reporting them on every read. */
@@ -810,7 +812,8 @@ export class ChangeRequestsClient {
     // The server holds each target as redacted; a target redaction changed is matched only
     // here in the ledger, by its digest, since two different files can redact to the same
     // text. A caller that sends its own idempotency key is retrying or keeping its own
-    // record, and a key used before gets the server's first answer back: no inbox check.
+    // record: no inbox check, so a key used before gets the server's first answer back
+    // (an open request this ledger holds on the target was already answered above).
     const elsewhere =
       options.newProblem || input.idempotencyKey !== undefined
         ? []
@@ -998,8 +1001,15 @@ export class ChangeRequestsClient {
     const status = (await this.call("changeRequests/get", params)) as unknown as StatusObject;
     if (!validStatus(status) || status.requestId !== requestId) throw new InvalidAnswerError(`The server's answer for ${requestId} is not a status of that request.`);
     // A check that left the update unread on the server leaves the ledger as it was too, so
-    // checkInbox() still finds the update (a maintainer's question, say) and reports it.
+    // checkInbox() still finds the update (a maintainer's question, say) and reports it. A
+    // ticket read clears nothing on the server, so a check by ticket that finds a new status
+    // leaves it for checkTickets() to report the same way. One that finds the same status is
+    // recorded, so the ledger takes the server's time and reports nothing later.
     if (params.markSeen === false) return status;
+    if (peek && ticket) {
+      const entry = own(this.ledger.load().requests, requestId);
+      if (entry && (entry.status !== status.status || (status.status === "duplicate" && entry.originalStatus !== originalOf(status)))) return status;
+    }
     const failed = await this.remember([status]);
     errors?.push(...failed);
     return status;
@@ -1597,7 +1607,7 @@ export class ChangeRequestsClient {
    * who has no inbox, or a failed read finds none. Reads at most five pages.
    */
   private async openInInbox(targets: SubmitParams["target"][], known: Set<string>): Promise<StatusObject[]> {
-    if (!targets[0] || !this.canPeek() || this.noInbox) return [];
+    if (!targets[0] || !this.canPeek() || this.now().getTime() < this.noInboxUntil) return [];
     const found: StatusObject[] = [];
     try {
       let cursor: string | undefined;
@@ -1607,6 +1617,7 @@ export class ChangeRequestsClient {
           markSeen: false,
           ...(cursor ? { cursor } : {}),
         });
+        this.inboxWorked = true;
         const items = Array.isArray(page.requests) ? page.requests : [];
         for (const s of items) {
           if (!validStatus(s) || known.has(s.requestId) || !OPEN_STATUSES.has(s.status)) continue;
@@ -1620,8 +1631,17 @@ export class ChangeRequestsClient {
       }
     } catch (error) {
       // No inbox (an anonymous caller, a shared credential): not asked again by this client.
-      const reason = (error as { data?: { reason?: unknown } }).data?.reason;
-      if (reason === "unauthenticated" || reason === "shared_credential") this.noInbox = true;
+      // An unauthenticated refusal after an inbox read worked is a sign-in that expired and
+      // may be refreshed: asked again in an hour.
+      // A later refusal never shortens an earlier one (checks can run at once).
+      const reason = reasonOf(error);
+      const until =
+        reason === "unauthenticated" && this.inboxWorked
+          ? this.now().getTime() + 60 * 60 * 1000
+          : reason === "unauthenticated" || reason === "shared_credential"
+            ? Number.POSITIVE_INFINITY
+            : 0;
+      this.noInboxUntil = Math.max(this.noInboxUntil, until);
       // Otherwise a failed read: the local check still stands.
     }
     return found;

@@ -1,5 +1,18 @@
 # Changelog
 
+## Quiet reads only where they belong (December 13, 2026)
+
+**Server package 0.30.1, client package 0.11.1**
+
+No change to the SEP or to `SPEC_VERSION` (still 2026.12.13).
+
+- Server: only `changeRequests/list` and `changeRequests/get` read `markSeen: false` as a quiet read. Before, any `changeRequests/*` call that sent it, such as a submit or a confirmation built from shared parameters, left the reminder to confirm out of its `_meta` though nothing was read.
+- Server: the per-request view the fetch handler's anonymous scorecard path builds now passes the quiet option on to `service.notices()`, as the service itself does.
+- Client: a signed-in caller whose inbox read worked and is later refused as `unauthenticated` (an expired sign-in) has the duplicate check's inbox read skipped for an hour, by the client's own clock (`now`), instead of for the client's whole life. An anonymous caller, refused before any read worked, and a `shared_credential` refusal still stop it for good.
+- Client: the duplicate check's read of an anonymous request by its ticket no longer records a new status in the ledger, so a retry that finds the maintainers' question (`needs_info`) leaves it for `checkTickets()` to report. Before, the retry returned `already_filed` without the message and `checkTickets()` then saw nothing new.
+- Client: a refusal with no `data` (a transport error, a rejection of `null`) no longer makes `submit()` throw inside the inbox check, and a later refusal never shortens an earlier one.
+- Docs: a caller's own `idempotencyKey` reaches the server, which replays the request it filed, unless the client's ledger already holds an open request on that target. An exact retry then comes back as `already_filed`, and a different or adopted request as `possible_duplicate`; `newProblem: true` gets past `possible_duplicate` only. The 0.11.0 notes said the key always got the server's first answer back.
+
 ## A duplicate check that reads the inbox without clearing it (December 13, 2026)
 
 **Server package 0.30.0, client package 0.11.0, SEP revision 2026.12.13**

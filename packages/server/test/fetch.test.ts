@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { endpointCaller } from "../src/endpoint.js";
 import { changeRequestsFetchHandler, rateLimiter } from "../src/fetch.js";
 import { MemoryStore } from "../src/store.js";
+import { shippedResolution } from "./helpers.js";
 import { ChangeRequestsEndpointSink } from "../src/upstream.js";
 
 const EXT = "com.example/change-requests";
@@ -48,6 +49,33 @@ describe("changeRequestsFetchHandler", () => {
       params: { requestId: result.requestId, ticket: result.ticket },
     });
     expect(((await got.json()) as { result: { status: string } }).result.status).toBe("declined");
+  });
+
+  it("keeps a markSeen: false read quiet for a signed-in caller, leaving the reminder for a later read", async () => {
+    const { handler, service } = endpoint({ getPrincipal: () => "user_a", anonymous: false });
+    const submit = await post(handler, {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "changeRequests/submit",
+      params: { kind: "friction", title: "t", description: "d", idempotencyKey: "quiet-1", target: { type: "extension", name: EXT } },
+    });
+    const { result } = (await submit.json()) as { result: { requestId: string } };
+    await service.transition(result.requestId, {
+      status: "shipped",
+      resolution: shippedResolution,
+      version: "1.2.0",
+    });
+    // The update is collected without a notice, so the reminder to confirm is due next.
+    await service.list("user_a");
+    type Meta = { result: { _meta: Record<string, Record<string, unknown>> } };
+    const peek = (await (
+      await post(handler, { jsonrpc: "2.0", id: 2, method: "changeRequests/list", params: { markSeen: false } })
+    ).json()) as Meta;
+    expect(peek.result._meta[EXT]?.unconfirmed).toBeUndefined();
+    const read = (await (
+      await post(handler, { jsonrpc: "2.0", id: 3, method: "changeRequests/list", params: {} })
+    ).json()) as Meta;
+    expect(read.result._meta[EXT]?.unconfirmed).toBe(1);
   });
 
   it("answers server/discover with no initialize first, on a protocol version it speaks", async () => {

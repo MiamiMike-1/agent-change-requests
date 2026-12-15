@@ -831,4 +831,58 @@ describe("the duplicate check reads the inbox without clearing it (SEP 2026.12.1
     const two = await setup({ ...anon, service: one.service } as never);
     expect((await two.cr.submit({ ...gap, title: "Other words" })).submitted).toBe(true);
   });
+
+  it("leaves an anonymous request's question for checkTickets() when a retry reads it by ticket", async () => {
+    const { cr, service } = await setup({ anonymous: true, getPrincipal: () => null });
+    const filed = await cr.submit(gap);
+    if (!filed.submitted) throw new Error("not filed");
+    await service.transition(filed.result.requestId, { status: "needs_info", message: "Which account?" });
+    expect(await cr.submit(gap)).toMatchObject({ submitted: false, reason: "already_filed", status: "needs_info" });
+    const check = await cr.checkTickets();
+    expect(check.updated.map((u) => [u.requestId, u.status, u.message])).toEqual([[filed.result.requestId, "needs_info", "Which account?"]]);
+  });
+
+  it("stops asking an anonymous caller, and asks a signed-in one again an hour after its sign-in lapsed", async () => {
+    let clock = Date.parse("2026-12-13T10:00:00Z");
+    const now = () => new Date(clock);
+    const spy = (cr: unknown, refuse: () => boolean) => {
+      const lists: number[] = [];
+      const target = cr as { call: (m: string, p: Record<string, unknown>) => Promise<Record<string, unknown>> };
+      const real = target.call.bind(cr);
+      target.call = async (method, params) => {
+        if (method === "changeRequests/list") {
+          lists.push(clock);
+          if (refuse()) throw Object.assign(new Error("Sign in again."), { code: -32602, data: { reason: "unauthenticated" } });
+        }
+        return real(method, params);
+      };
+      return lists;
+    };
+
+    // Anonymous: refused once, never asked again, however long it waits.
+    const anon = await setup({ anonymous: true, getPrincipal: () => null }, { now });
+    const anonLists = spy(anon.cr, () => false);
+    await anon.cr.submit(gap);
+    await anon.cr.submit({ ...gap, title: "Second" });
+    expect(anonLists).toHaveLength(1);
+    clock += 2 * 60 * 60 * 1000;
+    await anon.cr.submit({ ...gap, title: "Third" });
+    expect(anonLists).toHaveLength(1);
+
+    // Signed in: a read works, then the sign-in lapses.
+    let lapsed = false;
+    const signed = await setup({}, { now });
+    const lists = spy(signed.cr, () => lapsed);
+    await signed.cr.submit(gap);
+    await signed.cr.submit({ ...gap, title: "Second", target: { type: "tool", name: "tool_second" } });
+    lapsed = true;
+    await signed.cr.submit({ ...gap, title: "Third", target: { type: "tool", name: "tool_third" } });
+    const atLapse = lists.length;
+    await signed.cr.submit({ ...gap, title: "Fourth", target: { type: "tool", name: "tool_fourth" } });
+    expect(lists.length).toBe(atLapse);
+    lapsed = false;
+    clock += 61 * 60 * 1000;
+    await signed.cr.submit({ ...gap, title: "Fifth", target: { type: "tool", name: "tool_fifth" } });
+    expect(lists.length).toBe(atLapse + 1);
+  });
 });

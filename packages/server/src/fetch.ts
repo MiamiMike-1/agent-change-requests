@@ -308,8 +308,8 @@ export function anonymousScorecard(options: AnonymousScorecardOptions): (request
     let answer: Promise<Computed> | undefined;
     const once = () => (answer ??= compute());
     const serverScorecard = async () => structuredClone((await once()).scorecard);
-    const notices = async (principal: string | null | undefined) =>
-      principal == null ? { ...(await once()).notices } : service.notices(principal);
+    const notices = async (principal: string | null | undefined, opts?: { quiet?: boolean }) =>
+      principal == null ? { ...(await once()).notices } : service.notices(principal, opts);
     // Writes stay on this view, so nothing done for one anonymous call changes the host's service.
     const own = new Map<PropertyKey, unknown>([
       ["serverScorecard", serverScorecard],

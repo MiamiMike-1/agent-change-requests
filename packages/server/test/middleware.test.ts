@@ -87,6 +87,17 @@ describe("installChangeRequests", () => {
     await expect(call("server/discover")).rejects.toThrow(/not found/i);
   });
 
+  it("keeps only list and get quiet for markSeen: false; other methods still carry the reminder", async () => {
+    const { call, service } = await session();
+    const submitted = await call("changeRequests/submit", request({ idempotencyKey: "quiet-k1" }));
+    const requestId = submitted.requestId as string;
+    await service.transition(requestId, { status: "shipped", resolution: shippedResolution });
+    // Collected without a notice, so the reminder to confirm is due on the next call.
+    await service.list("user_a");
+    const other = await call("changeRequests/submit", request({ idempotencyKey: "quiet-k2", markSeen: false, target: { type: "tool", name: "y" } }));
+    expect(other._meta).toEqual({ [EXT]: { unconfirmed: 1, specVersion: SPEC_VERSION } });
+  });
+
   it("answers the five methods and puts the update count in _meta", async () => {
     const { call, service } = await session();
     const submitted = await call("changeRequests/submit", request({ idempotencyKey: "k1" }));

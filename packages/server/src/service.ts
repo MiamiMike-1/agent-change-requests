@@ -759,8 +759,9 @@ export class ChangeRequestService {
     if (position) {
       const reader = who ? await this.feed.getReader(who) : null;
       all = await this.feed.listChanges(Math.max(0, Math.min(position.seq, reader?.seenSeq ?? position.seq) - 1));
-      // The entry the position names is gone (a feed started over, say): the caller reads it all again.
-      if (position.seq > 0 && !all.some((c) => c.seq === position.seq)) throw stalePosition();
+      // The entry the position names is gone (a feed started over, say), or is not one this
+      // caller can see, so no read gave it out: the caller reads it all again.
+      if (position.seq > 0 && !all.some((c) => c.seq === position.seq && this.visibleTo(c, who))) throw stalePosition();
     } else {
       all = await this.feed.listChanges();
     }
@@ -1039,8 +1040,9 @@ export class ChangeRequestService {
       if (r.upstream) return { outcome: "linked", link: r.upstream };
       const held = r.relayClaim;
       const age = held ? now.getTime() - Date.parse(held.at) : Number.NaN;
-      // A claim dated ahead of this clock (another worker's clock runs fast) still holds.
-      if (held && held.id !== claimId && !Number.isNaN(age) && age < leaseMs) return { outcome: "held" };
+      // A claim dated a little ahead of this clock (another worker's clock runs fast) still
+      // holds; one dated further ahead than a claim lasts is not waited for.
+      if (held && held.id !== claimId && !Number.isNaN(age) && age < leaseMs && age > -leaseMs) return { outcome: "held" };
       return undefined;
     };
     let result: Claimed | undefined;
@@ -1059,6 +1061,22 @@ export class ChangeRequestService {
       result = { outcome: "claimed", key: r.relayKey, retry };
     });
     return result!;
+  }
+
+  /**
+   * Records where a relay forwarded a request, unless a link is already there: a forward
+   * that outlived its claim may find that another worker filed the request meanwhile, and
+   * the link in the record is the one being followed. Returns the link the record holds.
+   */
+  async linkRelay(requestId: string, link: UpstreamLink): Promise<UpstreamLink> {
+    if (typeof link?.ref !== "string" || link.ref.length === 0) {
+      throw new ChangeRequestError("invalid_params", "An upstream link needs a ref.");
+    }
+    const record = await this.mutate(requestId, (r) => {
+      r.upstream ??= { ...link };
+      delete r.relayClaim;
+    });
+    return record.upstream!;
   }
 
   /**
@@ -1564,7 +1582,9 @@ export class ChangeRequestService {
     for (const seen of records) {
       // What the requester can now check: its own shipped request, or a duplicate of one
       // that shipped to everyone (a fix only the original's requester gets is not).
-      const original = seen.status === "duplicate" ? survivors?.get(seen.requestId) : undefined;
+      // A duplicate of the principal's own request is checked on that request, once.
+      const end = seen.status === "duplicate" ? survivors?.get(seen.requestId) : undefined;
+      const original = end && end.principal !== seen.principal ? end : undefined;
       const checkable = seen.status === "shipped" || (original !== undefined && shippedToAll(original));
       if (!seen.unread && !(checkable && !seen.pickedUp)) continue;
       const fresh = structuredClone(seen);

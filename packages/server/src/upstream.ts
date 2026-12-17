@@ -715,7 +715,8 @@ export class UpstreamRelay {
       try {
         sent = (await sink.find(copy)) ?? undefined;
       } catch (error) {
-        attempt.failed = "sink";
+        // Not marked as the sink being down: a lookup that cannot tell for this one
+        // request says nothing about the requests after it.
         await release();
         throw error;
       }
@@ -754,11 +755,18 @@ export class UpstreamRelay {
     const link: UpstreamLink = { extension, ref: sent.ref, forwardedAt: this.now().toISOString() };
     if (typeof sink.scored === "boolean") link.scored = sink.scored;
     if (sent.url) link.url = sent.url;
+    let kept: UpstreamLink;
     try {
-      await this.service.setUpstream(requestId, link);
+      kept = await this.service.linkRelay(requestId, link);
     } catch (error) {
       attempt.failed = "record";
       throw error;
+    }
+    if (kept.ref !== link.ref || kept.extension !== link.extension) {
+      // This forward outlived its claim and another worker filed the request meanwhile.
+      // The link already recorded is the one followed; the operator hears of the extra copy.
+      this.report(new Error(`${requestId} was filed twice: ${link.ref} is an extra copy, and ${kept.ref} is the one on record. Set claimMinutes above the sink's slowest answer.`), requestId);
+      return kept;
     }
 
     // Tell the requester where it went. Only a received request moves; if a builder
@@ -1055,6 +1063,12 @@ export interface GitHubIssueSinkOptions {
   /** Labels for new issues. Default ["agent-change-request"]. */
   labels?: string[];
   /**
+   * The login of the account the token files issues as. find() looks only at issues that
+   * account opened. Left out, it is read once from the host's /user, which an app
+   * installation token cannot call: set it for one.
+   */
+  login?: string;
+  /**
    * The base URL of your GitHub host's REST API, such as https://api.github.example, or
    * https://github.example/api/v3 for a GitHub Enterprise Server. Required: the request text and the token go there, so
    * the operator names the host rather than a default choosing it.
@@ -1184,9 +1198,12 @@ export class GitHubIssueSink implements UpstreamSink {
   private readonly labels: string[];
   private readonly apiBase: string;
   private readonly fetchImpl: typeof fetch;
+  private login: string | undefined;
 
   constructor(options: GitHubIssueSinkOptions) {
     if (!options.token) throw new Error("GitHubIssueSink needs a token.");
+    if (options.login !== undefined && !/^[\w.-]+(\[bot\])?$/.test(options.login)) throw new Error("login must be an account name.");
+    this.login = options.login;
     this.repo = options.repo;
     if (typeof this.repo !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(this.repo)) throw new Error("repo must be owner/name.");
     this.token = options.token;
@@ -1216,10 +1233,12 @@ export class GitHubIssueSink implements UpstreamSink {
 
   /**
    * The issue an earlier forward of this request opened, found by the hidden marker in its
-   * body, or null. The oldest issue with the marker wins: the marker is unknown to anyone
-   * until that issue shows it, so a later issue that copies it never takes its place.
-   * Throws when there are more issues to read than this looks through, so the relay waits
-   * rather than file a second one.
+   * body, or null. Only issues opened by the account this sink files as are read, so
+   * nobody else can point the request at an issue of their own by copying the marker into
+   * it (the author of an issue can edit its body, and close it). Labels are not used to
+   * find it: a host drops them when the token may not set them. Throws when that account
+   * has more issues to read than this looks through, so the relay waits rather than file
+   * a second one.
    */
   async find(request: UpstreamRequest): Promise<{ ref: string; url?: string } | null> {
     if (!request.key) return null;
@@ -1227,21 +1246,34 @@ export class GitHubIssueSink implements UpstreamSink {
     // Changed since the request was filed here, less a day for clocks that disagree.
     const filed = Date.parse(request.submittedAt);
     const since = Number.isNaN(filed) ? "" : `&since=${encodeURIComponent(new Date(filed - 86_400_000).toISOString())}`;
-    const labels = this.labels.length ? `&labels=${encodeURIComponent(this.labels.join(","))}` : "";
+    const login = await this.account();
     for (let page = 1; page <= 10; page += 1) {
       const issues = await this.call<IssueResponse[]>(
         "GET",
-        `/repos/${this.repo}/issues?state=all&sort=created&direction=asc&per_page=100&page=${page}${labels}${since}`,
+        `/repos/${this.repo}/issues?state=all&creator=${encodeURIComponent(login)}&sort=created&direction=asc&per_page=100&page=${page}${since}`,
       );
       if (!Array.isArray(issues)) return null;
       for (const issue of issues) {
-        if (!issue.pull_request && typeof issue.body === "string" && issue.body.includes(marker)) {
+        // The host filtered by creator; checked again here, since the outcome rests on it.
+        const mine = issue.user?.login?.toLowerCase() === login.toLowerCase();
+        if (mine && !issue.pull_request && typeof issue.body === "string" && issue.body.includes(marker)) {
           return { ref: `${this.repo}#${issue.number}`, url: issue.html_url };
         }
       }
       if (issues.length < 100) return null;
     }
     throw new Error(`Too many issues in ${this.repo} to tell whether this request was already filed there.`);
+  }
+
+  /** The account the token files as: the login option, or read once from the host. */
+  private async account(): Promise<string> {
+    if (this.login) return this.login;
+    const user = await this.call<{ login?: unknown }>("GET", "/user");
+    if (typeof user?.login !== "string" || !/^[\w.-]+(\[bot\])?$/.test(user.login)) {
+      throw new Error("GitHubIssueSink could not read which account its token files as. Set the login option.");
+    }
+    this.login = user.login;
+    return user.login;
   }
 
   async poll(ref: string): Promise<UpstreamState> {
@@ -1369,6 +1401,8 @@ export class GitHubIssueSink implements UpstreamSink {
       },
     };
     if (body !== undefined) init.body = JSON.stringify(body);
+    // Well under a relay claim (10 minutes by default), so a hung connection never outlives it.
+    init.signal = AbortSignal.timeout(60_000);
     const res = await this.fetchImpl(`${this.apiBase}${path}`, init);
     if (missingIsNull && (res.status === 404 || res.status === 410)) return null;
     if (!res.ok) throw new Error(`GitHub ${method} ${path} failed with ${res.status}.`);

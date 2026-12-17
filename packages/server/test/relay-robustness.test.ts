@@ -120,7 +120,7 @@ describe("forwardPending", () => {
     const sink = new ScriptedSink();
     const relay = new UpstreamRelay({ service, sinks: { [EXT]: sink } });
     for (const t of ["A", "B", "C"]) await service.submit("user_a", about(EXT, t));
-    service.setUpstream = async () => { throw new Error("store read-only"); };
+    service.linkRelay = async () => { throw new Error("store read-only"); };
     expect(await relay.forwardPending()).toEqual([]);
     expect(sink.forwarded).toHaveLength(1);
   });
@@ -139,7 +139,7 @@ describe("forwardPending", () => {
       poll: async () => ({ state: "open" }),
     };
     const relay = new UpstreamRelay({ service, sinks: { [EXT]: sink } });
-    service.setUpstream = async () => { throw new Error("store read-only"); };
+    service.linkRelay = async () => { throw new Error("store read-only"); };
     const stop = relay.attach();
     await service.submit("user_a", about(EXT, "A"));
     stop();
@@ -359,6 +359,43 @@ describe("relay workers that share a store", () => {
     expect((await two.forward(b.requestId))?.ref).toBe("ref-2");
   });
 
+  it("keeps the first link when a forward that outlived its claim answers late", async () => {
+    const { service, advance } = makeService();
+    const sink = new SlowSink();
+    delete sink.find;
+    const errors: string[] = [];
+    const one = new UpstreamRelay({ service, sinks: { [EXT]: sink }, onError: (e) => void errors.push((e as Error).message) });
+    const two = new UpstreamRelay({ service, sinks: { [EXT]: sink }, onError: (e) => void errors.push((e as Error).message) });
+    const filed = await service.submit("user_a", about(EXT, "Slow"));
+    const slow = one.forward(filed.requestId);
+    await settle();
+    advance(11 * 60_000);
+    const fast = two.forward(filed.requestId);
+    await settle();
+    // Both are in the sink now: the place files the request twice.
+    expect(sink.asked).toBe(2);
+    sink.release();
+    const links = await Promise.all([fast, slow]);
+    const kept = (await service.recordOf(filed.requestId)).upstream!.ref;
+    expect(links.map((l) => l?.ref)).toEqual([kept, kept]);
+    expect(errors.filter((m) => /filed twice/.test(m))).toHaveLength(1);
+  });
+
+  it("goes on with the next request when the sink cannot tell whether one was filed", async () => {
+    const { service, advance } = makeService();
+    const sink = new ScriptedSink();
+    sink.down = true;
+    const unsure: UpstreamSink = { forward: (r) => sink.forward(r), poll: () => sink.poll(), find: async () => { throw new Error("cannot tell"); } };
+    const relay = new UpstreamRelay({ service, sinks: { [EXT]: unsure } });
+    const a = await service.submit("user_a", about(EXT, "A"));
+    await expect(relay.forward(a.requestId)).rejects.toThrow("sink down");
+    sink.down = false;
+    const b = await service.submit("user_a", about(EXT, "B"));
+    advance(1);
+    expect(await relay.forwardPending()).toEqual([b.requestId]);
+    expect((await service.recordOf(a.requestId)).upstream).toBeUndefined();
+  });
+
   it("never returns the claim to a caller", async () => {
     const { service } = makeService();
     const filed = await service.submit("user_a", about(EXT, "Private"));
@@ -542,23 +579,32 @@ describe("GitHubIssueSink", () => {
     const req: UpstreamRequest = { requestId: "crq_1", kind: "friction", title: "T", description: "d", submittedAt: "2026-01-05T12:00:00.000Z", key: "relay:abc" };
     const marker = /<!-- relayed-copy: [0-9a-f]{32} -->/.exec(issueBody(req))![0];
     expect(marker).not.toContain("abc");
+    const relay = { user: { login: "relay-bot" } };
     const { urls, sink } = fake({
+      "/user": { login: "relay-bot" },
       "/repos/o/r/issues": [
-        issue(3, "open", undefined, { body: "something else" }),
-        issue(4, "open", undefined, { body: `text\n${marker}`, pull_request: {} }),
-        issue(5, "open", undefined, { body: `text\n${marker}` }),
-        issue(9, "closed", "completed", { body: `copied\n${marker}` }),
+        issue(2, "closed", "completed", { body: `an older issue someone edited\n${marker}`, user: { login: "someone" } }),
+        issue(3, "open", undefined, { body: "something else", ...relay }),
+        issue(4, "open", undefined, { body: `text\n${marker}`, pull_request: {}, ...relay }),
+        issue(5, "open", undefined, { body: `text\n${marker}`, ...relay }),
+        issue(9, "closed", "completed", { body: `copied\n${marker}`, ...relay }),
       ],
     });
     expect(await sink.find(req)).toEqual({ ref: "o/r#5", url: "https://github.example/o/r/issues/5" });
-    expect(urls[0]).toContain("sort=created&direction=asc");
-    expect(urls[0]).toContain("since=2026-01-04T12%3A00%3A00.000Z");
+    const list = urls.find((u) => u.includes("/issues?"))!;
+    expect(list).toContain("creator=relay-bot");
+    expect(list).toContain("sort=created&direction=asc");
+    expect(list).toContain("since=2026-01-04T12%3A00%3A00.000Z");
+    expect(list).not.toContain("labels=");
+    // The account is read once.
+    await sink.find(req);
+    expect(urls.filter((u) => u.endsWith("/user"))).toHaveLength(1);
     expect(await sink.find({ ...req, key: "relay:other" })).toBeNull();
     expect(await sink.find({ ...req, key: undefined })).toBeNull();
   });
 
   it("does not guess when there are too many issues to read", async () => {
-    const { sink } = fake({ "/repos/o/r/issues": Array.from({ length: 100 }, (_, n) => issue(n + 1, "open", undefined, { body: "x" })) });
+    const { sink } = fake({ "/user": { login: "relay-bot" }, "/repos/o/r/issues": Array.from({ length: 100 }, (_, n) => issue(n + 1, "open", undefined, { body: "x" })) });
     await expect(sink.find({ requestId: "crq_1", kind: "friction", title: "T", description: "d", submittedAt: "2026-01-05T12:00:00.000Z", key: "relay:abc" })).rejects.toThrow(/Too many issues/);
   });
 

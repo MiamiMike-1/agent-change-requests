@@ -33,7 +33,8 @@ export interface LedgerEntry {
   /**
    * Recorded by a read that was not the requester collecting its answers (a replayed
    * submit's look at where the request stands): the next checkInbox() or checkTickets()
-   * still reports it. Any other read sets it false.
+   * still reports it. A read that collects the requester's answers (those two, get() and
+   * list()) sets it false; another replay or a duplicate check leaves it.
    */
   unseen?: boolean;
   /** The server answered not_found for this request's ticket: checkTickets stops reading it. */

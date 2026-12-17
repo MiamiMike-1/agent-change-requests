@@ -400,6 +400,16 @@ export class ChangesFeed {
         // The server no longer takes the position (its feed started over, or another
         // caller's ledger): read the whole feed, as a first check does.
         if (query.after && (error as { data?: { reason?: unknown } } | null)?.data?.reason === "invalid_params") {
+          // Dropped now, so a check that ends early does not send it again next time.
+          try {
+            const held = this.ledger.load();
+            if (held.position === from) {
+              delete held.position;
+              this.ledger.save(held);
+            }
+          } catch (failed) {
+            recordError ??= failed;
+          }
           from = undefined;
           again = true;
           continue;

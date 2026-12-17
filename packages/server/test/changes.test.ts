@@ -348,6 +348,10 @@ describe("reading the feed from a position (SEP 2026.12.17)", () => {
     await expect(service.changes(null, { after: position })).rejects.toMatchObject({ reason: "invalid_params" });
     await expect(service.changes("user_a", { after: "not-a-position" })).rejects.toMatchObject({ reason: "invalid_params" });
     await expect(service.changes("user_a", { after: 5 as never })).rejects.toMatchObject({ reason: "invalid_params" });
+    // One edited to name an entry released to someone else: as refused as one that does not exist.
+    await service.publishChange(entry("2.0.0", { availability: "requester", releasedTo: ["user_b"] }));
+    const hidden = Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(position, "base64url").toString()), p: 2 })).toString("base64url");
+    await expect(service.changes("user_a", { after: hidden })).rejects.toMatchObject({ reason: "invalid_params" });
     // One that names an entry the feed does not hold (a feed started over).
     const beyond = Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(position, "base64url").toString()), p: 99 })).toString("base64url");
     await expect(service.changes("user_a", { after: beyond })).rejects.toMatchObject({ reason: "invalid_params" });

@@ -439,9 +439,24 @@ describe("inbox and replays across sessions", () => {
     const again = await cr.submit({ ...gap, idempotencyKey: "3f0c9a52-7d1e-4b8a-9c66-0a1b2c3d4e5f" });
     if (!again.submitted) throw new Error(`not sent: ${JSON.stringify(again)}`);
     expect(again.result.status).toBe("declined");
+    // A second retry, and a later submit's duplicate check, are not the requester collecting it.
+    await cr.submit({ ...gap, idempotencyKey: "3f0c9a52-7d1e-4b8a-9c66-0a1b2c3d4e5f" });
+    await cr.submit({ ...gap, title: "Another gap on the same tool" }, { newProblem: true });
     const check = await cr.checkTickets();
-    expect(check.updated.map((s) => s.message)).toEqual(["Out of scope: use the export."]);
-    expect((await cr.checkTickets()).updated).toEqual([]);
+    expect(check.updated.map((s) => s.message)).toContain("Out of scope: use the export.");
+    expect((await cr.checkTickets()).updated.map((s) => s.message)).not.toContain("Out of scope: use the export.");
+  });
+
+  it("keeps the question through a second retry of the same key", async () => {
+    const one = await setup();
+    const filed = await one.cr.submit({ ...gap, idempotencyKey: "key-q4" });
+    if (!filed.submitted) throw new Error("not filed");
+    await one.service.transition(filed.result.requestId, { status: "declined", message: "Not planned." });
+    const two = await setup({ service: one.service });
+    await two.cr.submit({ ...gap, idempotencyKey: "key-q4" });
+    await two.cr.submit({ ...gap, idempotencyKey: "key-q4" });
+    expect((await two.cr.checkInbox()).updated.map((s) => s.message)).toEqual(["Not planned."]);
+    expect((await two.cr.checkInbox()).updated).toEqual([]);
   });
 
   it("tells the host when a replay finds the request has shipped", async () => {

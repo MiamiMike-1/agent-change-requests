@@ -161,6 +161,18 @@ describe("the reminder to confirm covers duplicates the requester can check (SEP
     expect(await service.pendingConfirmations("user_b")).toBe(0);
   });
 
+  it("reminds a principal once when it filed both the original and the duplicate", async () => {
+    const { service } = makeService();
+    const a = await service.submit("user_a", request());
+    const b = await service.submit("user_a", request({ title: "The same gap again", idempotencyKey: "again" }));
+    await service.transition(b.requestId, { status: "duplicate", duplicateOf: a.requestId });
+    await service.transition(a.requestId, { status: "shipped", resolution: shippedResolution });
+    await service.list("user_a", {});
+    expect(await service.pendingConfirmations("user_a")).toBe(1);
+    await service.confirm("user_a", { requestId: a.requestId, outcome: "pass" });
+    expect(await service.pendingConfirmations("user_a")).toBe(0);
+  });
+
   it("does not spend the reminder on a read with markSeen: false", async () => {
     const { service } = await merged();
     await service.list("user_b", { markSeen: false } as never);

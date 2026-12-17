@@ -176,8 +176,6 @@ function record(entry: LedgerEntry, status: StatusObject): void {
   // Read again (a replay recovered its ticket, say): poll it again. False, not deleted, so
   // a file ledger's merge keeps the change.
   if (entry.unreadable) entry.unreadable = false;
-  // The requester has now collected this answer. False, not deleted, for the same reason.
-  if (entry.unseen) entry.unseen = false;
   // A title recorded as the id (a replay that could not be read) takes the real one.
   if (entry.title === entry.requestId && typeof status.title === "string") entry.title = status.title;
   entry.status = status.status;
@@ -1050,7 +1048,8 @@ export class ChangeRequestsClient {
       const entry = own(this.ledger.load().requests, requestId);
       if (entry && (entry.status !== status.status || (status.status === "duplicate" && entry.originalStatus !== originalOf(status)))) return status;
     }
-    const failed = await this.remember([status]);
+    // A check's own read (peek) is not the requester collecting its answers.
+    const failed = await this.remember([status], undefined, !peek);
     errors?.push(...failed);
     return status;
   }
@@ -1107,7 +1106,7 @@ export class ChangeRequestsClient {
     // A status without a string id or a known status cannot be recorded or compared: drop it.
     if (!page || !Array.isArray(page.requests)) throw new Error("The server's answer to changeRequests/list has no requests list.");
     page.requests = page.requests.filter(validStatus);
-    const failed = await this.remember(page.requests, adopt);
+    const failed = await this.remember(page.requests, adopt, true);
     errors?.push(...failed);
     return page;
   }
@@ -1506,8 +1505,8 @@ export class ChangeRequestsClient {
     for (const status of await this.pendingVerification(options)) {
       const stored = this.afterCall(() => own(this.ledger.load().requests, status.requestId)?.acceptanceTests, undefined);
       const known = (validTests(stored) ? stored : undefined) ?? (validTests(status.acceptanceTests) ? status.acceptanceTests : undefined) ?? [];
-      // A list carries tests only for a request that is itself shipped: a duplicate's come
-      // from a read of the request (retest does it).
+      // A server before 0.31.0 lists tests only for a request that is itself shipped: a
+      // duplicate's then come from a read of the request (retest does it).
       // So does a shipped request whose listed tests could not be used.
       if (known.length === 0 && status.status !== "duplicate" && status.acceptanceTests === undefined) {
         results.push({ requestId: status.requestId, outcome: "no_tests" });
@@ -1751,13 +1750,13 @@ export class ChangeRequestsClient {
    * once. Every read goes through here. Returns the callback errors (a failed callback is
    * tried again on a later read); a ledger failure is reported to onLedgerError.
    */
-  private async remember(statuses: StatusObject[], adopt?: AdoptBudget): Promise<Error[]> {
+  private async remember(statuses: StatusObject[], adopt?: AdoptBudget, collected = false): Promise<Error[]> {
     const errors: Error[] = [];
     // The host's project filter runs once per request, outside the ledger lock.
     const accept = this.adoptDecisions(statuses, adopt, errors);
     let claims: Claim[];
     try {
-      claims = this.observe(statuses, adopt, accept);
+      claims = this.observe(statuses, adopt, accept, collected);
     } catch (error) {
       this.ledgerFailed(error);
       // Another session holds the lock: it may be reporting these very shipments, and a
@@ -1812,7 +1811,7 @@ export class ChangeRequestsClient {
    * the same update, so two readers (two processes on one FileLedger too) never both
    * report it.
    */
-  private observe(statuses: StatusObject[], adopt: AdoptBudget | undefined, accept: Map<string, boolean>): Claim[] {
+  private observe(statuses: StatusObject[], adopt: AdoptBudget | undefined, accept: Map<string, boolean>, collected = false): Claim[] {
     const now = this.now();
     const policy = adopt ? this.adoptPolicy() : undefined;
     const { claims, adopted } = this.mutate((data) => {
@@ -1829,8 +1828,12 @@ export class ChangeRequestsClient {
           put(data, status.requestId, entry);
           adopted++;
           held++;
-        } else if (stale(entry, status)) {
-          continue;
+        } else {
+          // The requester has now collected this answer (an inbox or ticket check, or its
+          // own get or list): what a replayed submit left marked is reported by that read.
+          // False, not deleted, so a file ledger's merge keeps the change.
+          if (collected && entry.unseen) entry.unseen = false;
+          if (stale(entry, status)) continue;
         }
         const claim = this.claimFor(entry, status, now);
         if (claim) claims.push(claim);

@@ -361,7 +361,8 @@ export function registerChangeRequestTools(server: McpServer, options: McpAdapte
         run(extra, async (principal) => {
           const { notify, ...query } = args;
           if (notify !== undefined) await service.setChangeNotice(principal, notify);
-          const page = await service.changes(principal, query);
+          // The position is for a client's own polling: this tool takes no after.
+          const { position: _position, ...page } = await service.changes(principal, query);
           return ok({ ...page } as unknown as Record<string, unknown>, changesText(page));
         }),
     );

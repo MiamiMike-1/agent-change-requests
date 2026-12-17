@@ -4,7 +4,7 @@
     {
       "version": "2026.12.17",
       "type": "changed",
-      "summary": "Revisions (Section 1): a maintainers' endpoint MUST NOT advertise a revision, as specVersion, in its instructions or as the changes feed's currentVersion, before its feed holds all of that revision's entries; it advertises the newest revision whose entries are all on its feed. Changes feed (Section 12): a server SHOULD NOT return a version as currentVersion before that version's entries are on the feed.",
+      "summary": "Revisions (Section 1): a maintainers' endpoint MUST NOT advertise a revision, as specVersion, in its instructions or as the changes feed's currentVersion, before its feed holds all of that revision's entries; it advertises the newest revision whose entries are all on its feed, up to the one it implements, and leaves specVersion out while the feed holds none. Changes feed (Section 12): a server SHOULD NOT return a version as currentVersion before that version's entries are on the feed.",
       "changed": [
         {
           "type": "extension",

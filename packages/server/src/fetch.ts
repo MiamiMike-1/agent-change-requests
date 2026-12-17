@@ -114,10 +114,17 @@ export function changeRequestsFetchHandler(options: ChangeRequestsFetchOptions):
   } = options;
   const info = serverInfo ?? { name: options.appName, version: "1.0.0" };
   // The revision the feed holds, read at most once per cacheMs and shared by the calls in between.
+  if (advertisePublishedRevision && typeof instructions === "string" && instructions.includes(SPEC_VERSION)) {
+    // A fixed line would name the implemented revision while the feed still lacks it.
+    throw new Error(
+      "advertisePublishedRevision: pass instructions as a function of { specVersion }, such as ({ specVersion }) => specVersion && specRevisionLine({ revision: specVersion }), not a fixed line naming the revision.",
+    );
+  }
   const advertiseOptions = typeof advertisePublishedRevision === "object" ? advertisePublishedRevision : {};
   const published: PublishedRevisionCache | undefined = advertisePublishedRevision
     ? publishedRevisionCache(
-        advertiseOptions.read ?? ((): Promise<string | null> => service.publishedRevision(SPEC_VERSION)),
+        advertiseOptions.read ??
+          ((): Promise<string | null> => service.publishedRevision(SPEC_VERSION, (v) => REVISION_FORMAT.test(v))),
         advertiseOptions.cacheMs ?? 5000,
       )
     : undefined;
@@ -152,7 +159,8 @@ export function changeRequestsFetchHandler(options: ChangeRequestsFetchOptions):
     const server = new McpServer(info, text ? { instructions: text } : undefined);
     const installed = installChangeRequests(server, {
       ...rest,
-      ...(published ? { specVersion: () => published.value() } : {}),
+      // Read once for this request, so every part of the answer names the same revision.
+      ...(published ? { specVersion: revision ?? "" } : {}),
       service,
     });
     configure?.(server, installed);
@@ -169,6 +177,9 @@ interface PublishedRevisionCache {
   value(): string | undefined;
   refresh(waitMs: number): Promise<void>;
 }
+
+// The form of a revision (SEP section 1). Only such a version is advertised from the feed.
+const REVISION_FORMAT = /^\d{4}\.\d{2}\.\d{2}(\.[1-9]\d*)?$/;
 
 // How long a call waits for the feed's revision before answering with the last one.
 const REFRESH_WAIT_MS = 1000;

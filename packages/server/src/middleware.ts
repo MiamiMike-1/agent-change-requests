@@ -269,8 +269,14 @@ function stringParam(params: Record<string, unknown>, name: string): string {
 export function advertisedRevision(options: Pick<ChangeRequestsOptions, "specVersion">): string | undefined {
   const option = options.specVersion;
   if (option === undefined) return SPEC_VERSION;
-  const value = typeof option === "function" ? option() : option;
-  return value?.trim() ? value.trim() : undefined;
+  let value: string | undefined;
+  try {
+    value = typeof option === "function" ? option() : option;
+  } catch {
+    // Like the notice counts: a failing lookup leaves the field out, never fails the call.
+    value = undefined;
+  }
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
 /**

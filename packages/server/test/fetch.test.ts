@@ -246,15 +246,32 @@ describe("advertisePublishedRevision (SEP section 1)", () => {
     await service.publishChange(entry("2026.12.03") as never);
     let reads = 0;
     const real = service.publishedRevision.bind(service);
-    service.publishedRevision = async (upTo?: string) => {
+    service.publishedRevision = async (upTo?: string, accept?: (v: string) => boolean) => {
       reads += 1;
-      if (reads > 1) throw new Error("down");
-      return real(upTo);
+      return real(upTo, accept);
     };
     expect((await settingsOf(handler)).settings.specVersion).toBe("2026.12.03");
     await service.publishChange(entry("2026.12.04") as never);
     expect((await settingsOf(handler)).settings.specVersion).toBe("2026.12.03");
     expect(reads).toBe(1);
+
+    // With the cache expired every time, a failing read keeps the last value.
+    let fail = false;
+    const flaky = endpoint({
+      advertisePublishedRevision: { cacheMs: 0, read: async () => (fail ? Promise.reject(new Error("down")) : "2026.12.03") },
+    });
+    expect((await settingsOf(flaky.handler)).settings.specVersion).toBe("2026.12.03");
+    fail = true;
+    expect((await settingsOf(flaky.handler)).settings.specVersion).toBe("2026.12.03");
+  });
+
+  it("advertises only revision-shaped versions, and refuses a fixed instructions line naming the implemented revision", async () => {
+    const { handler, service } = endpoint({ advertisePublishedRevision: { cacheMs: 0 } });
+    await service.publishChange(entry("2026.12.03") as never);
+    await service.publishChange(entry("1.2.3") as never);
+    expect((await settingsOf(handler)).settings.specVersion).toBe("2026.12.03");
+    const { specRevisionLine } = await import("../src/notice.js");
+    expect(() => endpoint({ advertisePublishedRevision: true, instructions: specRevisionLine() })).toThrow(/function/);
   });
 
   it("leaves a server without the option advertising the revision this package implements, to instructions too", async () => {

@@ -708,16 +708,18 @@ export class ChangeRequestService {
    */
   /**
    * The newest version on the changes feed that every caller can see, up to `upTo` when
-   * given (compared with `compareVersions`), or null when there is none or no feed. A
+   * given (compared with `compareVersions`) and passing `accept` when given, or null when
+   * there is none or no feed. A
    * maintainers' endpoint advertises this as its revision (SEP section 1), so a caller is
    * never told of a revision whose entries it cannot read yet.
    */
-  async publishedRevision(upTo?: string): Promise<string | null> {
+  async publishedRevision(upTo?: string, accept?: (version: string) => boolean): Promise<string | null> {
     if (!this.feed) return null;
     const all = await this.feed.listChanges();
     let newest: string | null = null;
     for (const c of all) {
       if (!this.visibleTo(c, null)) continue;
+      if (accept && !accept(c.version)) continue;
       if (upTo !== undefined && this.compare(c.version, upTo) > 0) continue;
       if (newest === null || this.compare(c.version, newest) > 0) newest = c.version;
     }

@@ -62,3 +62,19 @@ describe("publishedRevision", () => {
     expect(await service.publishedRevision("2026.12.13")).toBe("2026.12.04.1");
   });
 });
+
+describe("feedCeiling", () => {
+  it("leaves entries past the ceiling unread for a new reader, so they count once shown", async () => {
+    let ceiling: string | null = "2026.12.03";
+    const { service } = makeService({ feedCeiling: () => ceiling });
+    await service.publishChange({ version: "2026.12.03", type: "added", summary: "Old." } as never);
+    await service.publishChange({ version: "2026.12.04", type: "changed", breaking: true, summary: "Hidden." } as never);
+    const first = await service.changes("user_a", {});
+    expect(first.changes.map((c) => c.version)).toEqual(["2026.12.03"]);
+    expect(await service.pendingChanges("user_b")).toBe(0);
+    ceiling = "2026.12.04";
+    // Both first met the feed while the entry was hidden: it is news to both once shown.
+    expect(await service.pendingChanges("user_a")).toBe(1);
+    expect(await service.pendingChanges("user_b")).toBe(1);
+  });
+});

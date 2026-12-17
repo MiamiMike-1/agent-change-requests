@@ -575,7 +575,7 @@ export class ChangeRequestService {
     if (!this.feed || !this.hasInbox(principal)) return 0;
     const reader = await this.feed.getReader(principal);
     if (!reader) {
-      const newest = (await this.feed.listChanges())[0]?.seq ?? 0;
+      const newest = this.firstContactSeq(await this.feed.listChanges());
       await this.advanceReader(principal, newest);
       return 0;
     }
@@ -679,7 +679,7 @@ export class ChangeRequestService {
     const who = this.requireInbox(principal);
     const existing = await this.feed.getReader(who);
     // First contact: everything already published counts as read, as in pendingChanges.
-    const start = existing?.seenSeq ?? (await this.feed.listChanges())[0]?.seq ?? 0;
+    const start = existing?.seenSeq ?? this.firstContactSeq(await this.feed.listChanges());
     if (this.feed.setReaderMuted) {
       // Writes only the switch, so a feed read running at the same time keeps its place.
       await this.feed.setReaderMuted(who, !enabled, start);
@@ -806,7 +806,7 @@ export class ChangeRequestService {
     if (who) {
       const existing = await this.feed.getReader(who);
       // First contact: everything already published counts as read, as in pendingChanges.
-      const start = existing?.seenSeq ?? all[0]?.seq ?? 0;
+      const start = existing?.seenSeq ?? this.firstContactSeq(all);
       // Returned to this caller: this page, or, on the last page of a run that began at
       // the top, every entry the run held.
       const wholeRun = !more && (offset === 0 || top !== undefined);
@@ -1110,6 +1110,19 @@ export class ChangeRequestService {
       if (ceiling === null || this.compare(change.version, ceiling) > 0) return false;
     }
     return this.availableTo(change, principal);
+  }
+
+  /**
+   * Where a new reader starts: after every entry already published, except entries past
+   * the feed ceiling, which stay unread until they are shown (listChanges is newest first).
+   */
+  private firstContactSeq(all: ChangeRecord[]): number {
+    if (!this.feedCeiling) return all[0]?.seq ?? 0;
+    const ceiling = this.feedCeiling();
+    if (ceiling === null) return 0;
+    let top = 0;
+    for (const c of all) if (this.compare(c.version, ceiling) <= 0 && c.seq > top) top = c.seq;
+    return top;
   }
 
   private availableTo(change: ChangeRecord, principal: string | null): boolean {

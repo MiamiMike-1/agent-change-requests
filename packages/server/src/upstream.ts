@@ -561,8 +561,11 @@ export class UpstreamRelay {
         const revisions = await sink.revisionsSince(implemented);
         const latest = revisions[0];
         const check: RevisionCheck = { at: now.toISOString() };
-        const told = latest?.version ?? (ahead ? seen : undefined);
-        if (told) check.latest = told;
+        // Only a revision the read returned is recorded as told. A newer revision an answer
+        // named but the feed does not show yet (it is still being published) is read again
+        // at the next sync, since it still differs from the one recorded.
+        if (latest) check.latest = latest.version;
+        if (!latest && ahead) continue;
         if (!latest) {
           await this.revisionState.set(extension, check);
           continue;
@@ -789,13 +792,13 @@ export interface ChangeRequestsEndpointSinkOptions {
 /** Error reasons from the endpoint that mean it refused this request, not every request. */
 const REJECTED_REASONS = new Set(["invalid_params", "kind_unsupported", "tests_unsupported"]);
 
-/** True when an error from an UpstreamCall is the endpoint refusing this one request (SEP section 10). */
-/** A JSON-RPC invalid_params error from the endpoint, as the client surfaces it. */
+/** A JSON-RPC error from the endpoint whose reason is invalid_params. */
 function isInvalidParams(error: unknown): boolean {
   const e = error as { code?: unknown; data?: { reason?: unknown } } | null;
-  return e?.code === -32602 && (e.data?.reason === undefined || e.data.reason === "invalid_params");
+  return e?.code === -32602 && e.data?.reason === "invalid_params";
 }
 
+/** True when an error from an UpstreamCall is the endpoint refusing this one request (SEP section 10). */
 function isRequestRejection(error: unknown): boolean {
   const e = error as { code?: unknown; data?: { reason?: unknown } } | null;
   return e?.code === -32602 && typeof e.data?.reason === "string" && REJECTED_REASONS.has(e.data.reason);

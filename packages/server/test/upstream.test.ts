@@ -580,6 +580,27 @@ describe("revision check", () => {
     expect(off.asked).toEqual([]);
   });
 
+  it("does not record a revision an answer named as told while the feed does not show it yet", async () => {
+    const { service } = makeService();
+    const sink = new RevisionSink() as RevisionSink & { takeRevision?: () => string | undefined };
+    let named: string | undefined = "2099.01.02";
+    sink.takeRevision = () => named;
+    const kept = new Map<string, { at: string; latest?: string }>();
+    const state = { get: (e: string) => kept.get(e), set: (e: string, c: { at: string; latest?: string }) => void kept.set(e, c) };
+    const told: string[] = [];
+    const relay = new UpstreamRelay({ service, sinks: { [EXT]: sink }, extensionId: EXT, revisionState: state, onRevisions: (n) => void told.push(n.latest) });
+    // The answer names 2099.01.02, but its entries are not on the feed yet.
+    await relay.checkRevisions();
+    expect(kept.get(EXT)?.latest).toBeUndefined();
+    expect(told).toEqual([]);
+    // Once they are, the next sync reads them and tells the operator.
+    sink.list = [{ version: "2099.01.02", type: "changed", breaking: true, summary: "A rule changed." }];
+    named = "2099.01.02";
+    await relay.checkRevisions();
+    expect(told).toEqual(["2099.01.02"]);
+    expect(kept.get(EXT)?.latest).toBe("2099.01.02");
+  });
+
   it("reports a failed check through onError and still returns the sync report", async () => {
     const { service } = makeService();
     const sink = new RevisionSink();

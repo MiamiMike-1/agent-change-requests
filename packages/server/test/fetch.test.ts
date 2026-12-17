@@ -257,9 +257,41 @@ describe("advertisePublishedRevision (SEP section 1)", () => {
     expect(reads).toBe(1);
   });
 
-  it("leaves a server without the option advertising the revision this package implements", async () => {
-    const { handler } = endpoint();
+  it("leaves a server without the option advertising the revision this package implements, to instructions too", async () => {
+    const { handler, specVersion } = endpoint({ instructions: ({ specVersion: v }: { specVersion?: string }) => `At ${v}.` });
     const { SPEC_VERSION } = await import("../src/types.js");
-    expect((await settingsOf(handler)).settings.specVersion).toBe(SPEC_VERSION);
+    const seen = await settingsOf(handler);
+    expect(seen.settings.specVersion).toBe(SPEC_VERSION);
+    expect(seen.instructions).toBe(`At ${SPEC_VERSION}.`);
+    expect(specVersion()).toBe(SPEC_VERSION);
+  });
+
+  it("uses the operator's read, so a revision still being published is not advertised", async () => {
+    const { handler, service, specVersion } = endpoint({
+      advertisePublishedRevision: { cacheMs: 0, read: async () => "2026.12.03" },
+    });
+    await service.publishChange(entry("2026.12.03") as never);
+    await service.publishChange(entry("2026.12.04", "First of two.") as never);
+    expect((await settingsOf(handler)).settings.specVersion).toBe("2026.12.03");
+    expect(specVersion()).toBe("2026.12.03");
+  });
+
+  it("does not hold a call up on a read that hangs, and starts another once it is stuck", async () => {
+    let calls = 0;
+    const { handler } = endpoint({
+      advertisePublishedRevision: { cacheMs: 0, read: () => (calls++, new Promise<string | null>(() => undefined)) },
+    });
+    const started = Date.now();
+    expect((await settingsOf(handler)).settings.specVersion).toBeUndefined();
+    expect(Date.now() - started).toBeLessThan(3000);
+    await settingsOf(handler);
+    // The hung read is shared until it counts as stuck.
+    expect(calls).toBe(1);
+  });
+
+  it("falls back to the newest version on the feed for currentVersion when no revision is cached", async () => {
+    const { service } = endpoint({ advertisePublishedRevision: true });
+    await service.publishChange(entry("2026.12.03") as never);
+    expect((await service.changes(null, {})).currentVersion).toBe("2026.12.03");
   });
 });

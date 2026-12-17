@@ -126,7 +126,9 @@ export interface ChangeRequestsOptions extends Omit<ServiceOptions, "store"> {
    * the revision this package implements (SPEC_VERSION). A maintainers' endpoint, whose
    * changes feed lists the extension's revisions, advertises only a revision its feed
    * already holds (SEP section 1): changeRequestsFetchHandler's advertisePublishedRevision
-   * does that. A function is read on every use; an empty value leaves specVersion out.
+   * does that, on a new server for each request. A function is read for _meta on every
+   * result, but the settings object takes its value when the extension is installed, so a
+   * long-lived server should pass a fixed string. An empty value leaves specVersion out.
    */
   specVersion?: string | (() => string | undefined);
   /** The authenticated user or account for a call, or null. Never a session id or an OAuth client id. */
@@ -264,7 +266,7 @@ function stringParam(params: Record<string, unknown>, name: string): string {
 }
 
 /** The revision this server advertises: the specVersion option, or the one this package implements. */
-function advertisedRevision(options: ChangeRequestsOptions): string | undefined {
+export function advertisedRevision(options: Pick<ChangeRequestsOptions, "specVersion">): string | undefined {
   const option = options.specVersion;
   if (option === undefined) return SPEC_VERSION;
   const value = typeof option === "function" ? option() : option;

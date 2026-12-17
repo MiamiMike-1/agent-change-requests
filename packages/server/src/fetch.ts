@@ -8,7 +8,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { McpError } from "@modelcontextprotocol/sdk/types.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
-import { installChangeRequests, subscribeOnce, type ChangeRequestsOptions, type InstalledChangeRequests } from "./middleware.js";
+import { advertisedRevision, installChangeRequests, subscribeOnce, type ChangeRequestsOptions, type InstalledChangeRequests } from "./middleware.js";
 import { ChangeRequestService } from "./service.js";
 import type { ChangeRequestStore } from "./store.js";
 import { SPEC_VERSION } from "./types.js";
@@ -29,10 +29,14 @@ export interface ChangeRequestsFetchOptions extends Omit<ChangeRequestsOptions, 
    * changes feed's currentVersion, and to instructions given as a function, only the
    * newest revision the changes feed holds, up to the one this package implements, so a
    * caller is never told of a revision before its entries can be read. The value is read
-   * from the feed at most once per cacheMs (default 5000); a failed read keeps the last
-   * value. specVersion is left out while the feed holds no revision.
+   * from the feed at most once per cacheMs (default 5000), and a call waits at most a
+   * second for it; a failed or slow read keeps the last value. specVersion is left out
+   * while the feed holds no revision. By default a revision counts as on the feed once one
+   * of its entries is: a publisher that writes a revision's entries one at a time passes
+   * read, which returns the newest revision whose entries are all on the feed.
+   * Pass the returned specVersion to anonymousScorecard so that route advertises the same value.
    */
-  advertisePublishedRevision?: boolean | { cacheMs?: number };
+  advertisePublishedRevision?: boolean | { cacheMs?: number; read?: () => Promise<string | null> };
   /** Register the app's own tools on each request's server, after the extension is installed. */
   configure?: (server: McpServer, installed: InstalledChangeRequests) => void;
   /** The largest request body accepted, in bytes. Default 65536. Larger bodies get 413. */
@@ -95,6 +99,8 @@ export function rateLimiter(options: RateLimiterOptions): (request: Request) => 
 export function changeRequestsFetchHandler(options: ChangeRequestsFetchOptions): {
   handler: (request: Request) => Promise<Response>;
   service: ChangeRequestService;
+  /** The revision the handler advertises now (SEP section 1), for an anonymousScorecard route. */
+  specVersion: () => string | undefined;
 } {
   const {
     store,
@@ -108,10 +114,11 @@ export function changeRequestsFetchHandler(options: ChangeRequestsFetchOptions):
   } = options;
   const info = serverInfo ?? { name: options.appName, version: "1.0.0" };
   // The revision the feed holds, read at most once per cacheMs and shared by the calls in between.
+  const advertiseOptions = typeof advertisePublishedRevision === "object" ? advertisePublishedRevision : {};
   const published: PublishedRevisionCache | undefined = advertisePublishedRevision
     ? publishedRevisionCache(
-        (): Promise<string | null> => service.publishedRevision(SPEC_VERSION),
-        typeof advertisePublishedRevision === "object" ? (advertisePublishedRevision.cacheMs ?? 5000) : 5000,
+        advertiseOptions.read ?? ((): Promise<string | null> => service.publishedRevision(SPEC_VERSION)),
+        advertiseOptions.cacheMs ?? 5000,
       )
     : undefined;
   const service: ChangeRequestService = new ChangeRequestService({
@@ -119,7 +126,9 @@ export function changeRequestsFetchHandler(options: ChangeRequestsFetchOptions):
     store,
     // With advertisePublishedRevision the feed's currentVersion is the revision on it as
     // well, never a version still being published.
-    currentVersion: published ? () => published.value() ?? "0.0.0" : (rest.currentVersion ?? info.version),
+    // An empty value falls back to the newest version on the feed. A currentVersion the
+    // operator passed still wins.
+    currentVersion: rest.currentVersion ?? (published ? () => published.value() ?? "" : info.version),
   });
   // Subscribed now, so a status change made before the first request is published too.
   if (rest.publishEvent) subscribeOnce(service, rest.publishEvent);
@@ -137,8 +146,8 @@ export function changeRequestsFetchHandler(options: ChangeRequestsFetchOptions):
     const body = await readLimited(incoming.body, maxBodyBytes);
     if (body === undefined) return refuse(413, "Request body too large.");
     const request = new Request(incoming.url, { method: "POST", headers: incoming.headers, body });
-    if (published) await published.refresh();
-    const revision = published ? published.value() : undefined;
+    if (published) await published.refresh(REFRESH_WAIT_MS);
+    const revision = published ? published.value() : advertisedRevision(rest);
     const text = typeof instructions === "function" ? instructions(revision ? { specVersion: revision } : {}) : instructions;
     const server = new McpServer(info, text ? { instructions: text } : undefined);
     const installed = installChangeRequests(server, {
@@ -151,42 +160,64 @@ export function changeRequestsFetchHandler(options: ChangeRequestsFetchOptions):
     await server.connect(transport);
     return transport.handleRequest(request);
   };
-  return { handler, service };
+  const specVersion = (): string | undefined => (published ? published.value() : advertisedRevision(rest));
+  return { handler, service, specVersion };
 }
 
 /** The feed's revision, read again once cacheMs has passed. A failed read keeps the last value. */
 interface PublishedRevisionCache {
   value(): string | undefined;
-  refresh(): Promise<void>;
+  refresh(waitMs: number): Promise<void>;
 }
+
+// How long a call waits for the feed's revision before answering with the last one.
+const REFRESH_WAIT_MS = 1000;
+// A read of the feed's revision still going after this long is replaced by a new one.
+const STUCK_READ_MS = 10_000;
 
 function publishedRevisionCache(read: () => Promise<string | null>, cacheMs: number): PublishedRevisionCache {
   let value: string | undefined;
   let readAt = -Infinity;
   let pending: Promise<void> | null = null;
+  let pendingAt = 0;
+  // Only the latest read changes the value: a stuck one that answers late is ignored.
+  let generation = 0;
   return {
     value: () => value,
-    refresh(): Promise<void> {
+    refresh(waitMs: number): Promise<void> {
       if (Date.now() - readAt < cacheMs) return Promise.resolve();
-      pending ??= (async () => {
-        try {
-          value = (await read()) ?? undefined;
-          readAt = Date.now();
-        } catch {
-          // Keep the last value: a feed that cannot be read now still held it. Try again
-          // after cacheMs, not on every call.
-          readAt = Date.now();
-        } finally {
-          pending = null;
-        }
-      })();
-      return pending;
+      // A read that hangs is given up on after STUCK_READ_MS, so a later call starts another.
+      if (!pending || Date.now() - pendingAt > STUCK_READ_MS) {
+        pendingAt = Date.now();
+        const token = ++generation;
+        pending = (async () => {
+          try {
+            const next = await read();
+            if (generation === token) {
+              value = next ?? undefined;
+              readAt = Date.now();
+            }
+          } catch {
+            // Keep the last value: a feed that cannot be read now still held it. Try again
+            // after cacheMs, not on every call.
+            if (generation === token) readAt = Date.now();
+          } finally {
+            if (generation === token) pending = null;
+          }
+        })();
+      }
+      // A call waits a little for the read, then answers with the last value.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<void>((done) => {
+        timer = setTimeout(done, waitMs);
+      });
+      return Promise.race([pending, late]).finally(() => clearTimeout(timer));
     },
   };
 }
 
 export interface AnonymousScorecardOptions
-  extends Pick<ChangeRequestsOptions, "appName" | "extensionId" | "extensionAliases" | "policyUri" | "changelogUri"> {
+  extends Pick<ChangeRequestsOptions, "appName" | "extensionId" | "extensionAliases" | "policyUri" | "changelogUri" | "specVersion"> {
   /** The service the host's own MCP route uses, so both answer from the same requests. */
   service: ChangeRequestService;
   /** The largest request body this route reads, in bytes. Default 65536. A larger one is passed to the host. */
@@ -416,6 +447,8 @@ export function anonymousScorecard(options: AnonymousScorecardOptions): (request
   if (options.extensionAliases?.length) install.extensionAliases = options.extensionAliases;
   if (options.policyUri) install.policyUri = options.policyUri;
   if (options.changelogUri) install.changelogUri = options.changelogUri;
+  // A maintainers' endpoint passes the same revision its own route advertises (SEP section 1).
+  if (options.specVersion !== undefined) install.specVersion = options.specVersion;
 
   return async (incoming) => {
     if (incoming.method !== "POST" || incoming.bodyUsed) return null;

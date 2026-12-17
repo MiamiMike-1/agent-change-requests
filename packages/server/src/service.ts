@@ -984,6 +984,62 @@ export class ChangeRequestService {
     }
     return this.mutate(requestId, (r) => {
       r.upstream = { ...link };
+      delete r.relayClaim;
+    });
+  }
+
+  /**
+   * Takes the request for one relay worker (claimId) before it forwards, as one guarded
+   * write, so workers sharing the store never send the same request at once. "claimed"
+   * comes with the relay key (see relayKeyFor) and with retry: true when an earlier
+   * forward left its claim behind, which means the place may already have the request.
+   * "held": another worker took it less than leaseMs ago. "linked": already forwarded.
+   */
+  async claimRelay(
+    requestId: string,
+    claimId: string,
+    leaseMs: number,
+  ): Promise<{ outcome: "claimed"; key: string; retry: boolean } | { outcome: "held" } | { outcome: "linked"; link: UpstreamLink }> {
+    if (typeof claimId !== "string" || claimId.length === 0) throw new ChangeRequestError("invalid_params", "A relay claim needs an id.");
+    type Claimed = { outcome: "claimed"; key: string; retry: boolean } | { outcome: "held" } | { outcome: "linked"; link: UpstreamLink };
+    const decide = (r: ChangeRequestRecord, now: Date): Claimed | undefined => {
+      if (r.upstream) return { outcome: "linked", link: r.upstream };
+      const held = r.relayClaim;
+      const age = held ? now.getTime() - Date.parse(held.at) : Number.NaN;
+      // A claim dated ahead of this clock (another worker's clock runs fast) still holds.
+      if (held && held.id !== claimId && !Number.isNaN(age) && age < leaseMs) return { outcome: "held" };
+      return undefined;
+    };
+    let result: Claimed | undefined;
+    // Nothing to write for a request already linked or held.
+    const stored = typeof requestId === "string" ? await this.store.get(requestId) : null;
+    if (!stored) throw new ChangeRequestError("not_found", "No such request.");
+    result = decide(stored, this.now());
+    if (result) return result;
+    await this.mutate(requestId, (r) => {
+      const now = this.now();
+      result = decide(r, now);
+      if (result) return;
+      const retry = r.relayClaim !== undefined;
+      r.relayKey ??= `relay:${randomBytes(32).toString("hex")}`;
+      r.relayClaim = { id: claimId, at: now.toISOString() };
+      result = { outcome: "claimed", key: r.relayKey, retry };
+    });
+    return result!;
+  }
+
+  /**
+   * Gives up a relay claim this worker holds, after a forward that did not happen. With
+   * unknown, an earlier forward's outcome is still not known: the claim stays as a trace,
+   * dated so any worker may take it at once, and the next claim says retry.
+   */
+  async releaseRelay(requestId: string, claimId: string, options: { unknown?: boolean } = {}): Promise<void> {
+    const stored = typeof requestId === "string" ? await this.store.get(requestId) : null;
+    if (!stored || stored.relayClaim?.id !== claimId) return;
+    await this.mutate(requestId, (r) => {
+      if (r.relayClaim?.id !== claimId) return;
+      if (options.unknown) r.relayClaim = { id: claimId, at: new Date(0).toISOString() };
+      else delete r.relayClaim;
     });
   }
 

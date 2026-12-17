@@ -264,6 +264,14 @@ export interface ChangeRequestRecord {
    */
   relayKey?: string;
   /**
+   * Which relay worker is forwarding this request, and since when (0.31.0). Workers that
+   * share the store take it before they send, so only one sends at a time. It stays, with
+   * an old time, after a forward whose outcome is unknown, so the next try can ask the sink
+   * whether the place already has the request. Removed once the link is recorded. Never
+   * returned to a caller.
+   */
+  relayClaim?: { id: string; at: string };
+  /**
    * The label a relaying server sent with this request, when it sent one (SEP section 3).
    * Unverified. For the maintainers' own view: never returned to callers, never in the scorecard.
    */

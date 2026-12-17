@@ -818,6 +818,8 @@ export class ChangeRequestService {
         if (c.seq <= start) continue;
         if (c.seq > runTop) break;
         if (this.visibleTo(c, who) && countsForNotice(c) && !given.has(c.seq)) break;
+        // An entry hidden only by the feed ceiling is not read yet: it is shown later.
+        if (this.pastCeiling(c) && countsForNotice(c)) break;
         seen = c.seq;
       }
       if (!existing || seen > start) await this.advanceReader(who, seen);
@@ -1105,10 +1107,7 @@ export class ChangeRequestService {
   }
 
   private visibleTo(change: ChangeRecord, principal: string | null): boolean {
-    if (this.feedCeiling) {
-      const ceiling = this.feedCeiling();
-      if (ceiling === null || this.compare(change.version, ceiling) > 0) return false;
-    }
+    if (this.pastCeiling(change)) return false;
     return this.availableTo(change, principal);
   }
 
@@ -1117,12 +1116,18 @@ export class ChangeRequestService {
    * the feed ceiling, which stay unread until they are shown (listChanges is newest first).
    */
   private firstContactSeq(all: ChangeRecord[]): number {
-    if (!this.feedCeiling) return all[0]?.seq ?? 0;
+    const newest = all.reduce((m, c) => Math.max(m, c.seq), 0);
+    if (!this.feedCeiling) return newest;
+    // Stops before the first entry past the ceiling, whatever comes after it.
+    const firstHidden = all.reduce((m, c) => (this.pastCeiling(c) ? Math.min(m, c.seq) : m), Infinity);
+    return Math.min(newest, firstHidden - 1);
+  }
+
+  /** True for an entry the feed ceiling hides from everyone for now. */
+  private pastCeiling(change: ChangeRecord): boolean {
+    if (!this.feedCeiling) return false;
     const ceiling = this.feedCeiling();
-    if (ceiling === null) return 0;
-    let top = 0;
-    for (const c of all) if (this.compare(c.version, ceiling) <= 0 && c.seq > top) top = c.seq;
-    return top;
+    return ceiling === null || this.compare(change.version, ceiling) > 0;
   }
 
   private availableTo(change: ChangeRecord, principal: string | null): boolean {

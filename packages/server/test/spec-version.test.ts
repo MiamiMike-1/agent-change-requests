@@ -78,3 +78,21 @@ describe("feedCeiling", () => {
     expect(await service.pendingChanges("user_b")).toBe(1);
   });
 });
+
+describe("feedCeiling with a backport after a hidden revision", () => {
+  it("keeps the hidden entry unread for new and existing readers", async () => {
+    let ceiling: string | null = "2026.12.03";
+    const { service } = makeService({ feedCeiling: () => ceiling });
+    await service.publishChange({ version: "2026.12.03", type: "added", summary: "Old." } as never);
+    // An existing reader, placed before the rest.
+    expect(await service.pendingChanges("old_reader")).toBe(0);
+    await service.publishChange({ version: "2026.12.04", type: "changed", breaking: true, summary: "Hidden." } as never);
+    await service.publishChange({ version: "2026.12.03", type: "added", summary: "Backport." } as never);
+    // A new reader meets the feed now, and the existing one reads it.
+    expect(await service.pendingChanges("new_reader")).toBe(0);
+    await service.changes("old_reader", {});
+    ceiling = "2026.12.04";
+    expect(await service.pendingChanges("new_reader")).toBe(1);
+    expect(await service.pendingChanges("old_reader")).toBe(1);
+  });
+});

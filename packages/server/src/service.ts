@@ -740,11 +740,15 @@ export class ChangeRequestService {
    * A view of this service, sharing its store, feed and listeners, that reads the changes
    * feed under a fixed ceiling instead of the feedCeiling option, so one request's page,
    * notice counts and reader place all follow the revision that request advertised. With
-   * no feedCeiling option, this service itself.
+   * no feedCeiling option, this service itself. Only for a ChangeRequestService itself:
+   * a subclass, whose own private (#) fields a view cannot reach, is refused.
    */
   withFeedCeiling(ceiling: string | null): ChangeRequestService {
     if (!this.feedCeiling) return this;
     const root = this.viewOf ?? this;
+    if (Object.getPrototypeOf(root) !== ChangeRequestService.prototype) {
+      throw new Error("withFeedCeiling works on a ChangeRequestService itself, not on a subclass.");
+    }
     const view = Object.create(root) as ChangeRequestService;
     Object.defineProperty(view, "feedCeiling", { value: () => ceiling });
     Object.defineProperty(view, "viewOf", { value: root });
@@ -850,7 +854,7 @@ export class ChangeRequestService {
     if (who) {
       const existing = await this.feed.getReader(who);
       // First contact: everything already published counts as read, as in pendingChanges.
-      const start = existing?.seenSeq ?? this.firstContactSeq(all, hiddenInRun);
+      const start = existing?.seenSeq ?? this.firstContactSeq(all, (c) => hiddenInRun(c) && this.availableTo(c, who));
       // Returned to this caller: this page, or, on the last page of a run that began at
       // the top, every entry the run held.
       const wholeRun = !more && (offset === 0 || top !== undefined);

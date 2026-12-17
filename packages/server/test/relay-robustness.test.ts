@@ -307,7 +307,9 @@ describe("ChangeRequestsEndpointSink", () => {
     }
   });
 
-  it("starts the feed read again, once, when the endpoint refuses its cursor", async () => {
+  const refused = () => Object.assign(new Error("The feed this cursor was paging through has changed. Start again without a cursor."), { code: -32602, data: { reason: "invalid_params" } });
+
+  it("starts the feed read again, once, when the endpoint refuses its cursor, keeping what it read", async () => {
     let refuse = 1;
     const pages: (string | undefined)[] = [];
     const sink = new ChangeRequestsEndpointSink({
@@ -315,29 +317,53 @@ describe("ChangeRequestsEndpointSink", () => {
         if (method !== "changeRequests/changes") return {};
         const cursor = (params as { cursor?: string }).cursor;
         pages.push(cursor);
-        if (cursor && refuse-- > 0) throw new Error("The feed this cursor was paging through has changed. Start again without a cursor.");
+        if (cursor && refuse-- > 0) throw refused();
+        // After the restart the read lands on an instance still on the older revision.
+        if (pages.length > 2) return { changes: [{ version: "2026.12.03", type: "added", summary: "B." }] };
         return cursor
           ? { changes: [{ version: "2026.12.03", type: "added", summary: "B." }] }
-          : { changes: [{ version: "2026.12.04", type: "added", summary: "A." }], nextCursor: "c1" };
+          : { changes: [{ version: "2026.12.04", type: "added", breaking: true, summary: "A." }], nextCursor: "c1" };
       },
     });
     const got = await sink.revisionsSince("2026.12.01");
+    // The newer entry an earlier page showed is kept, and nothing is listed twice.
     expect(got.map((r) => r.summary)).toEqual(["A.", "B."]);
-    expect(pages).toEqual([undefined, "c1", undefined, "c1"]);
+    expect(pages).toEqual([undefined, "c1", undefined]);
   });
 
-  it("fails the feed read when a cursor is refused on its last allowed page", async () => {
+  it("does not start again on any other error", async () => {
     let n = 0;
+    const sink = new ChangeRequestsEndpointSink({
+      call: async (method) => {
+        if (method !== "changeRequests/changes") return {};
+        n += 1;
+        if (n === 2) throw new Error("timed out");
+        return { changes: [], nextCursor: "c" };
+      },
+    });
+    await expect(sink.revisionsSince("2026.12.01")).rejects.toThrow(/timed out/);
+    expect(n).toBe(2);
+  });
+
+  it("gives the restart a fresh page budget, so a refusal on the last page still reads the feed", async () => {
+    let n = 0;
+    let restartedAt = 0;
     const sink = new ChangeRequestsEndpointSink({
       call: async (method, params) => {
         if (method !== "changeRequests/changes") return {};
         const cursor = (params as { cursor?: string }).cursor;
         n += 1;
-        if (cursor && n === 20) throw new Error("Start again without a cursor.");
-        return { changes: [{ version: "2026.12.03", type: "added", summary: `P${n}.` }], nextCursor: `c${n}` };
+        if (cursor && n === 20) {
+          restartedAt = n;
+          throw refused();
+        }
+        if (restartedAt && !cursor) return { changes: [{ version: "2026.12.03", type: "added", summary: "Fresh." }] };
+        return { changes: [{ version: "2026.12.02", type: "added", summary: `P${n}.` }], nextCursor: `c${n}` };
       },
     });
-    await expect(sink.revisionsSince("2026.12.01")).rejects.toThrow(/Start again/);
+    const got = await sink.revisionsSince("2026.12.01");
+    expect(got.map((r) => r.summary)).toContain("Fresh.");
+    expect(got).toHaveLength(20);
   });
 
   it("does not take a revision from its own feed read, and dates the ones it keeps", async () => {

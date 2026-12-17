@@ -790,6 +790,12 @@ export interface ChangeRequestsEndpointSinkOptions {
 const REJECTED_REASONS = new Set(["invalid_params", "kind_unsupported", "tests_unsupported"]);
 
 /** True when an error from an UpstreamCall is the endpoint refusing this one request (SEP section 10). */
+/** A JSON-RPC invalid_params error from the endpoint, as the client surfaces it. */
+function isInvalidParams(error: unknown): boolean {
+  const e = error as { code?: unknown; data?: { reason?: unknown } } | null;
+  return e?.code === -32602 && (e.data?.reason === undefined || e.data.reason === "invalid_params");
+}
+
 function isRequestRejection(error: unknown): boolean {
   const e = error as { code?: unknown; data?: { reason?: unknown } } | null;
   return e?.code === -32602 && typeof e.data?.reason === "string" && REJECTED_REASONS.has(e.data.reason);
@@ -964,22 +970,25 @@ export class ChangeRequestsEndpointSink implements UpstreamSink {
   /** Reads the endpoint's changes feed (SEP section 12) from sinceVersion on. */
   async revisionsSince(sinceVersion: string): Promise<UpstreamRevision[]> {
     const out: UpstreamRevision[] = [];
+    const kept = new Set<string>();
     let cursor: string | undefined;
     let restarted = false;
-    // A bound on pages, so a feed that never ends its cursor cannot hold sync() open.
+    // A bound on pages, so a feed that never ends its cursor cannot hold sync() open. A
+    // restart gets the bound afresh.
     const maxPages = 20;
     for (let page = 0; page < maxPages; page += 1) {
       let result: Record<string, unknown>;
       try {
         result = await this.call("changeRequests/changes", { sinceVersion, limit: 50, ...(cursor ? { cursor } : {}) }, false);
       } catch (error) {
-        // An endpoint refuses a cursor once its feed has changed under the run (its
-        // instances can disagree for a few seconds): start again from the first page, once.
-        // With no page left to start again on, the check fails rather than return nothing.
-        if (!cursor || restarted || page === maxPages - 1) throw error;
+        // An endpoint refuses a cursor (invalid_params) once its feed has changed under the
+        // run, for one because its instances disagree for a few seconds: read again from
+        // the first page, once, keeping what earlier pages returned, since an entry a page
+        // showed was on the feed. Any other error fails the read as before.
+        if (!cursor || restarted || !isInvalidParams(error)) throw error;
         restarted = true;
         cursor = undefined;
-        out.length = 0;
+        page = -1;
         continue;
       }
       for (const entry of Array.isArray(result.changes) ? result.changes : []) {
@@ -994,6 +1003,9 @@ export class ChangeRequestsEndpointSink implements UpstreamSink {
         };
         if (typeof e.publishedAt === "string") revision.publishedAt = e.publishedAt.slice(0, 40);
         if (typeof e.changelogUri === "string" && /^https:\/\//.test(e.changelogUri)) revision.changelogUri = e.changelogUri.slice(0, 500);
+        const key = `${revision.version}\u0000${revision.summary}`;
+        if (kept.has(key)) continue;
+        kept.add(key);
         out.push(revision);
       }
       cursor = typeof result.nextCursor === "string" ? result.nextCursor : undefined;

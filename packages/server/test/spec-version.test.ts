@@ -4,6 +4,8 @@ import { specRevisionLine } from "../src/notice.js";
 import { SPEC_VERSION } from "../src/types.js";
 import { compareVersions } from "../src/versions.js";
 import { makeService, request } from "./helpers.js";
+import { ChangeRequestService } from "../src/service.js";
+import { MemoryStore } from "../src/store.js";
 
 const root = new URL("../../../", import.meta.url);
 const revisions = JSON.parse(readFileSync(new URL("spec-revisions.json", root), "utf8")) as {
@@ -171,10 +173,11 @@ describe("feedCeiling lowered between pages", () => {
     // The page is read under 2026.12.03 while the live ceiling has already moved on.
     ceiling = "2026.12.04";
     const view = service.withFeedCeiling("2026.12.03");
-    // The notice count of the same request follows its revision too.
-    expect(await view.pendingChanges("reader")).toBe(0);
+    // First contact through the page: the reader starts before the entry the page hid.
     await view.changes("reader", {});
     expect(await service.pendingChanges("reader")).toBe(1);
+    // The notice count of a request follows its revision too.
+    expect(await service.withFeedCeiling("2026.12.03").pendingChanges("reader")).toBe(0);
   });
 });
 
@@ -191,5 +194,13 @@ describe("withFeedCeiling views", () => {
     await service.transition(filed.requestId, { status: "declined", message: "No." });
     await new Promise((r) => setTimeout(r, 0));
     expect(events).toHaveLength(1);
+  });
+});
+
+describe("withFeedCeiling on a subclass", () => {
+  it("is refused, since a view cannot reach a subclass's private fields", () => {
+    class Sub extends ChangeRequestService {}
+    const sub = new Sub({ store: new MemoryStore(), feedCeiling: () => null });
+    expect(() => sub.withFeedCeiling("2026.12.03")).toThrow(/subclass/);
   });
 });

@@ -12,6 +12,7 @@ import { advertisedRevision, installChangeRequests, subscribeOnce, type ChangeRe
 import { ChangeRequestService } from "./service.js";
 import type { ChangeRequestStore } from "./store.js";
 import { SPEC_VERSION } from "./types.js";
+import { compareVersions } from "./versions.js";
 
 export interface ChangeRequestsFetchOptions extends Omit<ChangeRequestsOptions, "store" | "service"> {
   /** Where requests are kept. A database store, since nothing in memory outlives a request. */
@@ -33,10 +34,11 @@ export interface ChangeRequestsFetchOptions extends Omit<ChangeRequestsOptions, 
    * second for it; a failed or slow read keeps the last value. specVersion is left out
    * while the feed holds no revision. By default a revision counts as on the feed once one
    * of its entries is: a publisher that writes a revision's entries one at a time passes
-   * read, which returns the newest revision whose entries are all on the feed.
+   * read, which returns the newest revision whose entries are all on the feed, up to the
+   * revision it is given (a value past it is not advertised; the last value is kept).
    * Pass the returned specVersion to anonymousScorecard so that route advertises the same value.
    */
-  advertisePublishedRevision?: boolean | { cacheMs?: number; read?: () => Promise<string | null> };
+  advertisePublishedRevision?: boolean | { cacheMs?: number; read?: (upTo: string) => Promise<string | null> };
   /** Register the app's own tools on each request's server, after the extension is installed. */
   configure?: (server: McpServer, installed: InstalledChangeRequests) => void;
   /** The largest request body accepted, in bytes. Default 65536. Larger bodies get 413. */
@@ -123,8 +125,16 @@ export function changeRequestsFetchHandler(options: ChangeRequestsFetchOptions):
   const advertiseOptions = typeof advertisePublishedRevision === "object" ? advertisePublishedRevision : {};
   const published: PublishedRevisionCache | undefined = advertisePublishedRevision
     ? publishedRevisionCache(
-        advertiseOptions.read ??
-          ((): Promise<string | null> => service.publishedRevision(SPEC_VERSION, (v) => REVISION_FORMAT.test(v))),
+        async (): Promise<string | null> => {
+          const found = advertiseOptions.read
+            ? await advertiseOptions.read(SPEC_VERSION)
+            : await service.publishedRevision(SPEC_VERSION, (v) => REVISION_FORMAT.test(v));
+          // Never past the revision this package implements, whoever read it.
+          if (found !== null && (!REVISION_FORMAT.test(found) || compareVersions(found, SPEC_VERSION) > 0)) {
+            throw new Error(`advertisePublishedRevision: read returned ${JSON.stringify(found)}, not a revision up to ${SPEC_VERSION}.`);
+          }
+          return found;
+        },
         advertiseOptions.cacheMs ?? 5000,
       )
     : undefined;
@@ -133,9 +143,9 @@ export function changeRequestsFetchHandler(options: ChangeRequestsFetchOptions):
     store,
     // With advertisePublishedRevision the feed's currentVersion is the revision on it as
     // well, never a version still being published.
-    // An empty value falls back to the newest version on the feed. A currentVersion the
-    // operator passed still wins.
-    currentVersion: rest.currentVersion ?? (published ? () => published.value() ?? "" : info.version),
+    // With no complete revision known, "0.0.0", never the newest entry, which may belong
+    // to a revision still being published. A currentVersion the operator passed still wins.
+    currentVersion: rest.currentVersion ?? (published ? () => published.value() ?? "0.0.0" : info.version),
   });
   // Subscribed now, so a status change made before the first request is published too.
   if (rest.publishEvent) subscribeOnce(service, rest.publishEvent);

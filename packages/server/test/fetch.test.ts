@@ -306,9 +306,13 @@ describe("advertisePublishedRevision (SEP section 1)", () => {
     expect(calls).toBe(1);
   });
 
-  it("falls back to the newest version on the feed for currentVersion when no revision is cached", async () => {
+  it("never names a revision still being published as currentVersion, and never one past the implemented revision", async () => {
     const { service } = endpoint({ advertisePublishedRevision: true });
     await service.publishChange(entry("2026.12.03") as never);
-    expect((await service.changes(null, {})).currentVersion).toBe("2026.12.03");
+    // No complete revision read yet: not the newest entry, which may be partial.
+    expect((await service.changes(null, {})).currentVersion).toBe("0.0.0");
+
+    const ahead = endpoint({ advertisePublishedRevision: { cacheMs: 0, read: async () => "2999.01.01" } });
+    expect((await settingsOf(ahead.handler)).settings.specVersion).toBeUndefined();
   });
 });

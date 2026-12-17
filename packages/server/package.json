@@ -88,6 +88,8 @@
     "@electric-sql/pglite": "^0.6.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@types/node": "^22.0.0",
+    "@types/pg": "^8.23.1",
+    "pg": "^8.23.1",
     "typescript": "^5.6.0",
     "vitest": "^3.2.0",
     "zod": "^4.0.0"

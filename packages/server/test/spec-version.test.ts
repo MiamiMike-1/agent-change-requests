@@ -130,8 +130,45 @@ describe("feedCeiling and edited cursors", () => {
     const body = JSON.parse(Buffer.from(first.nextCursor!, "base64url").toString("utf8"));
     body.c = "2026.12.09";
     const forged = Buffer.from(JSON.stringify(body), "utf8").toString("base64url");
-    const next = await service.changes(null, { cursor: forged });
-    expect(next.changes.map((c) => c.summary)).not.toContain("Hidden.");
-    expect(next.currentVersion ?? "").not.toBe("2026.12.04");
+    // A cursor whose ceiling is above the server's is refused: it never reveals an entry.
+    await expect(service.changes(null, { cursor: forged })).rejects.toThrow(/Start again/);
+  });
+});
+
+describe("feedCeiling lowered between pages", () => {
+  it("refuses the cursor rather than skip entries the lower ceiling no longer counts", async () => {
+    let ceiling: string | null = "2026.12.04";
+    const { service } = makeService({ feedCeiling: () => ceiling });
+    await service.publishChange({ version: "2026.12.03", type: "added", summary: "Older." } as never);
+    await service.publishChange({ version: "2026.12.04", type: "added", summary: "Newer." } as never);
+    const first = await service.changes(null, { limit: 1 });
+    expect(first.nextCursor).toBeDefined();
+    ceiling = "2026.12.03";
+    await expect(service.changes(null, { cursor: first.nextCursor! })).rejects.toThrow(/Start again/);
+    ceiling = null;
+    await expect(service.changes(null, { cursor: first.nextCursor! })).rejects.toThrow(/Start again/);
+    // Starting again gives what the ceiling allows now.
+    ceiling = "2026.12.03";
+    expect((await service.changes(null, {})).changes.map((c) => c.summary)).toEqual(["Older."]);
+  });
+
+  it("reads under the ceiling a request passes, not the live one", async () => {
+    const { service } = makeService({ feedCeiling: () => "2026.12.04" });
+    await service.publishChange({ version: "2026.12.03", type: "added", summary: "Older." } as never);
+    await service.publishChange({ version: "2026.12.04", type: "added", summary: "Newer." } as never);
+    const page = await service.changes(null, {}, { ceiling: "2026.12.03" });
+    expect(page.changes.map((c) => c.summary)).toEqual(["Older."]);
+    expect((await service.changes(null, {}, { ceiling: null })).changes).toEqual([]);
+  });
+
+  it("starts a new reader where the page it read left off, not where a moved ceiling would", async () => {
+    let ceiling: string | null = "2026.12.03";
+    const { service } = makeService({ feedCeiling: () => ceiling });
+    await service.publishChange({ version: "2026.12.03", type: "added", summary: "Older." } as never);
+    await service.publishChange({ version: "2026.12.04", type: "changed", breaking: true, summary: "Newer." } as never);
+    // The page is read under 2026.12.03 while the live ceiling has already moved on.
+    ceiling = "2026.12.04";
+    await service.changes("reader", {}, { ceiling: "2026.12.03" });
+    expect(await service.pendingChanges("reader")).toBe(1);
   });
 });

@@ -22,6 +22,8 @@ export interface CallInfo {
 
 export interface McpAdapterOptions extends NoticeOptions {
   service: ChangeRequestService;
+  /** The scope the changes tool reads in (ChangeRequestsOptions.changesScope). */
+  changesScope?: { ceiling?: string | null };
   /**
    * Returns the authenticated principal for a call, or null when there is none.
    * Use the identity the server already authenticates (a user or account id).
@@ -361,7 +363,7 @@ export function registerChangeRequestTools(server: McpServer, options: McpAdapte
         run(extra, async (principal) => {
           const { notify, ...query } = args;
           if (notify !== undefined) await service.setChangeNotice(principal, notify);
-          const page = await service.changes(principal, query);
+          const page = await service.changes(principal, query, options.changesScope ?? {});
           return ok({ ...page } as unknown as Record<string, unknown>, changesText(page));
         }),
     );

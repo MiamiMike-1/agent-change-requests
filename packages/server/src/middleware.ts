@@ -131,6 +131,12 @@ export interface ChangeRequestsOptions extends Omit<ServiceOptions, "store"> {
    * long-lived server should pass a fixed string. An empty value leaves specVersion out.
    */
   specVersion?: string | (() => string | undefined);
+  /**
+   * The scope changeRequests/changes reads in: the feed ceiling of this request, set by
+   * changeRequestsFetchHandler's advertisePublishedRevision so the feed matches the
+   * revision the request advertises. Leave it out otherwise.
+   */
+  changesScope?: { ceiling?: string | null };
   /** The authenticated user or account for a call, or null. Never a session id or an OAuth client id. */
   getPrincipal: McpAdapterOptions["getPrincipal"];
   /**
@@ -340,6 +346,7 @@ export function installChangeRequests(server: McpServer, options: ChangeRequests
     getPrincipal: options.getPrincipal,
   };
   if (options.extensionAliases?.length) adapter.extensionAliases = options.extensionAliases;
+  if (options.changesScope) adapter.changesScope = options.changesScope;
   if (options.submitGuidance) adapter.submitGuidance = options.submitGuidance;
   if (options.timeZone) adapter.timeZone = options.timeZone;
   // With no tools, there is nothing the notice lines could name: send only the _meta counts.
@@ -407,7 +414,7 @@ export function installChangeRequests(server: McpServer, options: ChangeRequests
   handle(METHODS.scorecard, async () => ({ ...(await service.serverScorecard()) }));
 
   if (service.changesEnabled) {
-    handle(METHODS.changes, async (principal, params) => ({ ...(await service.changes(principal, params)) }));
+    handle(METHODS.changes, async (principal, params) => ({ ...(await service.changes(principal, params, options.changesScope ?? {})) }));
   }
 
   // ---- Tools for clients without the extension ----------------------------

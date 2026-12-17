@@ -734,7 +734,17 @@ export class ChangeRequestService {
     return newest;
   }
 
-  async changes(principal: string | null | undefined, asked: ChangesQuery = {}): Promise<ChangesPage> {
+  /**
+   * One page of the changes feed. scope.ceiling, given by a host that advertises one
+   * revision for the whole request (changeRequestsFetchHandler), is the feed ceiling this
+   * read uses instead of the feedCeiling option's value, so the page matches the revision
+   * the request advertised. It applies only when feedCeiling is set.
+   */
+  async changes(
+    principal: string | null | undefined,
+    asked: ChangesQuery = {},
+    scope: { ceiling?: string | null } = {},
+  ): Promise<ChangesPage> {
     if (!this.feed) throw new ChangeRequestError("invalid_params", "This server has no changes feed.");
     if (asked.cursor !== undefined && typeof asked.cursor !== "string") {
       throw new ChangeRequestError("invalid_params", "cursor must be a string.");
@@ -765,12 +775,26 @@ export class ChangeRequestService {
     }
     // Shared credentials and anonymous callers see only what everyone sees.
     const who = this.hasInbox(principal) ? principal : null;
+    // Read before the feed, so a ceiling that moves while the feed is read is not used.
+    const liveCeiling = !this.feedCeiling ? undefined : "ceiling" in scope ? (scope.ceiling ?? null) : this.feedCeiling();
     const all = await this.feed.listChanges();
     // The feed ceiling the run began with, kept in its cursor, so a ceiling raised between
     // pages neither shifts the run's pages nor marks an entry read that it never returned.
-    // The cursor is not authenticated, so its ceiling can only lower the live one, never raise it.
-    const liveCeiling = this.feedCeiling ? this.feedCeiling() : undefined;
+    // The cursor is not authenticated, so its ceiling can only lower the live one, never
+    // raise it. A ceiling now lower than the run's (another instance, or a ceiling taken
+    // back) would shrink the list the cursor's offset counts in and skip entries, so such
+    // a cursor is refused and the caller starts again.
     const carried = cursor?.ceiling;
+    if (
+      liveCeiling !== undefined &&
+      carried !== undefined &&
+      (liveCeiling === null ? carried !== null : carried !== null && this.compare(carried, liveCeiling) > 0)
+    ) {
+      throw new ChangeRequestError(
+        "invalid_params",
+        "The feed this cursor was paging through has changed. Start again without a cursor.",
+      );
+    }
     const runCeiling: string | null | undefined =
       liveCeiling === undefined || carried === undefined || liveCeiling === null
         ? liveCeiling
@@ -819,7 +843,7 @@ export class ChangeRequestService {
     if (who) {
       const existing = await this.feed.getReader(who);
       // First contact: everything already published counts as read, as in pendingChanges.
-      const start = existing?.seenSeq ?? this.firstContactSeq(all);
+      const start = existing?.seenSeq ?? this.firstContactSeq(all, hiddenInRun);
       // Returned to this caller: this page, or, on the last page of a run that began at
       // the top, every entry the run held.
       const wholeRun = !more && (offset === 0 || top !== undefined);
@@ -832,7 +856,8 @@ export class ChangeRequestService {
         if (c.seq > runTop) break;
         if (!hiddenInRun(c) && this.availableTo(c, who) && countsForNotice(c) && !given.has(c.seq)) break;
         // An entry hidden only by the feed ceiling is not read yet: it is shown later.
-        if (hiddenInRun(c) && countsForNotice(c)) break;
+        // One only another principal could see never stops this caller's place.
+        if (hiddenInRun(c) && this.availableTo(c, who) && countsForNotice(c)) break;
         seen = c.seq;
       }
       if (!existing || seen > start) await this.advanceReader(who, seen);
@@ -1128,11 +1153,11 @@ export class ChangeRequestService {
    * Where a new reader starts: after every entry already published, except entries past
    * the feed ceiling, which stay unread until they are shown (listChanges is newest first).
    */
-  private firstContactSeq(all: ChangeRecord[]): number {
+  private firstContactSeq(all: ChangeRecord[], hidden: (c: ChangeRecord) => boolean = (c) => this.pastCeiling(c)): number {
     const newest = all.reduce((m, c) => Math.max(m, c.seq), 0);
     if (!this.feedCeiling) return newest;
     // Stops before the first entry past the ceiling, whatever comes after it.
-    const firstHidden = all.reduce((m, c) => (this.pastCeiling(c) ? Math.min(m, c.seq) : m), Infinity);
+    const firstHidden = all.reduce((m, c) => (hidden(c) ? Math.min(m, c.seq) : m), Infinity);
     return Math.min(newest, firstHidden - 1);
   }
 

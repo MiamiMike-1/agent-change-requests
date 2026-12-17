@@ -1,5 +1,15 @@
 # Changelog
 
+## The feed matches the revision a request advertises (December 17, 2026)
+
+**Server package 0.31.1**
+
+- Server: with `advertisePublishedRevision`, each request now reads the changes feed under the revision it advertised, not a value another request may have read meanwhile (new third argument of `ChangeRequestService.changes`, `{ ceiling }`, and the `changesScope` option of `installChangeRequests`). Before, a slow feed read could use a newer ceiling and return part of a revision.
+- Server: a cursor whose run was read under a higher feed ceiling than the current one (a host's instances that disagree for a few seconds, or a ceiling taken back) is refused with `invalid_params`, and the caller starts again. Before, the cursor's offset was applied to the shorter list and entries were silently skipped. An edited cursor naming a ceiling above the server's is refused the same way.
+- Server: a new reader's starting place uses the ceiling of the page it read, and an entry hidden by the ceiling that only another principal could see no longer holds back a caller's place.
+- Server: `feedCeiling` given together with `advertisePublishedRevision` is refused at start-up. The `read` contract now says what a publisher must return: the newest revision through which the feed is complete, that revision and every earlier one.
+- No SEP, store or schema change.
+
 ## A revision is advertised only once its entries are on the feed (December 17, 2026)
 
 **Server package 0.31.0, SEP revision 2026.12.17**

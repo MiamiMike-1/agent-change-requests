@@ -131,12 +131,6 @@ export interface ChangeRequestsOptions extends Omit<ServiceOptions, "store"> {
    * long-lived server should pass a fixed string. An empty value leaves specVersion out.
    */
   specVersion?: string | (() => string | undefined);
-  /**
-   * The scope changeRequests/changes reads in: the feed ceiling of this request, set by
-   * changeRequestsFetchHandler's advertisePublishedRevision so the feed matches the
-   * revision the request advertises. Leave it out otherwise.
-   */
-  changesScope?: { ceiling?: string | null };
   /** The authenticated user or account for a call, or null. Never a session id or an OAuth client id. */
   getPrincipal: McpAdapterOptions["getPrincipal"];
   /**
@@ -216,7 +210,9 @@ const publishers = new WeakMap<ChangeRequestService, WeakSet<Publisher>>();
  * Internal: changeRequestsFetchHandler() calls it when it is created.
  */
 export function subscribeOnce(service: ChangeRequestService, publish: Publisher): void {
-  let known = publishers.get(service);
+  // A view made by withFeedCeiling shares its service's listeners, so it counts as that service.
+  const key = service.viewOf ?? service;
+  let known = publishers.get(key);
   if (known?.has(publish)) return;
   service.subscribe(async (event) => {
     if (event.type !== "status_changed" && event.type !== "withdrawn") return;
@@ -232,7 +228,7 @@ export function subscribeOnce(service: ChangeRequestService, publish: Publisher)
     });
   });
   // Recorded only once the subscription worked, so a failed one is tried again.
-  if (!known) publishers.set(service, (known = new WeakSet()));
+  if (!known) publishers.set(key, (known = new WeakSet()));
   known.add(publish);
 }
 
@@ -346,7 +342,6 @@ export function installChangeRequests(server: McpServer, options: ChangeRequests
     getPrincipal: options.getPrincipal,
   };
   if (options.extensionAliases?.length) adapter.extensionAliases = options.extensionAliases;
-  if (options.changesScope) adapter.changesScope = options.changesScope;
   if (options.submitGuidance) adapter.submitGuidance = options.submitGuidance;
   if (options.timeZone) adapter.timeZone = options.timeZone;
   // With no tools, there is nothing the notice lines could name: send only the _meta counts.
@@ -414,7 +409,7 @@ export function installChangeRequests(server: McpServer, options: ChangeRequests
   handle(METHODS.scorecard, async () => ({ ...(await service.serverScorecard()) }));
 
   if (service.changesEnabled) {
-    handle(METHODS.changes, async (principal, params) => ({ ...(await service.changes(principal, params, options.changesScope ?? {})) }));
+    handle(METHODS.changes, async (principal, params) => ({ ...(await service.changes(principal, params)) }));
   }
 
   // ---- Tools for clients without the extension ----------------------------

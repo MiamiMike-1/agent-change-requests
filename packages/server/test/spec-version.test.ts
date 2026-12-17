@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { specRevisionLine } from "../src/notice.js";
 import { SPEC_VERSION } from "../src/types.js";
 import { compareVersions } from "../src/versions.js";
-import { makeService } from "./helpers.js";
+import { makeService, request } from "./helpers.js";
 
 const root = new URL("../../../", import.meta.url);
 const revisions = JSON.parse(readFileSync(new URL("spec-revisions.json", root), "utf8")) as {
@@ -156,9 +156,11 @@ describe("feedCeiling lowered between pages", () => {
     const { service } = makeService({ feedCeiling: () => "2026.12.04" });
     await service.publishChange({ version: "2026.12.03", type: "added", summary: "Older." } as never);
     await service.publishChange({ version: "2026.12.04", type: "added", summary: "Newer." } as never);
-    const page = await service.changes(null, {}, { ceiling: "2026.12.03" });
+    const page = await service.withFeedCeiling("2026.12.03").changes(null, {});
     expect(page.changes.map((c) => c.summary)).toEqual(["Older."]);
-    expect((await service.changes(null, {}, { ceiling: null })).changes).toEqual([]);
+    expect((await service.withFeedCeiling(null).changes(null, {})).changes).toEqual([]);
+    // The service itself still reads the live ceiling.
+    expect((await service.changes(null, {})).changes).toHaveLength(2);
   });
 
   it("starts a new reader where the page it read left off, not where a moved ceiling would", async () => {
@@ -168,7 +170,26 @@ describe("feedCeiling lowered between pages", () => {
     await service.publishChange({ version: "2026.12.04", type: "changed", breaking: true, summary: "Newer." } as never);
     // The page is read under 2026.12.03 while the live ceiling has already moved on.
     ceiling = "2026.12.04";
-    await service.changes("reader", {}, { ceiling: "2026.12.03" });
+    const view = service.withFeedCeiling("2026.12.03");
+    // The notice count of the same request follows its revision too.
+    expect(await view.pendingChanges("reader")).toBe(0);
+    await view.changes("reader", {});
     expect(await service.pendingChanges("reader")).toBe(1);
+  });
+});
+
+describe("withFeedCeiling views", () => {
+  it("count as their service for status events, so a view per request adds no listener", async () => {
+    const { subscribeOnce } = await import("../src/middleware.js");
+    const { service } = makeService({ feedCeiling: () => null });
+    const events: unknown[] = [];
+    const publish = (e: unknown) => void events.push(e);
+    subscribeOnce(service, publish as never);
+    subscribeOnce(service.withFeedCeiling("2026.12.03"), publish as never);
+    subscribeOnce(service.withFeedCeiling(null).withFeedCeiling("2026.12.04"), publish as never);
+    const filed = await service.submit("user_a", request());
+    await service.transition(filed.requestId, { status: "declined", message: "No." });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(events).toHaveLength(1);
   });
 });

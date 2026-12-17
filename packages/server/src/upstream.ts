@@ -965,9 +965,21 @@ export class ChangeRequestsEndpointSink implements UpstreamSink {
   async revisionsSince(sinceVersion: string): Promise<UpstreamRevision[]> {
     const out: UpstreamRevision[] = [];
     let cursor: string | undefined;
+    let restarted = false;
     // A bound on pages, so a feed that never ends its cursor cannot hold sync() open.
     for (let page = 0; page < 20; page += 1) {
-      const result = await this.call("changeRequests/changes", { sinceVersion, limit: 50, ...(cursor ? { cursor } : {}) }, false);
+      let result: Record<string, unknown>;
+      try {
+        result = await this.call("changeRequests/changes", { sinceVersion, limit: 50, ...(cursor ? { cursor } : {}) }, false);
+      } catch (error) {
+        // An endpoint refuses a cursor once its feed has changed under the run (its
+        // instances can disagree for a few seconds): start again from the first page, once.
+        if (!cursor || restarted) throw error;
+        restarted = true;
+        cursor = undefined;
+        out.length = 0;
+        continue;
+      }
       for (const entry of Array.isArray(result.changes) ? result.changes : []) {
         const e = entry as Record<string, unknown>;
         if (typeof e.version !== "string" || typeof e.summary !== "string") continue;

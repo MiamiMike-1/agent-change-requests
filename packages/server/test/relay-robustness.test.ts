@@ -307,6 +307,25 @@ describe("ChangeRequestsEndpointSink", () => {
     }
   });
 
+  it("starts the feed read again, once, when the endpoint refuses its cursor", async () => {
+    let refuse = 1;
+    const pages: (string | undefined)[] = [];
+    const sink = new ChangeRequestsEndpointSink({
+      call: async (method, params) => {
+        if (method !== "changeRequests/changes") return {};
+        const cursor = (params as { cursor?: string }).cursor;
+        pages.push(cursor);
+        if (cursor && refuse-- > 0) throw new Error("The feed this cursor was paging through has changed. Start again without a cursor.");
+        return cursor
+          ? { changes: [{ version: "2026.12.03", type: "added", summary: "B." }] }
+          : { changes: [{ version: "2026.12.04", type: "added", summary: "A." }], nextCursor: "c1" };
+      },
+    });
+    const got = await sink.revisionsSince("2026.12.01");
+    expect(got.map((r) => r.summary)).toEqual(["A.", "B."]);
+    expect(pages).toEqual([undefined, "c1", undefined, "c1"]);
+  });
+
   it("does not take a revision from its own feed read, and dates the ones it keeps", async () => {
     let clock = Date.parse("2027-01-01T00:00:00Z");
     const methods: string[] = [];

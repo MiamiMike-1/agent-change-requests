@@ -190,8 +190,10 @@ export function changeRequestsFetchHandler(options: ChangeRequestsFetchOptions):
     const installed = installChangeRequests(server, {
       ...rest,
       // Read once for this request, so every part of the answer names the same revision.
-      ...(published ? { specVersion: revision ?? "", changesScope: { ceiling: revision ?? null } } : {}),
-      service,
+      ...(published ? { specVersion: revision ?? "" } : {}),
+      // With advertisePublishedRevision, a view whose feed, notice counts and reader place
+      // all follow this request's revision, whatever another request reads meanwhile.
+      service: published ? service.withFeedCeiling(revision ?? null) : service,
     });
     configure?.(server, installed);
     const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });

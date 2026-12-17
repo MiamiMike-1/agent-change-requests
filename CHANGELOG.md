@@ -4,8 +4,9 @@
 
 **Server package 0.31.1**
 
-- Server: with `advertisePublishedRevision`, each request now reads the changes feed under the revision it advertised, not a value another request may have read meanwhile (new third argument of `ChangeRequestService.changes`, `{ ceiling }`, and the `changesScope` option of `installChangeRequests`). Before, a slow feed read could use a newer ceiling and return part of a revision.
+- Server: with `advertisePublishedRevision`, each request now reads the changes feed, its notice counts and its reader place under the revision it advertised, not a value another request may have read meanwhile (new `ChangeRequestService.withFeedCeiling(ceiling)`, a view sharing the service's store and listeners). Before, a slow feed read could use a newer ceiling and return part of a revision, or a notice could count an entry the same answer's feed did not show.
 - Server: a cursor whose run was read under a higher feed ceiling than the current one (a host's instances that disagree for a few seconds, or a ceiling taken back) is refused with `invalid_params`, and the caller starts again. Before, the cursor's offset was applied to the shorter list and entries were silently skipped. An edited cursor naming a ceiling above the server's is refused the same way.
+- Server: the upstream relay's read of an endpoint's changes feed starts again from the first page, once, when the endpoint refuses its cursor, instead of failing the revision check.
 - Server: a new reader's starting place uses the ceiling of the page it read, and an entry hidden by the ceiling that only another principal could see no longer holds back a caller's place.
 - Server: `feedCeiling` given together with `advertisePublishedRevision` is refused at start-up. The `read` contract now says what a publisher must return: the newest revision through which the feed is complete, that revision and every earlier one.
 - No SEP, store or schema change.

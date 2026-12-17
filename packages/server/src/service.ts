@@ -245,6 +245,8 @@ export class ChangeRequestService {
   private readonly anonymousDailyCap: number;
   private readonly currentVersionOption: ServiceOptions["currentVersion"];
   private readonly feedCeiling: ServiceOptions["feedCeiling"];
+  /** For a view made by withFeedCeiling, the service it reads through. */
+  readonly viewOf?: ChangeRequestService;
   private readonly compare: CompareVersions;
   private readonly dailyCap: number;
   private readonly isShared: (principal: string) => boolean;
@@ -735,16 +737,21 @@ export class ChangeRequestService {
   }
 
   /**
-   * One page of the changes feed. scope.ceiling, given by a host that advertises one
-   * revision for the whole request (changeRequestsFetchHandler), is the feed ceiling this
-   * read uses instead of the feedCeiling option's value, so the page matches the revision
-   * the request advertised. It applies only when feedCeiling is set.
+   * A view of this service, sharing its store, feed and listeners, that reads the changes
+   * feed under a fixed ceiling instead of the feedCeiling option, so one request's page,
+   * notice counts and reader place all follow the revision that request advertised. With
+   * no feedCeiling option, this service itself.
    */
-  async changes(
-    principal: string | null | undefined,
-    asked: ChangesQuery = {},
-    scope: { ceiling?: string | null } = {},
-  ): Promise<ChangesPage> {
+  withFeedCeiling(ceiling: string | null): ChangeRequestService {
+    if (!this.feedCeiling) return this;
+    const root = this.viewOf ?? this;
+    const view = Object.create(root) as ChangeRequestService;
+    Object.defineProperty(view, "feedCeiling", { value: () => ceiling });
+    Object.defineProperty(view, "viewOf", { value: root });
+    return view;
+  }
+
+  async changes(principal: string | null | undefined, asked: ChangesQuery = {}): Promise<ChangesPage> {
     if (!this.feed) throw new ChangeRequestError("invalid_params", "This server has no changes feed.");
     if (asked.cursor !== undefined && typeof asked.cursor !== "string") {
       throw new ChangeRequestError("invalid_params", "cursor must be a string.");
@@ -776,7 +783,7 @@ export class ChangeRequestService {
     // Shared credentials and anonymous callers see only what everyone sees.
     const who = this.hasInbox(principal) ? principal : null;
     // Read before the feed, so a ceiling that moves while the feed is read is not used.
-    const liveCeiling = !this.feedCeiling ? undefined : "ceiling" in scope ? (scope.ceiling ?? null) : this.feedCeiling();
+    const liveCeiling = this.feedCeiling ? this.feedCeiling() : undefined;
     const all = await this.feed.listChanges();
     // The feed ceiling the run began with, kept in its cursor, so a ceiling raised between
     // pages neither shifts the run's pages nor marks an entry read that it never returned.

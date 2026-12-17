@@ -96,3 +96,26 @@ describe("feedCeiling with a backport after a hidden revision", () => {
     expect(await service.pendingChanges("old_reader")).toBe(1);
   });
 });
+
+describe("feedCeiling across pages", () => {
+  it("keeps the run's ceiling, so a raised ceiling neither repeats an entry nor marks an unreturned one read", async () => {
+    let ceiling: string | null = "2026.12.03";
+    const { service } = makeService({ feedCeiling: () => ceiling });
+    await service.publishChange({ version: "2026.12.03", type: "added", summary: "Old." } as never);
+    expect(await service.pendingChanges("reader")).toBe(0);
+    await service.publishChange({ version: "2026.12.04", type: "changed", breaking: true, summary: "Hidden." } as never);
+    await service.publishChange({ version: "2026.12.03", type: "added", summary: "Backport." } as never);
+    const first = await service.changes("reader", { limit: 1 });
+    ceiling = "2026.12.04";
+    const seen = [...first.changes.map((c) => c.summary)];
+    let cursor = first.nextCursor;
+    while (cursor) {
+      const page = await service.changes("reader", { cursor });
+      seen.push(...page.changes.map((c) => c.summary));
+      cursor = page.nextCursor;
+    }
+    expect(new Set(seen).size).toBe(seen.length);
+    expect(seen).not.toContain("Hidden.");
+    expect(await service.pendingChanges("reader")).toBe(1);
+  });
+});

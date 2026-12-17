@@ -766,7 +766,16 @@ export class ChangeRequestService {
     // Shared credentials and anonymous callers see only what everyone sees.
     const who = this.hasInbox(principal) ? principal : null;
     const all = await this.feed.listChanges();
-    const visible = all.filter((c) => this.visibleTo(c, who));
+    // The feed ceiling the run began with, kept in its cursor, so a ceiling raised between
+    // pages neither shifts the run's pages nor marks an entry read that it never returned.
+    const runCeiling: string | null | undefined = !this.feedCeiling
+      ? undefined
+      : cursor && cursor.ceiling !== undefined
+        ? cursor.ceiling
+        : this.feedCeiling();
+    const hiddenInRun = (c: ChangeRecord) =>
+      runCeiling !== undefined && (runCeiling === null || this.compare(c.version, runCeiling) > 0);
+    const visible = all.filter((c) => !hiddenInRun(c) && this.availableTo(c, who));
     const sinceMs = query.since !== undefined ? Date.parse(query.since) : undefined;
     const matching = visible
       .filter((c) => query.sinceVersion === undefined || this.compare(c.version, query.sinceVersion) > 0)
@@ -800,7 +809,7 @@ export class ChangeRequestService {
     };
     const more = offset + limit < inRun.length;
     if (more) {
-      page.nextCursor = encodeFeedCursor({ offset: offset + limit, top: runTop, key: runKey, sinceVersion: query.sinceVersion, since: query.since, limit });
+      page.nextCursor = encodeFeedCursor({ offset: offset + limit, top: runTop, key: runKey, sinceVersion: query.sinceVersion, since: query.since, limit, ...(runCeiling !== undefined ? { ceiling: runCeiling } : {}) });
     }
 
     if (who) {
@@ -817,9 +826,9 @@ export class ChangeRequestService {
       for (const c of [...all].sort((a, b) => a.seq - b.seq)) {
         if (c.seq <= start) continue;
         if (c.seq > runTop) break;
-        if (this.visibleTo(c, who) && countsForNotice(c) && !given.has(c.seq)) break;
+        if (!hiddenInRun(c) && this.availableTo(c, who) && countsForNotice(c) && !given.has(c.seq)) break;
         // An entry hidden only by the feed ceiling is not read yet: it is shown later.
-        if (this.pastCeiling(c) && countsForNotice(c)) break;
+        if (hiddenInRun(c) && countsForNotice(c)) break;
         seen = c.seq;
       }
       if (!existing || seen > start) await this.advanceReader(who, seen);
@@ -1620,12 +1629,15 @@ interface FeedCursor {
   sinceVersion?: string | undefined;
   since?: string | undefined;
   limit: number;
+  /** The feed ceiling the run began with (null: everything hidden), when the server has one. */
+  ceiling?: string | null;
 }
 
 function encodeFeedCursor(c: FeedCursor): string {
   const body: Record<string, unknown> = { o: c.offset, t: c.top, k: c.key, l: c.limit };
   if (c.sinceVersion !== undefined) body.v = c.sinceVersion;
   if (c.since !== undefined) body.s = c.since;
+  if (c.ceiling !== undefined) body.c = c.ceiling;
   return Buffer.from(JSON.stringify(body), "utf8").toString("base64url");
 }
 
@@ -1636,6 +1648,7 @@ function decodeFeedCursor(cursor: string): FeedCursor | null {
     const count = (v: unknown) => typeof v === "number" && Number.isInteger(v) && v >= 0;
     const text = (v: unknown) => v === undefined || (typeof v === "string" && v !== "");
     if (!count(p.o) || !count(p.t) || !count(p.l) || typeof p.k !== "string" || !text(p.v) || !text(p.s)) return null;
+    if (p.c !== undefined && p.c !== null && (typeof p.c !== "string" || p.c === "")) return null;
     return {
       offset: p.o as number,
       top: p.t as number,
@@ -1643,6 +1656,7 @@ function decodeFeedCursor(cursor: string): FeedCursor | null {
       sinceVersion: p.v as string | undefined,
       since: p.s as string | undefined,
       limit: p.l as number,
+      ...(p.c !== undefined ? { ceiling: p.c as string | null } : {}),
     };
   } catch {
     return null;

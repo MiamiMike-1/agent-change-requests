@@ -969,8 +969,8 @@ export class ChangeRequestsEndpointSink implements UpstreamSink {
 
   /** Reads the endpoint's changes feed (SEP section 12) from sinceVersion on. */
   async revisionsSince(sinceVersion: string): Promise<UpstreamRevision[]> {
-    const out: UpstreamRevision[] = [];
-    const kept = new Set<string>();
+    let out: UpstreamRevision[] = [];
+    let before: UpstreamRevision[] = [];
     let cursor: string | undefined;
     let restarted = false;
     // A bound on pages, so a feed that never ends its cursor cannot hold sync() open. A
@@ -983,10 +983,12 @@ export class ChangeRequestsEndpointSink implements UpstreamSink {
       } catch (error) {
         // An endpoint refuses a cursor (invalid_params) once its feed has changed under the
         // run, for one because its instances disagree for a few seconds: read again from
-        // the first page, once, keeping what earlier pages returned, since an entry a page
-        // showed was on the feed. Any other error fails the read as before.
+        // the first page, once, so the answer comes from one view of the feed. Any other
+        // error fails the read as before.
         if (!cursor || restarted || !isInvalidParams(error)) throw error;
         restarted = true;
+        before = out;
+        out = [];
         cursor = undefined;
         page = -1;
         continue;
@@ -1003,19 +1005,20 @@ export class ChangeRequestsEndpointSink implements UpstreamSink {
         };
         if (typeof e.publishedAt === "string") revision.publishedAt = e.publishedAt.slice(0, 40);
         if (typeof e.changelogUri === "string" && /^https:\/\//.test(e.changelogUri)) revision.changelogUri = e.changelogUri.slice(0, 500);
-        // Only a restarted read can return an entry twice: the whole entry is compared, so
-        // two entries that differ only in type or breaking are both kept.
-        const key = JSON.stringify([e.version, e.type, e.breaking, e.summary, e.publishedAt, e.changelogUri]);
-        if (restarted && kept.has(key)) continue;
-        kept.add(key);
         out.push(revision);
       }
       cursor = typeof result.nextCursor === "string" ? result.nextCursor : undefined;
       if (!cursor) break;
     }
-    // After a restart the two reads are merged: newest first again, as the feed lists them.
-    if (restarted) {
-      out.sort((a, b) => compareVersions(b.version, a.version) || (b.publishedAt ?? "").localeCompare(a.publishedAt ?? ""));
+    // The first read saw a revision the second did not reach: the endpoint is between two
+    // revisions. Neither read can be trusted to hold all of the newer one, so the check
+    // fails and stays due, and the next sync reads the feed again.
+    const newest = (list: UpstreamRevision[]) =>
+      list.reduce<string | undefined>((m, r) => (m === undefined || compareVersions(r.version, m) > 0 ? r.version : m), undefined);
+    const was = newest(before);
+    const now = newest(out);
+    if (restarted && was !== undefined && (now === undefined || compareVersions(was, now) > 0)) {
+      throw new Error(`The endpoint's changes feed moved between revisions during the read (${was} first, then ${now ?? "none"}). It is read again at the next sync.`);
     }
     return out;
   }

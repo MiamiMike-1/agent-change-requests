@@ -44,7 +44,8 @@ describe("ChangesFeed", () => {
 
     await service.publishChange({ version: "1.2.0", type: "removed", summary: "export_csv is gone." });
     const second = await feed.check();
-    expect(second.changes.map((c) => c.version)).toEqual(["1.2.0", "1.1.0", "1.1.0"]);
+    // Only what was published since the first check: the server gave a position.
+    expect(second.changes.map((c) => c.version)).toEqual(["1.2.0"]);
     expect(second.notable.map((c) => c.version)).toEqual(["1.2.0"]);
     expect(seen.map((e) => e.type)).toEqual(["deprecated", "removed"]);
 
@@ -154,6 +155,72 @@ describe("ChangesFeed", () => {
     const { feed } = await setup({}, "1.0.0", false);
     expect(feed.available()).toBe(false);
     expect((await feed.callTool({})).isError).toBe(true);
+  });
+});
+
+describe("ChangesFeed.check() bounds and positions", () => {
+  const page = (n: number, nextCursor?: string) => ({
+    currentVersion: "1.0.0",
+    changes: [{ version: "1.0.0", publishedAt: "2026-01-01T00:00:00Z", type: "deprecated" as const, breaking: false, summary: `entry ${n}` }],
+    ...(nextCursor ? { nextCursor } : {}),
+  });
+
+  it("stops when the server repeats a cursor, keeps what it read, and leaves lastVersion alone", async () => {
+    const { feed, seen, ledger } = await setup();
+    let calls = 0;
+    // a, b, then a again, for ever.
+    feed.read = async () => page(++calls, calls % 2 === 1 ? "a" : "b");
+    const check = await feed.check();
+    expect(check.incomplete).toBe(true);
+    expect(calls).toBe(3);
+    expect(seen.map((e) => e.summary)).toEqual(["entry 1", "entry 2", "entry 3"]);
+    expect(ledger.load().lastVersion).toBeUndefined();
+    expect(ledger.load().position).toBeUndefined();
+  });
+
+  it("reads at most 100 pages of a feed whose cursors never end", async () => {
+    const { feed, seen } = await setup();
+    let calls = 0;
+    feed.read = async () => page(++calls, `c${calls}`);
+    const check = await feed.check();
+    expect(check.incomplete).toBe(true);
+    expect(calls).toBe(100);
+    expect(seen).toHaveLength(100);
+  });
+
+  it("asks only for what came after the last complete check", async () => {
+    const { feed, service, ledger } = await setup({}, "1.1.0");
+    await service.publishChange({ version: "1.0.0", type: "added", summary: "one" });
+    const queries: unknown[] = [];
+    const read = feed.read.bind(feed);
+    feed.read = async (query = {}) => (queries.push(query), read(query));
+    await feed.check();
+    const position = ledger.load().position;
+    expect(position).toEqual(expect.any(String));
+    await service.publishChange({ version: "1.0.0", type: "deprecated", summary: "old under a seen version" });
+    const second = await feed.check();
+    expect(queries).toEqual([{}, { after: position }]);
+    expect(second.changes.map((c) => c.summary)).toEqual(["old under a seen version"]);
+    expect(second.notable).toHaveLength(1);
+    expect(ledger.load().position).not.toBe(position);
+  });
+
+  it("reads the whole feed again when the server refuses the position", async () => {
+    const { feed, service, ledger } = await setup({}, "1.1.0");
+    await service.publishChange({ version: "1.0.0", type: "deprecated", summary: "one" });
+    ledger.save({ notices: [], position: "from-another-server" });
+    const check = await feed.check();
+    expect(check.changes.map((c) => c.summary)).toEqual(["one"]);
+    expect(check.notable).toHaveLength(1);
+    expect(ledger.load().position).not.toBe("from-another-server");
+  });
+
+  it("drops the position when the server stops giving one", async () => {
+    const { feed, ledger } = await setup();
+    ledger.save({ notices: [], position: "old" });
+    feed.read = async () => ({ currentVersion: "1.0.0", changes: [] });
+    await feed.check();
+    expect(ledger.load().position).toBeUndefined();
   });
 });
 

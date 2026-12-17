@@ -64,8 +64,11 @@ export interface ServerExtensionSettings {
   policyUri?: string;
   changelogUri?: string;
   changes: boolean;
-  /** The revision of the extension the server implements. */
-  specVersion: string;
+  /**
+   * The revision of the extension the server implements. Left out only by a maintainers'
+   * endpoint whose changes feed holds no revision yet (`specVersion` option).
+   */
+  specVersion?: string;
 }
 
 /** One changeRequest.updated event, for the server's Events implementation to deliver. */
@@ -118,6 +121,14 @@ export interface ChangeRequestsOptions extends Omit<ServiceOptions, "store"> {
    * no deadline to drop one. Do not add a prefix the server never advertised.
    */
   extensionAliases?: readonly string[];
+  /**
+   * The revision advertised as specVersion in the settings object and in _meta. Default:
+   * the revision this package implements (SPEC_VERSION). A maintainers' endpoint, whose
+   * changes feed lists the extension's revisions, advertises only a revision its feed
+   * already holds (SEP section 1): changeRequestsFetchHandler's advertisePublishedRevision
+   * does that. A function is read on every use; an empty value leaves specVersion out.
+   */
+  specVersion?: string | (() => string | undefined);
   /** The authenticated user or account for a call, or null. Never a session id or an OAuth client id. */
   getPrincipal: McpAdapterOptions["getPrincipal"];
   /**
@@ -252,6 +263,14 @@ function stringParam(params: Record<string, unknown>, name: string): string {
   return value;
 }
 
+/** The revision this server advertises: the specVersion option, or the one this package implements. */
+function advertisedRevision(options: ChangeRequestsOptions): string | undefined {
+  const option = options.specVersion;
+  if (option === undefined) return SPEC_VERSION;
+  const value = typeof option === "function" ? option() : option;
+  return value?.trim() ? value.trim() : undefined;
+}
+
 /**
  * Adds the Agent Change Requests extension to an McpServer. Call it before
  * server.connect(), and before registering the app's own tools so their results
@@ -290,8 +309,9 @@ export function installChangeRequests(server: McpServer, options: ChangeRequests
     events: Boolean(options.publishEvent),
     anonymous: service.anonymous,
     changes: service.changesEnabled,
-    specVersion: SPEC_VERSION,
   };
+  const advertised = advertisedRevision(options);
+  if (advertised) settings.specVersion = advertised;
   if (options.policyUri?.trim()) settings.policyUri = options.policyUri.trim();
   if (options.changelogUri) settings.changelogUri = options.changelogUri;
 
@@ -340,7 +360,8 @@ export function installChangeRequests(server: McpServer, options: ChangeRequests
         } catch {
           counts = undefined;
         }
-        const meta = { ...counts, specVersion: SPEC_VERSION };
+        const revision = advertisedRevision(options);
+        const meta = { ...counts, ...(revision ? { specVersion: revision } : {}) };
         return { ...result, _meta: underEach(options, meta) };
       } catch (error) {
         throw toMcpError(error);

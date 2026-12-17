@@ -706,6 +706,24 @@ export class ChangeRequestService {
    * top, or the last page of a run of pages that started at the top with the same query,
    * marks what it covered. Entries that never count toward the notice do not hold it back.
    */
+  /**
+   * The newest version on the changes feed that every caller can see, up to `upTo` when
+   * given (compared with `compareVersions`), or null when there is none or no feed. A
+   * maintainers' endpoint advertises this as its revision (SEP section 1), so a caller is
+   * never told of a revision whose entries it cannot read yet.
+   */
+  async publishedRevision(upTo?: string): Promise<string | null> {
+    if (!this.feed) return null;
+    const all = await this.feed.listChanges();
+    let newest: string | null = null;
+    for (const c of all) {
+      if (!this.visibleTo(c, null)) continue;
+      if (upTo !== undefined && this.compare(c.version, upTo) > 0) continue;
+      if (newest === null || this.compare(c.version, newest) > 0) newest = c.version;
+    }
+    return newest;
+  }
+
   async changes(principal: string | null | undefined, asked: ChangesQuery = {}): Promise<ChangesPage> {
     if (!this.feed) throw new ChangeRequestError("invalid_params", "This server has no changes feed.");
     if (asked.cursor !== undefined && typeof asked.cursor !== "string") {

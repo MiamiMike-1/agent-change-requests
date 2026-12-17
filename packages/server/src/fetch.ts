@@ -11,6 +11,7 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { installChangeRequests, subscribeOnce, type ChangeRequestsOptions, type InstalledChangeRequests } from "./middleware.js";
 import { ChangeRequestService } from "./service.js";
 import type { ChangeRequestStore } from "./store.js";
+import { SPEC_VERSION } from "./types.js";
 
 export interface ChangeRequestsFetchOptions extends Omit<ChangeRequestsOptions, "store" | "service"> {
   /** Where requests are kept. A database store, since nothing in memory outlives a request. */
@@ -22,7 +23,16 @@ export interface ChangeRequestsFetchOptions extends Omit<ChangeRequestsOptions, 
    * maintainers' endpoint passes specRevisionLine() here so that every caller sees the
    * extension's current revision (SEP section 1).
    */
-  instructions?: string;
+  instructions?: string | ((context: { specVersion?: string }) => string | undefined);
+  /**
+   * For a maintainers' endpoint (SEP section 1): advertise as specVersion, in the
+   * changes feed's currentVersion, and to instructions given as a function, only the
+   * newest revision the changes feed holds, up to the one this package implements, so a
+   * caller is never told of a revision before its entries can be read. The value is read
+   * from the feed at most once per cacheMs (default 5000); a failed read keeps the last
+   * value. specVersion is left out while the feed holds no revision.
+   */
+  advertisePublishedRevision?: boolean | { cacheMs?: number };
   /** Register the app's own tools on each request's server, after the extension is installed. */
   configure?: (server: McpServer, installed: InstalledChangeRequests) => void;
   /** The largest request body accepted, in bytes. Default 65536. Larger bodies get 413. */
@@ -86,9 +96,31 @@ export function changeRequestsFetchHandler(options: ChangeRequestsFetchOptions):
   handler: (request: Request) => Promise<Response>;
   service: ChangeRequestService;
 } {
-  const { store, serverInfo, instructions, configure, maxBodyBytes = 65_536, allow, ...rest } = options;
+  const {
+    store,
+    serverInfo,
+    instructions,
+    configure,
+    maxBodyBytes = 65_536,
+    allow,
+    advertisePublishedRevision,
+    ...rest
+  } = options;
   const info = serverInfo ?? { name: options.appName, version: "1.0.0" };
-  const service = new ChangeRequestService({ ...rest, store, currentVersion: rest.currentVersion ?? info.version });
+  // The revision the feed holds, read at most once per cacheMs and shared by the calls in between.
+  const published: PublishedRevisionCache | undefined = advertisePublishedRevision
+    ? publishedRevisionCache(
+        (): Promise<string | null> => service.publishedRevision(SPEC_VERSION),
+        typeof advertisePublishedRevision === "object" ? (advertisePublishedRevision.cacheMs ?? 5000) : 5000,
+      )
+    : undefined;
+  const service: ChangeRequestService = new ChangeRequestService({
+    ...rest,
+    store,
+    // With advertisePublishedRevision the feed's currentVersion is the revision on it as
+    // well, never a version still being published.
+    currentVersion: published ? () => published.value() ?? "0.0.0" : (rest.currentVersion ?? info.version),
+  });
   // Subscribed now, so a status change made before the first request is published too.
   if (rest.publishEvent) subscribeOnce(service, rest.publishEvent);
 
@@ -105,14 +137,52 @@ export function changeRequestsFetchHandler(options: ChangeRequestsFetchOptions):
     const body = await readLimited(incoming.body, maxBodyBytes);
     if (body === undefined) return refuse(413, "Request body too large.");
     const request = new Request(incoming.url, { method: "POST", headers: incoming.headers, body });
-    const server = new McpServer(info, instructions ? { instructions } : undefined);
-    const installed = installChangeRequests(server, { ...rest, service });
+    if (published) await published.refresh();
+    const revision = published ? published.value() : undefined;
+    const text = typeof instructions === "function" ? instructions(revision ? { specVersion: revision } : {}) : instructions;
+    const server = new McpServer(info, text ? { instructions: text } : undefined);
+    const installed = installChangeRequests(server, {
+      ...rest,
+      ...(published ? { specVersion: () => published.value() } : {}),
+      service,
+    });
     configure?.(server, installed);
     const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     await server.connect(transport);
     return transport.handleRequest(request);
   };
   return { handler, service };
+}
+
+/** The feed's revision, read again once cacheMs has passed. A failed read keeps the last value. */
+interface PublishedRevisionCache {
+  value(): string | undefined;
+  refresh(): Promise<void>;
+}
+
+function publishedRevisionCache(read: () => Promise<string | null>, cacheMs: number): PublishedRevisionCache {
+  let value: string | undefined;
+  let readAt = -Infinity;
+  let pending: Promise<void> | null = null;
+  return {
+    value: () => value,
+    refresh(): Promise<void> {
+      if (Date.now() - readAt < cacheMs) return Promise.resolve();
+      pending ??= (async () => {
+        try {
+          value = (await read()) ?? undefined;
+          readAt = Date.now();
+        } catch {
+          // Keep the last value: a feed that cannot be read now still held it. Try again
+          // after cacheMs, not on every call.
+          readAt = Date.now();
+        } finally {
+          pending = null;
+        }
+      })();
+      return pending;
+    },
+  };
 }
 
 export interface AnonymousScorecardOptions

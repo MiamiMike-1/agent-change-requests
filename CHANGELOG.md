@@ -1,5 +1,14 @@
 # Changelog
 
+## A revision is advertised only once its entries are on the feed (December 17, 2026)
+
+**Server package 0.31.0, SEP revision 2026.12.17**
+
+- SEP section 1: a maintainers' endpoint MUST NOT advertise a revision before its changes feed holds that revision's entries. As `specVersion`, in its instructions and as the feed's `currentVersion`, it advertises the newest revision on its feed, up to the one it implements, and leaves `specVersion` out while the feed holds none. Before, an endpoint just upgraded could tell an agent of a new revision while the entries were still being published, and the agent found nothing. Section 12: a server SHOULD NOT return a version as `currentVersion` before that version's entries are on the feed. `SPEC_VERSION` is `2026.12.17`.
+- Server: `changeRequestsFetchHandler` takes `advertisePublishedRevision` (`true` or `{ cacheMs }`, default 5 seconds). With it, `specVersion` in the settings object and in `_meta`, the feed's `currentVersion` and `instructions` given as a function follow the newest revision on the feed, up to `SPEC_VERSION`. A failed feed read keeps the last value.
+- Server: `installChangeRequests` takes `specVersion` (a string, or a function read on each use); an empty value leaves `specVersion` out. `ChangeRequestService.publishedRevision(upTo?)` returns the newest version on the feed that every caller can see. `ServerExtensionSettings.specVersion` is now optional.
+- No store or schema change.
+
 ## Quiet reads only where they belong (December 13, 2026)
 
 **Server package 0.30.1, client package 0.11.1**

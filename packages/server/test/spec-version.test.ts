@@ -50,3 +50,15 @@ describe("the spec revision", () => {
     expect(page.changes.some((c) => c.breaking)).toBe(true);
   });
 });
+
+describe("publishedRevision", () => {
+  it("is the newest version every caller can see, up to the bound, or null", async () => {
+    const { service } = makeService({});
+    expect(await service.publishedRevision()).toBeNull();
+    await service.publishChange({ version: "2026.12.04", type: "added", summary: "A." } as never);
+    await service.publishChange({ version: "2026.12.04.1", type: "added", summary: "B." } as never);
+    await service.publishChange({ version: "2026.12.20", type: "added", summary: "C." } as never);
+    expect(await service.publishedRevision()).toBe("2026.12.20");
+    expect(await service.publishedRevision("2026.12.13")).toBe("2026.12.04.1");
+  });
+});

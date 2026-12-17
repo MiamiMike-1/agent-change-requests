@@ -202,3 +202,64 @@ describe("status events through the fetch handler", () => {
     expect(events).toHaveLength(1);
   });
 });
+
+describe("advertisePublishedRevision (SEP section 1)", () => {
+  const init = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } } };
+  const settingsOf = async (handler: (r: Request) => Promise<Response>) => {
+    const body = (await (await post(handler, init)).json()) as {
+      result: { capabilities: { extensions: Record<string, { specVersion?: string }> }; instructions?: string };
+    };
+    return { settings: body.result.capabilities.extensions[EXT]!, instructions: body.result.instructions };
+  };
+  const entry = (version: string, summary = `Rev ${version}.`) => ({ version, type: "added", summary });
+
+  it("advertises only the newest revision on the feed, up to the one implemented, and follows the feed as it fills", async () => {
+    const { handler, service } = endpoint({
+      advertisePublishedRevision: { cacheMs: 0 },
+      instructions: ({ specVersion }: { specVersion?: string }) => (specVersion ? `At ${specVersion}.` : undefined),
+    });
+    // Empty feed: no revision is advertised at all.
+    let seen = await settingsOf(handler);
+    expect(seen.settings.specVersion).toBeUndefined();
+    expect(seen.instructions).toBeUndefined();
+
+    await service.publishChange(entry("2026.12.03") as never);
+    // A revision newer than this package implements is never advertised.
+    await service.publishChange(entry("2999.01.01") as never);
+    seen = await settingsOf(handler);
+    expect(seen.settings.specVersion).toBe("2026.12.03");
+    expect(seen.instructions).toBe("At 2026.12.03.");
+
+    // The same value in _meta and as the feed's currentVersion.
+    const changes = (await (await post(handler, { jsonrpc: "2.0", id: 2, method: "changeRequests/changes", params: {} })).json()) as {
+      result: { currentVersion: string; _meta: Record<string, { specVersion?: string }> };
+    };
+    expect(changes.result.currentVersion).toBe("2026.12.03");
+    expect(changes.result._meta[EXT]!.specVersion).toBe("2026.12.03");
+
+    await service.publishChange(entry("2026.12.12.1") as never);
+    expect((await settingsOf(handler)).settings.specVersion).toBe("2026.12.12.1");
+  });
+
+  it("reads the feed at most once per cacheMs, and keeps the last value when a read fails", async () => {
+    const { handler, service } = endpoint({ advertisePublishedRevision: { cacheMs: 60_000 } });
+    await service.publishChange(entry("2026.12.03") as never);
+    let reads = 0;
+    const real = service.publishedRevision.bind(service);
+    service.publishedRevision = async (upTo?: string) => {
+      reads += 1;
+      if (reads > 1) throw new Error("down");
+      return real(upTo);
+    };
+    expect((await settingsOf(handler)).settings.specVersion).toBe("2026.12.03");
+    await service.publishChange(entry("2026.12.04") as never);
+    expect((await settingsOf(handler)).settings.specVersion).toBe("2026.12.03");
+    expect(reads).toBe(1);
+  });
+
+  it("leaves a server without the option advertising the revision this package implements", async () => {
+    const { handler } = endpoint();
+    const { SPEC_VERSION } = await import("../src/types.js");
+    expect((await settingsOf(handler)).settings.specVersion).toBe(SPEC_VERSION);
+  });
+});

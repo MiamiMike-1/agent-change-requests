@@ -1468,23 +1468,16 @@ export class ChangeRequestService {
   }
 
   /**
-   * Merges left broken by versions before 0.26.0, for the operator to repair by hand:
-   * duplicates whose chain comes back to itself (circles, listed once each), and the other
-   * duplicates whose chain ends nowhere, at a request that does not exist or in one of
-   * those circles. None of them has an original to show. Pages through every request.
+   * Merges an operator should look at. Left broken by versions before 0.26.0, to repair by
+   * hand: duplicates whose chain comes back to itself (circles, listed once each), and the
+   * other duplicates whose chain ends nowhere, at a request that does not exist or in one
+   * of those circles (dangling). None of them has an original to show. And overLimit:
+   * duplicates of a sound chain that is longer than a status read follows (1,000 links),
+   * so they show no original either, and cannot be confirmed, though the request at the
+   * end counts their demand. flattenMerges() repairs those. Pages through every request.
    */
-  async findBrokenMerges(): Promise<{ circles: string[][]; dangling: string[] }> {
-    const next = new Map<string, string | undefined>();
-    const exists = new Set<string>();
-    let cursor: string | undefined;
-    do {
-      const page = await this.store.list(null, { order: "created", limit: MAX_PAGE_SIZE, ...(cursor ? { cursor } : {}) });
-      for (const r of page.items) {
-        exists.add(r.requestId);
-        if (r.status === "duplicate") next.set(r.requestId, r.duplicateOf);
-      }
-      cursor = page.nextCursor;
-    } while (cursor);
+  async findBrokenMerges(): Promise<{ circles: string[][]; dangling: string[]; overLimit: string[] }> {
+    const { next, exists } = await this.readMergeLinks();
     const circles: string[][] = [];
     const dangling: string[] = [];
     const inCircle = new Set<string>();
@@ -1508,7 +1501,58 @@ export class ChangeRequestService {
         dangling.push(start);
       }
     }
-    return { circles, dangling };
+    const ends = chainEnds(next, exists);
+    const overLimit = [...ends].filter(([, end]) => end.links > MAX_CHAIN).map(([id]) => id);
+    return { circles, dangling, overLimit };
+  }
+
+  /**
+   * Points every duplicate that was merged into another duplicate straight at the request
+   * at the end of its chain, so no chain is longer than one link and every duplicate reads
+   * its original again. Run it when findBrokenMerges() lists overLimit. Circles and
+   * dangling chains are left as they are. The request at the end keeps its demand; a
+   * duplicate in the middle of a chain no longer counts the ones that were merged into it.
+   * Raises no update and changes no status. Safe to run again, and while the server runs:
+   * each duplicate is rewritten only if its link is still the one read. Pages through
+   * every request. Returns how many it rewrote.
+   */
+  async flattenMerges(): Promise<{ flattened: number }> {
+    const { next, exists } = await this.readMergeLinks();
+    let flattened = 0;
+    for (const [id, end] of chainEnds(next, exists)) {
+      const parent = next.get(id);
+      if (end.links < 2 || parent === undefined) continue;
+      let wrote = false;
+      try {
+        await this.mutate(id, (r) => {
+          wrote = false;
+          if (r.status !== "duplicate" || r.duplicateOf !== parent) return;
+          r.duplicateOf = end.id;
+          wrote = true;
+        });
+      } catch (error) {
+        // A request removed meanwhile is nothing to flatten.
+        if (!(error instanceof ChangeRequestError)) throw error;
+      }
+      if (wrote) flattened += 1;
+    }
+    return { flattened };
+  }
+
+  /** Every duplicate's link, and every request id, read in pages. */
+  private async readMergeLinks(): Promise<{ next: Map<string, string | undefined>; exists: Set<string> }> {
+    const next = new Map<string, string | undefined>();
+    const exists = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const page = await this.store.list(null, { order: "created", limit: MAX_PAGE_SIZE, ...(cursor ? { cursor } : {}) });
+      for (const r of page.items) {
+        exists.add(r.requestId);
+        if (r.status === "duplicate") next.set(r.requestId, r.duplicateOf);
+      }
+      cursor = page.nextCursor;
+    } while (cursor);
+    return { next, exists };
   }
 
   /**
@@ -1641,6 +1685,39 @@ export class ChangeRequestService {
       }
     }
   }
+}
+
+/**
+ * For each duplicate whose chain is sound (it ends at a request that exists and is not a
+ * duplicate): that request, and how many links away it is. Duplicates in or leading to a
+ * circle, or to a request that does not exist, are left out.
+ */
+function chainEnds(next: Map<string, string | undefined>, exists: Set<string>): Map<string, { id: string; links: number }> {
+  const ends = new Map<string, { id: string; links: number } | null>();
+  for (const start of next.keys()) {
+    if (ends.has(start)) continue;
+    const path: string[] = [];
+    const onPath = new Set<string>();
+    let id: string | undefined = start;
+    while (id !== undefined && next.has(id) && !ends.has(id) && !onPath.has(id)) {
+      onPath.add(id);
+      path.push(id);
+      id = next.get(id);
+    }
+    // Where the walk stopped: a chain already worked out, a request that is no duplicate, or nowhere.
+    let end: { id: string; links: number } | null = null;
+    if (id !== undefined && !onPath.has(id)) {
+      if (next.has(id)) end = ends.get(id) ?? null;
+      else if (exists.has(id)) end = { id, links: 0 };
+    }
+    for (let i = path.length - 1; i >= 0; i -= 1) {
+      end = end && { id: end.id, links: end.links + 1 };
+      ends.set(path[i]!, end);
+    }
+  }
+  const sound = new Map<string, { id: string; links: number }>();
+  for (const [id, end] of ends) if (end) sound.set(id, end);
+  return sound;
 }
 
 /** Whether a request shipped to every caller, so the requester of a duplicate of it can check the change. */

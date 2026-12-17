@@ -119,3 +119,19 @@ describe("feedCeiling across pages", () => {
     expect(await service.pendingChanges("reader")).toBe(1);
   });
 });
+
+describe("feedCeiling and edited cursors", () => {
+  it("never lets a cursor's ceiling raise the server's", async () => {
+    const { service } = makeService({ feedCeiling: () => "2026.12.03" });
+    await service.publishChange({ version: "2026.12.03", type: "added", summary: "Old." } as never);
+    await service.publishChange({ version: "2026.12.04", type: "changed", breaking: true, summary: "Hidden." } as never);
+    await service.publishChange({ version: "2026.12.03", type: "added", summary: "Backport." } as never);
+    const first = await service.changes(null, { limit: 1 });
+    const body = JSON.parse(Buffer.from(first.nextCursor!, "base64url").toString("utf8"));
+    body.c = "2026.12.09";
+    const forged = Buffer.from(JSON.stringify(body), "utf8").toString("base64url");
+    const next = await service.changes(null, { cursor: forged });
+    expect(next.changes.map((c) => c.summary)).not.toContain("Hidden.");
+    expect(next.currentVersion ?? "").not.toBe("2026.12.04");
+  });
+});

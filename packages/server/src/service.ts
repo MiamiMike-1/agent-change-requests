@@ -768,11 +768,15 @@ export class ChangeRequestService {
     const all = await this.feed.listChanges();
     // The feed ceiling the run began with, kept in its cursor, so a ceiling raised between
     // pages neither shifts the run's pages nor marks an entry read that it never returned.
-    const runCeiling: string | null | undefined = !this.feedCeiling
-      ? undefined
-      : cursor && cursor.ceiling !== undefined
-        ? cursor.ceiling
-        : this.feedCeiling();
+    // The cursor is not authenticated, so its ceiling can only lower the live one, never raise it.
+    const liveCeiling = this.feedCeiling ? this.feedCeiling() : undefined;
+    const carried = cursor?.ceiling;
+    const runCeiling: string | null | undefined =
+      liveCeiling === undefined || carried === undefined || liveCeiling === null
+        ? liveCeiling
+        : carried === null || this.compare(carried, liveCeiling) < 0
+          ? carried
+          : liveCeiling;
     const hiddenInRun = (c: ChangeRecord) =>
       runCeiling !== undefined && (runCeiling === null || this.compare(c.version, runCeiling) > 0);
     const visible = all.filter((c) => !hiddenInRun(c) && this.availableTo(c, who));

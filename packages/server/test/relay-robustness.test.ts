@@ -331,6 +331,24 @@ describe("ChangeRequestsEndpointSink", () => {
     expect(pages).toEqual([undefined, "c1", undefined]);
   });
 
+  it("lists a restarted read newest first, and keeps entries that differ only in type or breaking", async () => {
+    let n = 0;
+    const sink = new ChangeRequestsEndpointSink({
+      call: async (method, params) => {
+        if (method !== "changeRequests/changes") return {};
+        const cursor = (params as { cursor?: string }).cursor;
+        n += 1;
+        if (n === 1) return { changes: [{ version: "2026.12.03", type: "added", summary: "Same." }, { version: "2026.12.03", type: "changed", breaking: true, summary: "Same." }], nextCursor: "c1" };
+        if (cursor) throw refused();
+        // The restart reaches an instance already on a newer revision.
+        return { changes: [{ version: "2026.12.04", type: "added", summary: "Newer." }, { version: "2026.12.03", type: "added", summary: "Same." }, { version: "2026.12.03", type: "changed", breaking: true, summary: "Same." }] };
+      },
+    });
+    const got = await sink.revisionsSince("2026.12.01");
+    expect(got.map((r) => `${r.version} ${r.type}`)).toEqual(["2026.12.04 added", "2026.12.03 added", "2026.12.03 changed"]);
+    expect(got.filter((r) => r.breaking)).toHaveLength(1);
+  });
+
   it("does not start again on any other error", async () => {
     let n = 0;
     const sink = new ChangeRequestsEndpointSink({

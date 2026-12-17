@@ -1003,13 +1003,19 @@ export class ChangeRequestsEndpointSink implements UpstreamSink {
         };
         if (typeof e.publishedAt === "string") revision.publishedAt = e.publishedAt.slice(0, 40);
         if (typeof e.changelogUri === "string" && /^https:\/\//.test(e.changelogUri)) revision.changelogUri = e.changelogUri.slice(0, 500);
-        const key = `${revision.version}\u0000${revision.summary}`;
-        if (kept.has(key)) continue;
+        // Only a restarted read can return an entry twice: the whole entry is compared, so
+        // two entries that differ only in type or breaking are both kept.
+        const key = JSON.stringify([e.version, e.type, e.breaking, e.summary, e.publishedAt, e.changelogUri]);
+        if (restarted && kept.has(key)) continue;
         kept.add(key);
         out.push(revision);
       }
       cursor = typeof result.nextCursor === "string" ? result.nextCursor : undefined;
       if (!cursor) break;
+    }
+    // After a restart the two reads are merged: newest first again, as the feed lists them.
+    if (restarted) {
+      out.sort((a, b) => compareVersions(b.version, a.version) || (b.publishedAt ?? "").localeCompare(a.publishedAt ?? ""));
     }
     return out;
   }

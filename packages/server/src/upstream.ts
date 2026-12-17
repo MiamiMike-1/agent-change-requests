@@ -967,14 +967,16 @@ export class ChangeRequestsEndpointSink implements UpstreamSink {
     let cursor: string | undefined;
     let restarted = false;
     // A bound on pages, so a feed that never ends its cursor cannot hold sync() open.
-    for (let page = 0; page < 20; page += 1) {
+    const maxPages = 20;
+    for (let page = 0; page < maxPages; page += 1) {
       let result: Record<string, unknown>;
       try {
         result = await this.call("changeRequests/changes", { sinceVersion, limit: 50, ...(cursor ? { cursor } : {}) }, false);
       } catch (error) {
         // An endpoint refuses a cursor once its feed has changed under the run (its
         // instances can disagree for a few seconds): start again from the first page, once.
-        if (!cursor || restarted) throw error;
+        // With no page left to start again on, the check fails rather than return nothing.
+        if (!cursor || restarted || page === maxPages - 1) throw error;
         restarted = true;
         cursor = undefined;
         out.length = 0;

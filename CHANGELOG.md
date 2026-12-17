@@ -1,5 +1,26 @@
 # Changelog
 
+## Delivery and retries (December 17, 2026)
+
+**Server package 0.31.0, client package 0.12.0, SEP revision 2026.12.17**
+
+From a review of `main` at 0d3142b. Each finding was reproduced with a test before it was fixed.
+
+- SEP section 12: the last page of a read of `changeRequests/changes` made without `sinceVersion` or `since` carries `position`, and the method accepts `after: <position>`, which returns only the entries published after it, whatever their version. A position belongs to the caller that received it; one the server did not give that caller, or can no longer honor, is refused with `invalid_params`. A client bounds its read of the feed. Sections 6 and 7: a `duplicate` whose `original` shipped to everyone is counted in the reminder to confirm and carries what was asked for while its check is pending. Section 7: the read a client makes after a replayed submission uses `markSeen: false`, and the client still reports what it found. `SPEC_VERSION` is `2026.12.17`.
+- Client: a maintainer's question is no longer lost when a submission is retried with the same idempotency key. The retry's look at where the request stands leaves the server's update unread (`markSeen: false`, where the server has it), the request stays marked in the ledger (`unseen`) until `checkInbox()` or `checkTickets()` reports it, and `submit()` returns the status it read as `current`, with the maintainers' message. Before, the retry answered `needs_info` without the question, cleared the server's notice, and the next inbox check reported nothing.
+- Server: relays that share one store forward a request once. `UpstreamRelay` claims the request in the store before it sends it (`service.claimRelay()`, one guarded write), so a second process or serverless instance stands back; the claim runs out after `claimMinutes` (default 10). After a forward whose outcome was never learned, the next try asks the sink's new optional `find(request)` before filing again. `GitHubIssueSink` implements it with a hidden marker in the issue body (a digest, never the relay key) and takes the oldest issue that carries it. The claim is kept in the stored record, so no database migration is needed. The daily cap is still counted per process.
+- Server: the reminder to confirm counts a duplicate once its requester has read that the original shipped to everyone, for the window counted from when the original went live. Such a duplicate is marked picked up on that read, and its status in `list` carries the description, target and acceptance tests while it has no confirmation. A duplicate of a fix released only to the original's requester is not counted.
+- Server: `service.changes()` takes `after` and returns `position`. A read from a position loads only the entries after it, not the whole feed.
+- Client: `ChangesFeed.check()` stops when the server repeats a cursor, or after 100 pages, and returns what it read with `incomplete: true`, leaving `lastVersion` and the position as they were. It keeps the server's `position` in the changes ledger and asks only for what came after it on the next check; a refused position falls back to a full read. `ChangesCheck.changes` is then what that check read, not the whole feed.
+- Server: `findBrokenMerges()` also returns `overLimit`, the duplicates of a sound chain longer than a status read follows (1,000 links), which show no `original`. `flattenMerges()` points every duplicate straight at the request at the end of its chain. The end keeps its demand; a duplicate in the middle of a chain no longer counts the ones merged into it.
+- Tests: the Postgres store runs the conformance suite, and races on writes, merges, idempotency keys and relay claims, against a real Postgres over several connections (`ACR_TEST_POSTGRES_URL`, set in CI). The daily cap stays best effort there, as before. A PostgREST run for the Supabase store is still to do.
+
+**Upgrading**
+
+- Run `findBrokenMerges()` once and, if `overLimit` is not empty, `flattenMerges()`.
+- A custom sink for a place without idempotency should implement `find()`. Without it, a request whose answer was lost can still be filed twice.
+- Hosts that read `ChangesCheck.changes` as the whole feed should call `feed.read()` for that instead.
+
 ## Quiet reads only where they belong (December 13, 2026)
 
 **Server package 0.30.1, client package 0.11.1**

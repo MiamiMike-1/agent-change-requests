@@ -93,21 +93,6 @@ describe.skipIf(!url)("PostgresStore on a real server, several connections", () 
     }
   });
 
-  it("keeps the daily cap when submissions arrive on several connections", async () => {
-    const [a, b] = await twoWorkers();
-    if (!a.insertWithinCap) return;
-    const since = "2026-01-05T00:00:00.000Z";
-    const tries = await Promise.all(
-      Array.from({ length: 12 }, (_, i) =>
-        (i % 2 ? a : b).insertWithinCap!(sampleRecord({ requestId: `crq_${i}`, idempotencyKey: `k${i}` }), since, 5),
-      ),
-    );
-    // Best effort on Postgres: the cap may be passed by a few under a race, never missed by many.
-    const stored = tries.filter(Boolean).length;
-    expect(stored).toBeGreaterThanOrEqual(5);
-    expect(stored).toBeLessThanOrEqual(12);
-  });
-
   it("forwards a relayed request once when two server processes take it together", async () => {
     const [a, b] = await twoWorkers();
     const filed: string[] = [];

@@ -109,6 +109,12 @@ export interface ServiceOptions {
   feed?: ChangeFeedStore;
   /** Set false to turn the changes feed off even when the store supports it. */
   changes?: boolean;
+  /**
+   * The newest version the changes feed may show. Entries past it are hidden from every
+   * caller, and all are while it returns null. A maintainers' endpoint uses it so that a
+   * revision still being published is not shown in part (SEP section 1).
+   */
+  feedCeiling?: () => string | null;
   /** The server's current version, returned by changes(). Default: the newest version in the feed. */
   currentVersion?: string | (() => string);
   /** Orders versions for sinceVersion. Default: semantic versions. */
@@ -238,6 +244,7 @@ export class ChangeRequestService {
   private readonly feed: ChangeFeedStore | undefined;
   private readonly anonymousDailyCap: number;
   private readonly currentVersionOption: ServiceOptions["currentVersion"];
+  private readonly feedCeiling: ServiceOptions["feedCeiling"];
   private readonly compare: CompareVersions;
   private readonly dailyCap: number;
   private readonly isShared: (principal: string) => boolean;
@@ -263,6 +270,7 @@ export class ChangeRequestService {
       if (feed) this.feed = feed;
     }
     this.currentVersionOption = options.currentVersion;
+    this.feedCeiling = options.feedCeiling;
     this.compare = options.compareVersions ?? defaultCompareVersions;
     this.isShared = options.isSharedCredential ?? (() => false);
     const isOperator = options.isOperatorPrincipal;
@@ -567,7 +575,7 @@ export class ChangeRequestService {
     if (!this.feed || !this.hasInbox(principal)) return 0;
     const reader = await this.feed.getReader(principal);
     if (!reader) {
-      const newest = (await this.feed.listChanges())[0]?.seq ?? 0;
+      const newest = this.firstContactSeq(await this.feed.listChanges());
       await this.advanceReader(principal, newest);
       return 0;
     }
@@ -675,7 +683,7 @@ export class ChangeRequestService {
     const who = this.requireInbox(principal);
     const existing = await this.feed.getReader(who);
     // First contact: everything already published counts as read, as in pendingChanges.
-    const start = existing?.seenSeq ?? (await this.feed.listChanges())[0]?.seq ?? 0;
+    const start = existing?.seenSeq ?? this.firstContactSeq(await this.feed.listChanges());
     if (this.feed.setReaderMuted) {
       // Writes only the switch, so a feed read running at the same time keeps its place.
       await this.feed.setReaderMuted(who, !enabled, start);
@@ -710,6 +718,26 @@ export class ChangeRequestService {
    * top, or the last page of a run of pages that started at the top with the same query,
    * marks what it covered. Entries that never count toward the notice do not hold it back.
    */
+  /**
+   * The newest version on the changes feed that every caller can see, up to `upTo` when
+   * given (compared with `compareVersions`) and passing `accept` when given, or null when
+   * there is none or no feed. A
+   * maintainers' endpoint advertises this as its revision (SEP section 1), so a caller is
+   * never told of a revision whose entries it cannot read yet.
+   */
+  async publishedRevision(upTo?: string, accept?: (version: string) => boolean): Promise<string | null> {
+    if (!this.feed) return null;
+    const all = await this.feed.listChanges();
+    let newest: string | null = null;
+    for (const c of all) {
+      if (!this.availableTo(c, null)) continue;
+      if (accept && !accept(c.version)) continue;
+      if (upTo !== undefined && this.compare(c.version, upTo) > 0) continue;
+      if (newest === null || this.compare(c.version, newest) > 0) newest = c.version;
+    }
+    return newest;
+  }
+
   async changes(principal: string | null | undefined, asked: ChangesQuery = {}): Promise<ChangesPage> {
     if (!this.feed) throw new ChangeRequestError("invalid_params", "This server has no changes feed.");
     if (asked.cursor !== undefined && typeof asked.cursor !== "string") {
@@ -742,7 +770,20 @@ export class ChangeRequestService {
     // Shared credentials and anonymous callers see only what everyone sees.
     const who = this.hasInbox(principal) ? principal : null;
     const all = await this.feed.listChanges();
-    const visible = all.filter((c) => this.visibleTo(c, who));
+    // The feed ceiling the run began with, kept in its cursor, so a ceiling raised between
+    // pages neither shifts the run's pages nor marks an entry read that it never returned.
+    // The cursor is not authenticated, so its ceiling can only lower the live one, never raise it.
+    const liveCeiling = this.feedCeiling ? this.feedCeiling() : undefined;
+    const carried = cursor?.ceiling;
+    const runCeiling: string | null | undefined =
+      liveCeiling === undefined || carried === undefined || liveCeiling === null
+        ? liveCeiling
+        : carried === null || this.compare(carried, liveCeiling) < 0
+          ? carried
+          : liveCeiling;
+    const hiddenInRun = (c: ChangeRecord) =>
+      runCeiling !== undefined && (runCeiling === null || this.compare(c.version, runCeiling) > 0);
+    const visible = all.filter((c) => !hiddenInRun(c) && this.availableTo(c, who));
     const sinceMs = query.since !== undefined ? Date.parse(query.since) : undefined;
     const matching = visible
       .filter((c) => query.sinceVersion === undefined || this.compare(c.version, query.sinceVersion) > 0)
@@ -776,13 +817,13 @@ export class ChangeRequestService {
     };
     const more = offset + limit < inRun.length;
     if (more) {
-      page.nextCursor = encodeFeedCursor({ offset: offset + limit, top: runTop, key: runKey, sinceVersion: query.sinceVersion, since: query.since, limit });
+      page.nextCursor = encodeFeedCursor({ offset: offset + limit, top: runTop, key: runKey, sinceVersion: query.sinceVersion, since: query.since, limit, ...(runCeiling !== undefined ? { ceiling: runCeiling } : {}) });
     }
 
     if (who) {
       const existing = await this.feed.getReader(who);
       // First contact: everything already published counts as read, as in pendingChanges.
-      const start = existing?.seenSeq ?? all[0]?.seq ?? 0;
+      const start = existing?.seenSeq ?? this.firstContactSeq(all);
       // Returned to this caller: this page, or, on the last page of a run that began at
       // the top, every entry the run held.
       const wholeRun = !more && (offset === 0 || top !== undefined);
@@ -793,7 +834,9 @@ export class ChangeRequestService {
       for (const c of [...all].sort((a, b) => a.seq - b.seq)) {
         if (c.seq <= start) continue;
         if (c.seq > runTop) break;
-        if (this.visibleTo(c, who) && countsForNotice(c) && !given.has(c.seq)) break;
+        if (!hiddenInRun(c) && this.availableTo(c, who) && countsForNotice(c) && !given.has(c.seq)) break;
+        // An entry hidden only by the feed ceiling is not read yet: it is shown later.
+        if (hiddenInRun(c) && countsForNotice(c)) break;
         seen = c.seq;
       }
       if (!existing || seen > start) await this.advanceReader(who, seen);
@@ -1154,6 +1197,30 @@ export class ChangeRequestService {
   }
 
   private visibleTo(change: ChangeRecord, principal: string | null): boolean {
+    if (this.pastCeiling(change)) return false;
+    return this.availableTo(change, principal);
+  }
+
+  /**
+   * Where a new reader starts: after every entry already published, except entries past
+   * the feed ceiling, which stay unread until they are shown (listChanges is newest first).
+   */
+  private firstContactSeq(all: ChangeRecord[]): number {
+    const newest = all.reduce((m, c) => Math.max(m, c.seq), 0);
+    if (!this.feedCeiling) return newest;
+    // Stops before the first entry past the ceiling, whatever comes after it.
+    const firstHidden = all.reduce((m, c) => (this.pastCeiling(c) ? Math.min(m, c.seq) : m), Infinity);
+    return Math.min(newest, firstHidden - 1);
+  }
+
+  /** True for an entry the feed ceiling hides from everyone for now. */
+  private pastCeiling(change: ChangeRecord): boolean {
+    if (!this.feedCeiling) return false;
+    const ceiling = this.feedCeiling();
+    return ceiling === null || this.compare(change.version, ceiling) > 0;
+  }
+
+  private availableTo(change: ChangeRecord, principal: string | null): boolean {
     if (change.availability === "all") return true;
     return principal !== null && (change.releasedTo ?? []).includes(principal);
   }
@@ -1748,12 +1815,15 @@ interface FeedCursor {
   sinceVersion?: string | undefined;
   since?: string | undefined;
   limit: number;
+  /** The feed ceiling the run began with (null: everything hidden), when the server has one. */
+  ceiling?: string | null;
 }
 
 function encodeFeedCursor(c: FeedCursor): string {
   const body: Record<string, unknown> = { o: c.offset, t: c.top, k: c.key, l: c.limit };
   if (c.sinceVersion !== undefined) body.v = c.sinceVersion;
   if (c.since !== undefined) body.s = c.since;
+  if (c.ceiling !== undefined) body.c = c.ceiling;
   return Buffer.from(JSON.stringify(body), "utf8").toString("base64url");
 }
 
@@ -1764,6 +1834,7 @@ function decodeFeedCursor(cursor: string): FeedCursor | null {
     const count = (v: unknown) => typeof v === "number" && Number.isInteger(v) && v >= 0;
     const text = (v: unknown) => v === undefined || (typeof v === "string" && v !== "");
     if (!count(p.o) || !count(p.t) || !count(p.l) || typeof p.k !== "string" || !text(p.v) || !text(p.s)) return null;
+    if (p.c !== undefined && p.c !== null && (typeof p.c !== "string" || p.c === "")) return null;
     return {
       offset: p.o as number,
       top: p.t as number,
@@ -1771,6 +1842,7 @@ function decodeFeedCursor(cursor: string): FeedCursor | null {
       sinceVersion: p.v as string | undefined,
       since: p.s as string | undefined,
       limit: p.l as number,
+      ...(p.c !== undefined ? { ceiling: p.c as string | null } : {}),
     };
   } catch {
     return null;

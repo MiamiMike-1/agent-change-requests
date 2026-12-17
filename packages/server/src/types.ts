@@ -246,8 +246,16 @@ export interface ChangeRequestRecord {
   approximate: Stage[];
   /** True while a status change has not been read by the submitter. */
   unread: boolean;
-  /** True once the submitter has read the request after it shipped. */
+  /**
+   * True once the submitter has read the request after it shipped. Also for a duplicate,
+   * once its submitter has read it after the request it was merged into shipped to everyone.
+   */
   pickedUp: boolean;
+  /**
+   * A duplicate only (0.31.0): when the request it was merged into went live, as read when
+   * pickedUp was set. The reminder to confirm counts its window from here.
+   */
+  originalLiveAt?: string;
   /** True once the submitter dismissed the reminder to confirm this request. */
   confirmReminderOff?: boolean;
   /** When a result last carried the reminder to confirm this request. */

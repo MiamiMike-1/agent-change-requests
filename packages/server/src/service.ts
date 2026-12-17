@@ -436,7 +436,7 @@ export class ChangeRequestService {
     const who = this.requireInbox(principal);
     const record = await this.ownRecord(who, requestId);
     const links = await this.readLinks([record]);
-    if (markSeen) await this.markSeen([record]);
+    if (markSeen) await this.markSeen([record], links.survivor);
     return this.buildStatus(record, { submitted: true }, links.demand.get(record.requestId) ?? 1, links.original.get(record.requestId));
   }
 
@@ -452,7 +452,7 @@ export class ChangeRequestService {
     }
     const page = await this.store.list(who, validateListQuery(query));
     const links = await this.readLinks(page.items);
-    if (markSeen) await this.markSeen(page.items);
+    if (markSeen) await this.markSeen(page.items, links.survivor);
     const result: Page<StatusObject> = {
       items: page.items.map((r) => this.buildStatus(r, {}, links.demand.get(r.requestId) ?? 1, links.original.get(r.requestId))),
     };
@@ -608,10 +608,14 @@ export class ChangeRequestService {
     const due: ChangeRequestRecord[] = [];
     let cursor: string | undefined;
     do {
-      const page = await this.store.list(principal, { status: ["shipped"], limit: 100, order: "created", ...(cursor ? { cursor } : {}) });
+      // A duplicate whose original shipped to everyone is checked and confirmed like a
+      // shipped request (SEP section 11), so it is reminded like one. It is picked up only
+      // once its requester has read it after that shipment (see markSeen).
+      const page = await this.store.list(principal, { status: ["shipped", "duplicate"], limit: 100, order: "created", ...(cursor ? { cursor } : {}) });
       for (const r of page.items) {
         if (!r.pickedUp || r.unread || r.confirmReminderOff || r.confirmations.length > 0) continue;
-        const live = Date.parse(r.stages.live ?? r.stages.published ?? r.updatedAt);
+        if (r.status === "duplicate" && !r.originalLiveAt) continue;
+        const live = Date.parse(r.status === "duplicate" ? r.originalLiveAt! : r.stages.live ?? r.stages.published ?? r.updatedAt);
         if (Number.isNaN(live) || live < cutoff) continue;
         due.push(r);
       }
@@ -1483,12 +1487,19 @@ export class ChangeRequestService {
    * request changed meanwhile (merged, say), the caller gets what it was shown, and the
    * newer update stays for its next read.
    */
-  private async markSeen(records: ChangeRequestRecord[]): Promise<void> {
+  private async markSeen(records: ChangeRequestRecord[], survivors?: Map<string, ChangeRequestRecord>): Promise<void> {
     for (const seen of records) {
-      if (!seen.unread && !(seen.status === "shipped" && !seen.pickedUp)) continue;
+      // What the requester can now check: its own shipped request, or a duplicate of one
+      // that shipped to everyone (a fix only the original's requester gets is not).
+      const original = seen.status === "duplicate" ? survivors?.get(seen.requestId) : undefined;
+      const checkable = seen.status === "shipped" || (original !== undefined && shippedToAll(original));
+      if (!seen.unread && !(checkable && !seen.pickedUp)) continue;
       const fresh = structuredClone(seen);
       fresh.unread = false;
-      if (fresh.status === "shipped") fresh.pickedUp = true;
+      if (checkable) {
+        fresh.pickedUp = true;
+        if (original) fresh.originalLiveAt = original.stages.live ?? original.stages.published ?? original.updatedAt;
+      }
       fresh.revision = seen.revision + 1;
       if (await this.store.update(fresh, seen.revision)) Object.assign(seen, fresh);
     }
@@ -1518,22 +1529,29 @@ export class ChangeRequestService {
    * demand and, for a duplicate, its original's outcome. Done before an inbox read clears
    * any update, so a failed lookup leaves the update in place.
    */
-  private async readLinks(records: ChangeRequestRecord[]): Promise<{ demand: Map<string, number>; original: Map<string, OriginalOutcome> }> {
+  private async readLinks(
+    records: ChangeRequestRecord[],
+  ): Promise<{ demand: Map<string, number>; original: Map<string, OriginalOutcome>; survivor: Map<string, ChangeRequestRecord> }> {
     const merged = await this.mergedInto(records.map((r) => r.requestId));
     const survivors = new Map<string, ChangeRequestRecord | null>();
     const demand = new Map<string, number>();
     const original = new Map<string, OriginalOutcome>();
+    // The request at the end of each duplicate's chain, by the duplicate's id.
+    const survivor = new Map<string, ChangeRequestRecord>();
     for (const record of records) {
       demand.set(record.requestId, new Set([record.principal, ...(merged.get(record.requestId) ?? []).map((l) => l.principal)]).size);
       if (record.status === "duplicate" && record.duplicateOf) {
         // A chain that loops (back through this record or not) ends nowhere, so one read
         // per survivor serves every duplicate on the page.
         if (!survivors.has(record.duplicateOf)) survivors.set(record.duplicateOf, await this.liveSurvivor(record.duplicateOf));
-        const survivor = survivors.get(record.duplicateOf);
-        if (survivor) original.set(record.requestId, outcomeOf(survivor));
+        const end = survivors.get(record.duplicateOf);
+        if (end) {
+          original.set(record.requestId, outcomeOf(end));
+          survivor.set(record.requestId, end);
+        }
       }
     }
-    return { demand, original };
+    return { demand, original, survivor };
   }
 
   private buildStatus(record: ChangeRequestRecord, options: { submitted?: boolean }, demand: number, original: OriginalOutcome | undefined): StatusObject {
@@ -1554,7 +1572,12 @@ export class ChangeRequestService {
     if (record.version) status.version = record.version;
     // While a shipped request waits for its requester's check, carry what the requester
     // asked for, so any later session of that principal can retry the call (SEP section 6).
-    if (options.submitted || (record.status === "shipped" && record.confirmations.length === 0)) {
+    // A duplicate whose original shipped to everyone waits for the same check.
+    const awaitsCheck =
+      record.confirmations.length === 0 &&
+      (record.status === "shipped" ||
+        (record.status === "duplicate" && original?.status === "shipped" && original.resolution?.availability !== "requester"));
+    if (options.submitted || awaitsCheck) {
       status.description = record.description;
       if (record.target) status.target = record.target;
       if (record.acceptanceTests) status.acceptanceTests = record.acceptanceTests;
@@ -1589,6 +1612,11 @@ export class ChangeRequestService {
       }
     }
   }
+}
+
+/** Whether a request shipped to every caller, so the requester of a duplicate of it can check the change. */
+function shippedToAll(record: ChangeRequestRecord): boolean {
+  return record.status === "shipped" && record.resolution?.availability !== "requester";
 }
 
 /** What a duplicate shows of the request it was merged into: its outcome, never its content. */

@@ -212,27 +212,34 @@ const READ_WAIT_MS = 3000;
 function publishedRevisionCache(read: () => Promise<string | null>, cacheMs: number): PublishedRevisionCache {
   let value: string | undefined;
   let readAt = -Infinity;
-  let generation = 0;
+  let started = 0;
+  // The newest read whose answer was used: an older read that answers later is not used.
+  let accepted = 0;
   return {
     value: () => value,
     async refresh(): Promise<void> {
       if (Date.now() - readAt < cacheMs) return;
-      const token = ++generation;
+      const token = ++started;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const late = new Promise<"late">((done) => {
         timer = setTimeout(() => done("late"), READ_WAIT_MS);
       });
       try {
         const next = await Promise.race([read(), late]);
-        // A read that answered after a newer one started is not used.
-        if (next !== "late" && token === generation) value = next ?? undefined;
+        if (next !== "late" && token > accepted) {
+          accepted = token;
+          value = next ?? undefined;
+          readAt = Date.now();
+        }
       } catch {
-        // Keep the last value: a feed that cannot be read now still held it.
+        // Keep the last value: a feed that cannot be read now still held it. Try again
+        // after cacheMs, not on every call.
+        if (token > accepted) readAt = Date.now();
       } finally {
         clearTimeout(timer);
-        // Try again after cacheMs, not on every call, whether or not this read worked.
-        if (token === generation) readAt = Date.now();
       }
+      // A read that took too long also waits cacheMs before the next one.
+      if (token > accepted && Date.now() - readAt >= cacheMs) readAt = Date.now();
     },
   };
 }

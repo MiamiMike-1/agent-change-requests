@@ -326,3 +326,29 @@ describe("advertisePublishedRevision (SEP section 1)", () => {
     expect((await settingsOf(ahead.handler)).settings.specVersion).toBeUndefined();
   });
 });
+
+describe("advertisePublishedRevision under overlapping calls", () => {
+  it("uses an answer even when newer reads started before it came back", async () => {
+    const answers: ((v: string) => void)[] = [];
+    const { handler } = changeRequestsFetchHandler({
+      appName: "Maintainers",
+      extensionId: EXT,
+      getPrincipal: () => null,
+      anonymous: true,
+      legacyTools: false,
+      store: new MemoryStore(),
+      advertisePublishedRevision: { cacheMs: 60_000, read: () => new Promise<string>((done) => answers.push(done)) },
+    });
+    const init = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } } };
+    const first = post(handler, init);
+    const second = post(handler, init);
+    await new Promise((r) => setTimeout(r, 20));
+    // The second read answers first, then the first: the newer answer stays.
+    answers[1]!("2026.12.04");
+    answers[0]!("2026.12.03");
+    await Promise.all([first, second]);
+    const third = (await (await post(handler, init)).json()) as { result: { capabilities: { extensions: Record<string, { specVersion?: string }> } } };
+    expect(third.result.capabilities.extensions[EXT]!.specVersion).toBe("2026.12.04");
+    expect(answers).toHaveLength(2);
+  });
+});

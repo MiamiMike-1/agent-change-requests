@@ -159,7 +159,7 @@ export type Evidence = (typeof EVIDENCE)[number];
  * The revision of the Agent Change Requests draft this package implements (SEP section 1,
  * `specVersion`). Revisions are listed in spec-revisions.json at the repository root.
  */
-export const SPEC_VERSION = "2026.12.17";
+export const SPEC_VERSION = "2026.12.17.1";
 
 /**
  * True for a name that means the change requests extension: any <prefix>/change-requests,
@@ -252,7 +252,7 @@ export interface ChangeRequestRecord {
    */
   pickedUp: boolean;
   /**
-   * A duplicate only (0.31.0): when the request it was merged into went live, as read when
+   * A duplicate only (0.32.0): when the request it was merged into went live, as read when
    * pickedUp was set. The reminder to confirm counts its window from here.
    */
   originalLiveAt?: string;
@@ -272,7 +272,7 @@ export interface ChangeRequestRecord {
    */
   relayKey?: string;
   /**
-   * Which relay worker is forwarding this request, and since when (0.31.0). Workers that
+   * Which relay worker is forwarding this request, and since when (0.32.0). Workers that
    * share the store take it before they send, so only one sends at a time. It stays, with
    * an old time, after a forward whose outcome is unknown, so the next try can ask the sink
    * whether the place already has the request. Removed once the link is recorded. Never

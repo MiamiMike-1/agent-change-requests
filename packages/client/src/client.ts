@@ -1529,7 +1529,7 @@ export class ChangeRequestsClient {
     for (const status of await this.pendingVerification(options)) {
       const stored = this.afterCall(() => own(this.ledger.load().requests, status.requestId)?.acceptanceTests, undefined);
       const known = (validTests(stored) ? stored : undefined) ?? (validTests(status.acceptanceTests) ? status.acceptanceTests : undefined) ?? [];
-      // A server before 0.31.0 lists tests only for a request that is itself shipped: a
+      // A server before 0.32.0 lists tests only for a request that is itself shipped: a
       // duplicate's then come from a read of the request (retest does it).
       // So does a shipped request whose listed tests could not be used.
       if (known.length === 0 && status.status !== "duplicate" && status.acceptanceTests === undefined) {

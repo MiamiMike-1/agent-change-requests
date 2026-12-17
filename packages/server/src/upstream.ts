@@ -146,7 +146,7 @@ export interface UpstreamSink {
   readonly scored?: boolean;
   forward(request: UpstreamRequest): Promise<{ ref: string; url?: string }>;
   /**
-   * Optional (0.31.0). Looks for a copy of this request the place already has, by
+   * Optional (0.32.0). Looks for a copy of this request the place already has, by
    * request.key, and returns its reference, or null when there is none. The relay asks
    * before it forwards again after a forward whose outcome it never learned (the place
    * took the request, and the answer or the write of the link was lost). A sink whose

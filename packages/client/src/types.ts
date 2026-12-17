@@ -170,8 +170,6 @@ export interface ChangesQuery {
   since?: string;
   cursor?: string;
   limit?: number;
-  /** A position an earlier read returned: only entries published after it (SEP 2026.12.17). Not with sinceVersion or since. */
-  after?: string;
 }
 
 /** changeRequests/changes result. */
@@ -179,8 +177,6 @@ export interface ChangesPage {
   currentVersion: string;
   changes: ChangeEntry[];
   nextCursor?: string;
-  /** On the last page of a read without sinceVersion or since: pass it back as after to read only what came later. */
-  position?: string;
 }
 
 /** The server's figures from changeRequests/scorecard (SEP section 13). Counts only. */

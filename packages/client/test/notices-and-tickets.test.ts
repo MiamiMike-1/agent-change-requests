@@ -447,6 +447,31 @@ describe("inbox and replays across sessions", () => {
     expect((await cr.checkTickets()).updated.map((s) => s.message)).not.toContain("Out of scope: use the export.");
   });
 
+  it("keeps the question when the inbox check that read it fails, and through a verification run", async () => {
+    const one = await setup();
+    const filed = await one.cr.submit({ ...gap, idempotencyKey: "key-q5" });
+    if (!filed.submitted) throw new Error("not filed");
+    await one.service.transition(filed.result.requestId, { status: "declined", message: "Not planned." });
+    const two = await setup({ service: one.service });
+    two.cr.specVersion = () => "2026.12.08";
+    await two.cr.submit({ ...gap, idempotencyKey: "key-q5" });
+    await two.cr.pendingVerification();
+    // A second page that fails: the check throws, and the question is still owed.
+    const call = two.client.request.bind(two.client);
+    let lists = 0;
+    two.client.request = (async (...args: Parameters<typeof call>) => {
+      const req = args[0] as { method: string; params?: { cursor?: string } };
+      if (req.method !== "changeRequests/list") return call(...args);
+      lists += 1;
+      if (lists === 2) throw new Error("connection lost");
+      const page = (await call(...args)) as { requests: unknown[] };
+      return lists === 1 ? { ...page, nextCursor: "more" } : page;
+    }) as typeof call;
+    await expect(two.cr.checkInbox()).rejects.toThrow("connection lost");
+    expect((await two.cr.checkInbox()).updated.map((s) => s.message)).toEqual(["Not planned."]);
+    expect((await two.cr.checkInbox()).updated).toEqual([]);
+  });
+
   it("keeps the question through a second retry of the same key", async () => {
     const one = await setup();
     const filed = await one.cr.submit({ ...gap, idempotencyKey: "key-q4" });

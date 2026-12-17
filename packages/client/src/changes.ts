@@ -91,11 +91,6 @@ export interface ChangesLedgerData {
   lastVersion?: string;
   /** Breaking and deprecated entries seen so far, newest first. */
   notices: ChangeEntry[];
-  /**
-   * Where the feed stood at the end of the last complete check, as the server gave it (SEP
-   * 2026.12.17). The next check asks only for what was published after it.
-   */
-  position?: string;
 }
 
 export interface ChangesLedger {
@@ -141,10 +136,6 @@ export function mergeChangesLedgers(disk: ChangesLedgerData, saving: ChangesLedg
   const changed = !base || saving.lastVersion !== base.lastVersion;
   const lastVersion = changed ? saving.lastVersion ?? disk.lastVersion : disk.lastVersion ?? saving.lastVersion;
   if (lastVersion) out.lastVersion = lastVersion;
-  // The position goes with the check that set lastVersion. A session that dropped it (the
-  // server refused it, or gave none) drops it on disk too, when it is still the one it loaded.
-  const position = !base ? saving.position ?? disk.position : saving.position !== base.position ? (disk.position === base.position ? saving.position : disk.position ?? saving.position) : disk.position;
-  if (position) out.position = position;
   return out;
 }
 
@@ -172,9 +163,8 @@ const isNotice = (e: unknown): e is ChangeEntry =>
 
 /** Whether a parsed file is a changes ledger; one that is not is set aside, not replaced. */
 function isChanges(d: Record<string, unknown>): boolean {
-  const { notices, lastVersion, position } = d;
+  const { notices, lastVersion } = d;
   if (lastVersion !== undefined && typeof lastVersion !== "string") return false;
-  if (position !== undefined && typeof position !== "string") return false;
   return notices === undefined || (Array.isArray(notices) && notices.every(isNotice));
 }
 
@@ -187,7 +177,6 @@ function parseChanges(parsed: Record<string, unknown> | undefined): ChangesLedge
       : [],
   };
   if (typeof parsed?.["lastVersion"] === "string") data.lastVersion = parsed["lastVersion"];
-  if (typeof parsed?.["position"] === "string" && parsed["position"] !== "") data.position = parsed["position"];
   return data;
 }
 
@@ -233,10 +222,7 @@ export interface ChangesFeedOptions {
 
 export interface ChangesCheck {
   currentVersion: string;
-  /**
-   * Every entry this check read, newest first: the whole feed, or, on a server that gives
-   * positions (SEP 2026.12.17), the entries published since the last complete check.
-   */
+  /** Every entry in the feed, newest first (before 0.9.0: only those after the last version seen). */
   changes: ChangeEntry[];
   /** Of those, the breaking and deprecated entries that affect this client's targets and were not recorded before. */
   notable: ChangeEntry[];
@@ -249,8 +235,8 @@ export interface ChangesCheck {
   stopped?: true;
   /**
    * Set when the check stopped before the end of the feed because the server repeated a
-   * cursor or sent more pages than a check reads. What it read is recorded and announced;
-   * lastVersion and the position are left as they were, so the next check starts as this one did.
+   * cursor or sent more pages than a check reads (100). What it read is recorded and
+   * announced; lastVersion is left as it was, and the next check starts from the top again.
    */
   incomplete?: true;
 }
@@ -326,17 +312,14 @@ export class ChangesFeed {
   }
 
   /**
-   * Reads the feed, records the notable entries not recorded before in the ledger,
-   * calls onChange for each, and saves currentVersion as lastVersion. It never filters by
-   * version, because a deprecation can be published under a version this client already
-   * saw, and the server counts an entry as read only once it is delivered. The first check
-   * reads every page. A server that returns a position (SEP 2026.12.17) is then asked only
-   * for what was published after it, whatever its version; one that refuses the position is
-   * read in full again. A server that repeats a cursor, or sends more than 100 pages, ends
-   * the check with incomplete set.
+   * Reads the whole feed, records the notable entries not recorded before in the ledger,
+   * calls onChange for each, and saves currentVersion as lastVersion. It reads every
+   * page with no filter, because a deprecation can be published under a version this
+   * client already saw, and the server counts an entry as read only once it is delivered.
    * Each page is recorded and surfaced as it arrives, so a later page that fails does not
    * lose entries the server already counts as read; the error is then thrown, and
-   * lastVersion is saved only after the last page.
+   * lastVersion is saved only after the last page. A server that repeats a cursor, or sends
+   * more than 100 pages, ends the check with incomplete set.
    */
   async check(): Promise<ChangesCheck> {
     return this.run(() => true);
@@ -378,9 +361,6 @@ export class ChangesFeed {
     let cursor: string | undefined;
     let stopped = false;
     let incomplete = false;
-    // Only what was published after the last complete check, where the server gave a position.
-    let from = before.position;
-    let again = false;
     const cursors = new Set<string>();
     let pages = 0;
     do {
@@ -391,37 +371,17 @@ export class ChangesFeed {
       }
       const query: ChangesQuery = {};
       if (cursor) query.cursor = cursor;
-      else if (from) query.after = from;
-      again = false;
       let page: ChangesPage;
       try {
         page = await this.read(query);
       } catch (error) {
-        // The server no longer takes the position (its feed started over, or another
-        // caller's ledger): read the whole feed, as a first check does.
-        if (query.after && (error as { data?: { reason?: unknown } } | null)?.data?.reason === "invalid_params") {
-          // Dropped now, so a check that ends early does not send it again next time.
-          try {
-            const held = this.ledger.load();
-            if (held.position === from) {
-              delete held.position;
-              this.ledger.save(held);
-            }
-          } catch (failed) {
-            recordError ??= failed;
-          }
-          from = undefined;
-          again = true;
-          continue;
-        }
         // What earlier pages surfaced is recorded already; hand it back with the error.
         throw new ChangesCheckError(error, partial());
       }
-      if (!page || !Array.isArray(page.changes)) throw new ChangesCheckError(new Error("The server's answer to changeRequests/changes has no changes list."), partial());
-      pages += 1;
       changes.push(...page.changes);
-      if (typeof page.currentVersion === "string") currentVersion = page.currentVersion;
+      currentVersion = page.currentVersion;
       cursor = typeof page.nextCursor === "string" && page.nextCursor !== "" ? page.nextCursor : undefined;
+      pages += 1;
       // A cursor seen before would read the same pages again, with no end.
       if (cursor && (cursors.has(cursor) || pages >= MAX_CHECK_PAGES)) {
         cursor = undefined;
@@ -436,18 +396,13 @@ export class ChangesFeed {
         return true;
       });
       // The server has answered: tell the user even if the ledger cannot record it now.
-      if (fresh.length || (last && (currentVersion || page.position || before.position))) {
+      if (fresh.length || (last && currentVersion)) {
         try {
           const after = this.ledger.load();
           // Newest first, as the feed lists them: this page goes after the earlier pages.
           const recordedThisCheck = after.notices.filter((n) => notable.some((e) => key(e) === key(n))).length;
           after.notices = [...after.notices.slice(0, recordedThisCheck), ...fresh, ...after.notices.slice(recordedThisCheck)];
           if (last && currentVersion) after.lastVersion = currentVersion;
-          // The position of this complete read, or none from a server that gives none.
-          if (last) {
-            if (typeof page.position === "string" && page.position !== "" && page.position.length <= 1000) after.position = page.position;
-            else delete after.position;
-          }
           this.ledger.save(after);
         } catch (error) {
           recordError ??= error;
@@ -465,7 +420,7 @@ export class ChangesFeed {
           callbackError ??= error;
         }
       }
-    } while (cursor || again);
+    } while (cursor);
 
     if (callbackError !== undefined) throw new ChangesCheckError(callbackError, partial());
     return partial();

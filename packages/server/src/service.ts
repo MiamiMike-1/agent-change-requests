@@ -727,15 +727,8 @@ export class ChangeRequestService {
     if (query.sinceVersion === undefined && cursor?.sinceVersion !== undefined) query.sinceVersion = cursor.sinceVersion;
     if (query.since === undefined && cursor?.since !== undefined) query.since = cursor.since;
     if (query.limit === undefined && cursor) query.limit = cursor.limit;
-    if (query.after === undefined && cursor?.after !== undefined) query.after = cursor.after;
     if (query.sinceVersion !== undefined && query.since !== undefined) {
       throw new ChangeRequestError("invalid_params", "Pass sinceVersion or since, not both.");
-    }
-    if (query.after !== undefined && (query.sinceVersion !== undefined || query.since !== undefined)) {
-      throw new ChangeRequestError("invalid_params", "Pass after alone, without sinceVersion or since.");
-    }
-    if (query.after !== undefined && (typeof query.after !== "string" || query.after === "")) {
-      throw new ChangeRequestError("invalid_params", "after must be a position this server returned.");
     }
     if (query.sinceVersion !== undefined && (typeof query.sinceVersion !== "string" || query.sinceVersion === "")) {
       throw new ChangeRequestError("invalid_params", "sinceVersion must be a version string.");
@@ -748,27 +741,10 @@ export class ChangeRequestService {
     }
     // Shared credentials and anonymous callers see only what everyone sees.
     const who = this.hasInbox(principal) ? principal : null;
-    // A position is one caller's: it says a read returned that caller everything up to it.
-    const position = query.after !== undefined ? decodeFeedPosition(query.after) : undefined;
-    const stalePosition = () =>
-      new ChangeRequestError("invalid_params", "This position is not one this server gave this caller, or the feed no longer holds it. Read the feed again without after.");
-    if (position === null || (position && position.key !== feedRunKey(who, undefined, undefined, 0))) throw stalePosition();
-    // From a position, only the entries after it are loaded, and those the notice still
-    // counts for this caller, when its place in the feed is further back.
-    let all: ChangeRecord[];
-    if (position) {
-      const reader = who ? await this.feed.getReader(who) : null;
-      all = await this.feed.listChanges(Math.max(0, Math.min(position.seq, reader?.seenSeq ?? position.seq) - 1));
-      // The entry the position names is gone (a feed started over, say), or is not one this
-      // caller can see, so no read gave it out: the caller reads it all again.
-      if (position.seq > 0 && !all.some((c) => c.seq === position.seq && this.visibleTo(c, who))) throw stalePosition();
-    } else {
-      all = await this.feed.listChanges();
-    }
+    const all = await this.feed.listChanges();
     const visible = all.filter((c) => this.visibleTo(c, who));
     const sinceMs = query.since !== undefined ? Date.parse(query.since) : undefined;
     const matching = visible
-      .filter((c) => !position || c.seq > position.seq)
       .filter((c) => query.sinceVersion === undefined || this.compare(c.version, query.sinceVersion) > 0)
       .filter((c) => sinceMs === undefined || Date.parse(c.publishedAt) > sinceMs)
       .sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt) || b.seq - a.seq);
@@ -776,7 +752,7 @@ export class ChangeRequestService {
     const limit = Math.min(Math.max(query.limit ?? DEFAULT_PAGE_SIZE, 1), MAX_PAGE_SIZE);
     // A cursor belongs to one caller and one query, so earlier pages count as returned only
     // on a run made with the same filter and page size.
-    const runKey = feedRunKey(who, query.sinceVersion, query.since, limit, query.after);
+    const runKey = feedRunKey(who, query.sinceVersion, query.since, limit);
     const offset = cursor?.offset ?? 0;
     const top = cursor?.top;
     if (cursor && cursor.key !== runKey) {
@@ -788,24 +764,19 @@ export class ChangeRequestService {
     // The newest entry this caller could see when the run of pages began. Pages hold only
     // entries up to it, so an entry published while a caller pages through neither shifts
     // the pages nor counts as read: it is left for the next read.
-    const runTop = top ?? visible.reduce((m, c) => Math.max(m, c.seq), position?.seq ?? 0);
+    const runTop = top ?? visible.reduce((m, c) => Math.max(m, c.seq), 0);
     const inRun = matching.filter((c) => c.seq <= runTop);
     const delivered = inRun.slice(offset, offset + limit);
     const page: ChangesPage = {
       // Worked out from what this caller may see, so a version released only to another
       // requester is not revealed, and a client using it as a cutoff misses nothing.
       // Only entries up to the run's top, so it never names a version this run did not hold.
-      // A read from a position loaded only part of the feed: the version the position was
-      // given with stands in for the rest.
-      currentVersion: this.currentVersion(visible.filter((c) => c.seq <= runTop), position?.version),
+      currentVersion: this.currentVersion(visible.filter((c) => c.seq <= runTop)),
       changes: delivered.map((c) => this.toEntry(c, who)),
     };
     const more = offset + limit < inRun.length;
     if (more) {
-      page.nextCursor = encodeFeedCursor({ offset: offset + limit, top: runTop, key: runKey, sinceVersion: query.sinceVersion, since: query.since, limit, after: query.after });
-    } else if (query.sinceVersion === undefined && query.since === undefined && (offset === 0 || top !== undefined)) {
-      // The run returned this caller everything up to its top: the next read can start there.
-      page.position = encodeFeedPosition({ seq: runTop, key: feedRunKey(who, undefined, undefined, 0), version: page.currentVersion });
+      page.nextCursor = encodeFeedCursor({ offset: offset + limit, top: runTop, key: runKey, sinceVersion: query.sinceVersion, since: query.since, limit });
     }
 
     if (who) {
@@ -822,8 +793,7 @@ export class ChangeRequestService {
       for (const c of [...all].sort((a, b) => a.seq - b.seq)) {
         if (c.seq <= start) continue;
         if (c.seq > runTop) break;
-        // Up to the position, an earlier read returned everything to this caller.
-        if (this.visibleTo(c, who) && countsForNotice(c) && !given.has(c.seq) && !(position && c.seq <= position.seq)) break;
+        if (this.visibleTo(c, who) && countsForNotice(c) && !given.has(c.seq)) break;
         seen = c.seq;
       }
       if (!existing || seen > start) await this.advanceReader(who, seen);
@@ -1204,11 +1174,11 @@ export class ChangeRequestService {
     return entry;
   }
 
-  private currentVersion(feed: ChangeRecord[], known?: string): string {
+  private currentVersion(feed: ChangeRecord[]): string {
     const option = this.currentVersionOption;
     const fromOption = typeof option === "function" ? option() : option;
     if (fromOption) return fromOption;
-    const versions = [...feed.map((c) => c.version), ...(known ? [known] : [])].sort((a, b) => this.compare(b, a));
+    const versions = feed.map((c) => c.version).sort((a, b) => this.compare(b, a));
     return versions[0] ?? "0.0.0";
   }
 
@@ -1530,8 +1500,10 @@ export class ChangeRequestService {
    * its original again. Run it when findBrokenMerges() lists overLimit. Circles and
    * dangling chains are left as they are. The request at the end keeps its demand; a
    * duplicate in the middle of a chain no longer counts the ones that were merged into it.
-   * Raises no update and changes no status. Safe to run again, and while the server runs:
-   * each duplicate is rewritten only if its link is still the one read. Pages through
+   * Raises no update and changes no status. Safe to run again: each duplicate is rewritten
+   * only if its link is still the one read. Run it at a quiet time: an original that ships
+   * or is declined while its chain is being rewritten can miss raising the update for a
+   * duplicate being moved, which then reads the right outcome with no notice. Pages through
    * every request. Returns how many it rewrote.
    */
   async flattenMerges(): Promise<{ flattened: number }> {
@@ -1760,10 +1732,9 @@ function countsForNotice(c: ChangeRecord): boolean {
 }
 
 /** Names one caller's query, so a feed cursor is honored only on the query that made it. */
-function feedRunKey(who: string | null, sinceVersion: string | undefined, since: string | undefined, limit: number, after?: string): string {
+function feedRunKey(who: string | null, sinceVersion: string | undefined, since: string | undefined, limit: number): string {
   return createHash("sha256")
-    // after only when given, so a cursor from before 0.31.0 keeps its key.
-    .update(JSON.stringify([who ?? "", sinceVersion ?? null, since ?? null, limit, ...(after === undefined ? [] : [after])]))
+    .update(JSON.stringify([who ?? "", sinceVersion ?? null, since ?? null, limit]))
     .digest("base64url")
     .slice(0, 16);
 }
@@ -1777,41 +1748,12 @@ interface FeedCursor {
   sinceVersion?: string | undefined;
   since?: string | undefined;
   limit: number;
-  /** The position the run started from. */
-  after?: string | undefined;
-}
-
-/** Where the feed stood for one caller at the end of a read. */
-interface FeedPosition {
-  /** The newest seq the caller could see. */
-  seq: number;
-  /** feedRunKey of the caller alone. */
-  key: string;
-  /** currentVersion as that read returned it. */
-  version: string;
-}
-
-function encodeFeedPosition(p: FeedPosition): string {
-  return Buffer.from(JSON.stringify({ p: p.seq, k: p.key, v: p.version }), "utf8").toString("base64url");
-}
-
-/** The position, or null for one this server did not give out. */
-function decodeFeedPosition(position: string): FeedPosition | null {
-  try {
-    if (position.length > 1000) return null;
-    const p = JSON.parse(Buffer.from(position, "base64url").toString("utf8")) as Record<string, unknown>;
-    if (typeof p.p !== "number" || !Number.isInteger(p.p) || p.p < 0 || typeof p.k !== "string" || typeof p.v !== "string" || p.v === "") return null;
-    return { seq: p.p, key: p.k, version: p.v };
-  } catch {
-    return null;
-  }
 }
 
 function encodeFeedCursor(c: FeedCursor): string {
   const body: Record<string, unknown> = { o: c.offset, t: c.top, k: c.key, l: c.limit };
   if (c.sinceVersion !== undefined) body.v = c.sinceVersion;
   if (c.since !== undefined) body.s = c.since;
-  if (c.after !== undefined) body.a = c.after;
   return Buffer.from(JSON.stringify(body), "utf8").toString("base64url");
 }
 
@@ -1821,7 +1763,7 @@ function decodeFeedCursor(cursor: string): FeedCursor | null {
     const p = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")) as Record<string, unknown>;
     const count = (v: unknown) => typeof v === "number" && Number.isInteger(v) && v >= 0;
     const text = (v: unknown) => v === undefined || (typeof v === "string" && v !== "");
-    if (!count(p.o) || !count(p.t) || !count(p.l) || typeof p.k !== "string" || !text(p.v) || !text(p.s) || !text(p.a)) return null;
+    if (!count(p.o) || !count(p.t) || !count(p.l) || typeof p.k !== "string" || !text(p.v) || !text(p.s)) return null;
     return {
       offset: p.o as number,
       top: p.t as number,
@@ -1829,7 +1771,6 @@ function decodeFeedCursor(cursor: string): FeedCursor | null {
       sinceVersion: p.v as string | undefined,
       since: p.s as string | undefined,
       limit: p.l as number,
-      after: p.a as string | undefined,
     };
   } catch {
     return null;

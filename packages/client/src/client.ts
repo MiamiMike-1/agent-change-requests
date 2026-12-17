@@ -958,6 +958,9 @@ export class ChangeRequestsClient {
           }
           if (!existing.fingerprint && sameDraft) existing.fingerprint = fingerprint;
           if (sameDraft && existing.adopted) existing.adopted = false;
+          // The submit answer carries no message, and an older server's read has cleared
+          // its notice: marked in this same update, until a check reports it.
+          if (news) existing.unseen = true;
           return;
         }
         // A replay this ledger never recorded (the first answer was lost) is counted now.
@@ -983,6 +986,7 @@ export class ChangeRequestsClient {
         const ticket = ticketOf(result);
         if (ticket) entry.ticket = ticket;
         if (sameDraft && input.context?.workaround) entry.workaround = input.context.workaround;
+        if (news) entry.unseen = true;
         put(fresh, result.requestId, entry);
       });
     } catch (error) {
@@ -1010,19 +1014,6 @@ export class ChangeRequestsClient {
     // is, which reports a shipment once. The host's callback failing never fails the submit.
     if (current) {
       await this.remember([current]);
-      // The submit answer carries no message, and an older server's read has cleared its
-      // notice: the entry stays marked until checkInbox() or checkTickets() reports it.
-      if (news) {
-        const seen = current;
-        try {
-          this.mutate((fresh) => {
-            const entry = own(fresh.requests, seen.requestId);
-            if (entry && entry.status === seen.status && entry.updatedAt === seen.updatedAt) entry.unseen = true;
-          });
-        } catch (error) {
-          this.ledgerFailed(error);
-        }
-      }
       return { submitted: true, result, findings, current };
     }
     return { submitted: true, result, findings };
@@ -1030,7 +1021,33 @@ export class ChangeRequestsClient {
 
   /** Reads one request. Passes the ledger's ticket for a request filed anonymously. */
   async get(requestId: string): Promise<StatusObject> {
-    return this.getWith(requestId, own(this.ledger.load().requests, requestId)?.ticket);
+    const status = await this.getWith(requestId, own(this.ledger.load().requests, requestId)?.ticket);
+    this.delivered([status]);
+    return status;
+  }
+
+  /**
+   * The requester has these answers in hand (a check returned them, or the host read them
+   * itself): what a replayed submit left marked unseen is no longer owed a report. Only
+   * where the ledger holds that very status, so an older read clears nothing newer. Internal
+   * reads (a duplicate check, a verification run, another replay) never come here.
+   */
+  private delivered(statuses: StatusObject[]): void {
+    try {
+      const marked = this.ledger.load().requests;
+      const due = statuses.filter((s) => own(marked, s.requestId)?.unseen === true);
+      if (due.length === 0) return;
+      this.mutate((fresh) => {
+        for (const s of due) {
+          const entry = own(fresh.requests, s.requestId);
+          // False, not deleted, so a file ledger's merge keeps the change.
+          if (entry?.unseen && entry.status === s.status && entry.updatedAt === s.updatedAt) entry.unseen = false;
+        }
+      });
+    } catch (error) {
+      // Still marked: reported once more on a later check.
+      this.ledgerFailed(error);
+    }
   }
 
   private async getWith(requestId: string, ticket: string | undefined, errors?: Error[], peek = false): Promise<StatusObject> {
@@ -1048,8 +1065,7 @@ export class ChangeRequestsClient {
       const entry = own(this.ledger.load().requests, requestId);
       if (entry && (entry.status !== status.status || (status.status === "duplicate" && entry.originalStatus !== originalOf(status)))) return status;
     }
-    // A check's own read (peek) is not the requester collecting its answers.
-    const failed = await this.remember([status], undefined, !peek);
+    const failed = await this.remember([status]);
     errors?.push(...failed);
     return status;
   }
@@ -1084,16 +1100,22 @@ export class ChangeRequestsClient {
     // again on a later pass; the first such error still reaches the caller.
     const shipped = updated.filter(obsoletes);
     if (callbackErrors.length > 0) throw callbackErrors[0];
-    if (failed.length === 0) return { updated, shipped };
+    if (failed.length === 0) {
+      this.delivered(updated);
+      return { updated, shipped };
+    }
     // Nothing could be read (a dropped connection, say): fail as before, so a host retries.
     // A request the server says does not exist is not such a failure: it is not read again.
     const hard = failed.filter((f) => reasonOf(f.error) !== "not_found");
     if (updated.length === 0 && hard.length > 0 && hard.length === attempted - (failed.length - hard.length)) throw hard[0]!.error;
+    this.delivered(updated);
     return { updated, shipped, failed };
   }
 
   async list(query: { status?: Status[]; updatedSince?: string; cursor?: string } = {}): Promise<{ requests: StatusObject[]; nextCursor?: string }> {
-    return this.listWith(query, undefined);
+    const page = await this.listWith(query, undefined);
+    this.delivered(page.requests);
+    return page;
   }
 
   /** One inbox page, recorded (and, for checkInbox, adopted) as observe() does. */
@@ -1106,7 +1128,7 @@ export class ChangeRequestsClient {
     // A status without a string id or a known status cannot be recorded or compared: drop it.
     if (!page || !Array.isArray(page.requests)) throw new Error("The server's answer to changeRequests/list has no requests list.");
     page.requests = page.requests.filter(validStatus);
-    const failed = await this.remember(page.requests, adopt, true);
+    const failed = await this.remember(page.requests, adopt);
     errors?.push(...failed);
     return page;
   }
@@ -1376,6 +1398,8 @@ export class ChangeRequestsClient {
     if (pageError !== undefined) throw pageError;
     // A callback that failed is tried again on a later check; its error reaches the caller.
     if (callbackErrors.length > 0) throw callbackErrors[0];
+    // Only now, with the updates on their way to the caller.
+    this.delivered(updated);
     return incomplete ? { updated, shipped, incomplete: true } : { updated, shipped };
   }
 
@@ -1546,7 +1570,8 @@ export class ChangeRequestsClient {
     const latest = new Map<string, StatusObject>();
     let pages = 0;
     do {
-      const page = await this.list({ status: ["shipped", "duplicate"], ...(cursor ? { cursor } : {}) });
+      // Not the requester collecting its answers: what a replay left marked stays marked.
+      const page = await this.listWith({ status: ["shipped", "duplicate"], ...(cursor ? { cursor } : {}) }, undefined);
       // A duplicate whose original shipped is verified like a shipped request (SEP section 11).
       // A fix only the original's requester gets is not one this requester can check.
       for (const s of page.requests) {
@@ -1750,13 +1775,13 @@ export class ChangeRequestsClient {
    * once. Every read goes through here. Returns the callback errors (a failed callback is
    * tried again on a later read); a ledger failure is reported to onLedgerError.
    */
-  private async remember(statuses: StatusObject[], adopt?: AdoptBudget, collected = false): Promise<Error[]> {
+  private async remember(statuses: StatusObject[], adopt?: AdoptBudget): Promise<Error[]> {
     const errors: Error[] = [];
     // The host's project filter runs once per request, outside the ledger lock.
     const accept = this.adoptDecisions(statuses, adopt, errors);
     let claims: Claim[];
     try {
-      claims = this.observe(statuses, adopt, accept, collected);
+      claims = this.observe(statuses, adopt, accept);
     } catch (error) {
       this.ledgerFailed(error);
       // Another session holds the lock: it may be reporting these very shipments, and a
@@ -1811,7 +1836,7 @@ export class ChangeRequestsClient {
    * the same update, so two readers (two processes on one FileLedger too) never both
    * report it.
    */
-  private observe(statuses: StatusObject[], adopt: AdoptBudget | undefined, accept: Map<string, boolean>, collected = false): Claim[] {
+  private observe(statuses: StatusObject[], adopt: AdoptBudget | undefined, accept: Map<string, boolean>): Claim[] {
     const now = this.now();
     const policy = adopt ? this.adoptPolicy() : undefined;
     const { claims, adopted } = this.mutate((data) => {
@@ -1828,12 +1853,8 @@ export class ChangeRequestsClient {
           put(data, status.requestId, entry);
           adopted++;
           held++;
-        } else {
-          // The requester has now collected this answer (an inbox or ticket check, or its
-          // own get or list): what a replayed submit left marked is reported by that read.
-          // False, not deleted, so a file ledger's merge keeps the change.
-          if (collected && entry.unseen) entry.unseen = false;
-          if (stale(entry, status)) continue;
+        } else if (stale(entry, status)) {
+          continue;
         }
         const claim = this.claimFor(entry, status, now);
         if (claim) claims.push(claim);

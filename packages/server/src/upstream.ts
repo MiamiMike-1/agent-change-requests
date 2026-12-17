@@ -722,6 +722,15 @@ export class UpstreamRelay {
       }
     }
     if (!sent) {
+      // Read again just before sending: the lookup above can take long, and the request
+      // may have been withdrawn, linked by another worker, or claimed after this claim ran out.
+      const latest = await this.service.recordOf(requestId);
+      if (latest.upstream) return latest.upstream;
+      if (isTerminal(latest.status)) {
+        await release();
+        return null;
+      }
+      if (latest.relayClaim?.id !== this.claimId) return null;
       // The cap is checked and the slot taken together, with no await between, so forwards of
       // different requests running at once cannot all pass the check. A local failure before
       // this point costs no slot.
@@ -765,7 +774,8 @@ export class UpstreamRelay {
     if (kept.ref !== link.ref || kept.extension !== link.extension) {
       // This forward outlived its claim and another worker filed the request meanwhile.
       // The link already recorded is the one followed; the operator hears of the extra copy.
-      this.report(new Error(`${requestId} was filed twice: ${link.ref} is an extra copy, and ${kept.ref} is the one on record. Set claimMinutes above the sink's slowest answer.`), requestId);
+      // No reference in the text: a maintainers' endpoint's holds its ticket, a credential.
+      this.report(new Error(`${requestId} was filed twice: a forward answered after its claim ran out, and another worker had filed it meanwhile. The link on record is kept. Set claimMinutes above the sink's slowest answer.`), requestId);
       return kept;
     }
 
@@ -1252,7 +1262,8 @@ export class GitHubIssueSink implements UpstreamSink {
         "GET",
         `/repos/${this.repo}/issues?state=all&creator=${encodeURIComponent(login)}&sort=created&direction=asc&per_page=100&page=${page}${since}`,
       );
-      if (!Array.isArray(issues)) return null;
+      // An answer that is no list says nothing about whether the issue exists.
+      if (!Array.isArray(issues)) throw new Error(`GitHub's list of issues in ${this.repo} was not a list.`);
       for (const issue of issues) {
         // The host filtered by creator; checked again here, since the outcome rests on it.
         const mine = issue.user?.login?.toLowerCase() === login.toLowerCase();

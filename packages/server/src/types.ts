@@ -443,17 +443,10 @@ export interface ChangesQuery {
   since?: string;
   limit?: number;
   cursor?: string;
-  /** A position an earlier read returned: only entries published after it. Not with sinceVersion or since. */
-  after?: string;
 }
 
 export interface ChangesPage {
   currentVersion: string;
   changes: ChangeEntry[];
   nextCursor?: string;
-  /**
-   * On the last page of a read without sinceVersion or since: where the feed stood for
-   * this caller. Passed back as after, the next read returns only what was published since.
-   */
-  position?: string;
 }

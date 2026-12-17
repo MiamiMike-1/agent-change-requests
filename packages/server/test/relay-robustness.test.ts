@@ -396,6 +396,23 @@ describe("relay workers that share a store", () => {
     expect((await service.recordOf(a.requestId)).upstream).toBeUndefined();
   });
 
+  it("does not send a request withdrawn while the sink was looking for an earlier copy", async () => {
+    const { service, advance } = makeService();
+    const sink = new ScriptedSink();
+    sink.down = true;
+    let withdraw: (() => Promise<unknown>) | undefined;
+    const slow: UpstreamSink = { forward: (r) => sink.forward(r), poll: () => sink.poll(), find: async () => (await withdraw?.(), null) };
+    const relay = new UpstreamRelay({ service, sinks: { [EXT]: slow } });
+    const filed = await service.submit("user_a", about(EXT, "Withdrawn"));
+    await expect(relay.forward(filed.requestId)).rejects.toThrow("sink down");
+    sink.down = false;
+    sink.tried.length = 0;
+    advance(1);
+    withdraw = () => service.withdraw("user_a", filed.requestId);
+    expect(await relay.forward(filed.requestId)).toBeNull();
+    expect(sink.tried).toEqual([]);
+  });
+
   it("never returns the claim to a caller", async () => {
     const { service } = makeService();
     const filed = await service.submit("user_a", about(EXT, "Private"));

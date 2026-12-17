@@ -109,6 +109,12 @@ export interface ServiceOptions {
   feed?: ChangeFeedStore;
   /** Set false to turn the changes feed off even when the store supports it. */
   changes?: boolean;
+  /**
+   * The newest version the changes feed may show. Entries past it are hidden from every
+   * caller, and all are while it returns null. A maintainers' endpoint uses it so that a
+   * revision still being published is not shown in part (SEP section 1).
+   */
+  feedCeiling?: () => string | null;
   /** The server's current version, returned by changes(). Default: the newest version in the feed. */
   currentVersion?: string | (() => string);
   /** Orders versions for sinceVersion. Default: semantic versions. */
@@ -238,6 +244,7 @@ export class ChangeRequestService {
   private readonly feed: ChangeFeedStore | undefined;
   private readonly anonymousDailyCap: number;
   private readonly currentVersionOption: ServiceOptions["currentVersion"];
+  private readonly feedCeiling: ServiceOptions["feedCeiling"];
   private readonly compare: CompareVersions;
   private readonly dailyCap: number;
   private readonly isShared: (principal: string) => boolean;
@@ -263,6 +270,7 @@ export class ChangeRequestService {
       if (feed) this.feed = feed;
     }
     this.currentVersionOption = options.currentVersion;
+    this.feedCeiling = options.feedCeiling;
     this.compare = options.compareVersions ?? defaultCompareVersions;
     this.isShared = options.isSharedCredential ?? (() => false);
     const isOperator = options.isOperatorPrincipal;
@@ -718,7 +726,7 @@ export class ChangeRequestService {
     const all = await this.feed.listChanges();
     let newest: string | null = null;
     for (const c of all) {
-      if (!this.visibleTo(c, null)) continue;
+      if (!this.availableTo(c, null)) continue;
       if (accept && !accept(c.version)) continue;
       if (upTo !== undefined && this.compare(c.version, upTo) > 0) continue;
       if (newest === null || this.compare(c.version, newest) > 0) newest = c.version;
@@ -1097,6 +1105,14 @@ export class ChangeRequestService {
   }
 
   private visibleTo(change: ChangeRecord, principal: string | null): boolean {
+    if (this.feedCeiling) {
+      const ceiling = this.feedCeiling();
+      if (ceiling === null || this.compare(change.version, ceiling) > 0) return false;
+    }
+    return this.availableTo(change, principal);
+  }
+
+  private availableTo(change: ChangeRecord, principal: string | null): boolean {
     if (change.availability === "all") return true;
     return principal !== null && (change.releasedTo ?? []).includes(principal);
   }

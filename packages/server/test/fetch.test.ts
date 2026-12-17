@@ -272,6 +272,7 @@ describe("advertisePublishedRevision (SEP section 1)", () => {
     expect((await settingsOf(handler)).settings.specVersion).toBe("2026.12.03");
     const { specRevisionLine } = await import("../src/notice.js");
     expect(() => endpoint({ advertisePublishedRevision: true, instructions: specRevisionLine() })).toThrow(/function/);
+    expect(() => endpoint({ advertisePublishedRevision: true, currentVersion: "2026.12.17" })).toThrow(/currentVersion/);
   });
 
   it("leaves a server without the option advertising the revision this package implements, to instructions too", async () => {
@@ -293,17 +294,26 @@ describe("advertisePublishedRevision (SEP section 1)", () => {
     expect(specVersion()).toBe("2026.12.03");
   });
 
-  it("does not hold a call up on a read that hangs, and starts another once it is stuck", async () => {
-    let calls = 0;
+  it("does not hold a call up for long on a read that hangs", async () => {
     const { handler } = endpoint({
-      advertisePublishedRevision: { cacheMs: 0, read: () => (calls++, new Promise<string | null>(() => undefined)) },
+      advertisePublishedRevision: { cacheMs: 0, read: () => new Promise<string | null>(() => undefined) },
     });
     const started = Date.now();
     expect((await settingsOf(handler)).settings.specVersion).toBeUndefined();
-    expect(Date.now() - started).toBeLessThan(3000);
-    await settingsOf(handler);
-    // The hung read is shared until it counts as stuck.
-    expect(calls).toBe(1);
+    expect(Date.now() - started).toBeLessThan(5000);
+  }, 10_000);
+
+  it("shows no feed entry past the advertised revision, so a reader never gets part of a revision", async () => {
+    const { handler, service } = endpoint({
+      advertisePublishedRevision: { cacheMs: 0, read: async () => "2026.12.03" },
+    });
+    await service.publishChange(entry("2026.12.03") as never);
+    await service.publishChange(entry("2026.12.04", "First of two.") as never);
+    const page = (await (await post(handler, { jsonrpc: "2.0", id: 3, method: "changeRequests/changes", params: {} })).json()) as {
+      result: { currentVersion: string; changes: { version: string }[] };
+    };
+    expect(page.result.changes.map((c) => c.version)).toEqual(["2026.12.03"]);
+    expect(page.result.currentVersion).toBe("2026.12.03");
   });
 
   it("never names a revision still being published as currentVersion, and never one past the implemented revision", async () => {

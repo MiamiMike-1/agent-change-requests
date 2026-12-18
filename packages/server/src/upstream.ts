@@ -723,6 +723,14 @@ export class UpstreamRelay {
         await release();
         throw error;
       }
+      if (!sent) {
+        // The lookup may have used up most of the claim. It is taken afresh, in one guarded
+        // write, so the send below starts with a whole claim, and stops here if another
+        // worker took the request over or filed it while the lookup ran.
+        const renewed = await this.service.claimRelay(requestId, this.claimId, this.claimMs);
+        if (renewed.outcome === "linked") return renewed.link;
+        if (renewed.outcome === "held") return null;
+      }
     }
     if (!sent) {
       // Read again just before sending: the lookup above can take long, and the request

@@ -326,6 +326,39 @@ describe("relay workers that share a store", () => {
     expect(sink.filed).toHaveLength(1);
   });
 
+  it("takes its claim afresh after a slow lookup, so a worker arriving during the send stands back", async () => {
+    const { service, advance } = makeService();
+    let fail = true;
+    let go: (() => void) | undefined;
+    let forwards = 0;
+    const sink: UpstreamSink = {
+      async forward() {
+        forwards += 1;
+        if (fail) throw new Error("no answer");
+        await new Promise<void>((r) => (go = r));
+        return { ref: `ref-${forwards}` };
+      },
+      // The lookup uses up all but a second of a one-minute claim.
+      find: async () => (advance(59_000), null),
+      poll: async () => ({ state: "open" }),
+    };
+    const one = new UpstreamRelay({ service, sinks: { [EXT]: sink }, claimMinutes: 1 });
+    const two = new UpstreamRelay({ service, sinks: { [EXT]: sink }, claimMinutes: 1 });
+    const filed = await service.submit("user_a", about(EXT, "Slow lookup"));
+    await expect(one.forward(filed.requestId)).rejects.toThrow("no answer");
+    fail = false;
+    advance(2 * 60_000);
+    const sending = one.forward(filed.requestId);
+    await settle();
+    expect(forwards).toBe(2);
+    // 60.5 seconds after the retry began, 1.5 seconds into its send.
+    advance(1_500);
+    expect(await two.forward(filed.requestId)).toBeNull();
+    expect(forwards).toBe(2);
+    go!();
+    expect((await sending)?.ref).toBe("ref-2");
+  });
+
   it("files again after a lost answer when the sink's place does not have the request", async () => {
     const { service, advance } = makeService();
     const sink = new ScriptedSink();

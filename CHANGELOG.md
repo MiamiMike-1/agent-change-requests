@@ -20,6 +20,18 @@ From a review of `main` at 0d3142b. Each finding was reproduced with a test befo
 - A custom sink for a place without idempotency should implement `find()`. Without it, a request whose answer was lost can still be filed twice.
 - A `GitHubIssueSink` whose token is an app installation token needs the `login` option for `find()`.
 
+## The feed matches the revision a request advertises (December 17, 2026)
+
+**Server package 0.31.1**
+
+- Server: with `advertisePublishedRevision`, each request now reads the changes feed, its notice counts and its reader place under the revision it advertised, not a value another request may have read meanwhile (new `ChangeRequestService.withFeedCeiling(ceiling)`, a view sharing the service's store and listeners; refused on a subclass). Before, a slow feed read could use a newer ceiling and return part of a revision, or a notice could count an entry the same answer's feed did not show.
+- Server: a cursor whose run was read under a higher feed ceiling than the current one (a host's instances that disagree for a few seconds, or a ceiling taken back) is refused with `invalid_params`, and the caller starts again. Before, the cursor's offset was applied to the shorter list and entries were silently skipped. An edited cursor naming a ceiling above the server's is refused the same way.
+- Server: the upstream relay's read of an endpoint's changes feed starts again from the first page, once, with a fresh page budget, when the endpoint refuses its cursor (`invalid_params`), and answers from the second read alone. If the second read reaches an older revision than the first one saw, the endpoint is between two revisions, so the read fails and the revision check stays due for the next sync, rather than report part of a revision. Any other error fails the read as before.
+- Server: the relay's revision check records as told only a revision its feed read returned. A newer revision an endpoint's answer named but its feed does not show yet is read again at the next sync, instead of being recorded and left for a week. Only an explicit `invalid_params` reason starts the feed read again.
+- Server: a new reader's starting place uses the ceiling of the page it read, and an entry hidden by the ceiling that only another principal could see no longer holds back a caller's place or changes its notice count.
+- Server: `feedCeiling` given together with `advertisePublishedRevision` is refused at start-up. The `read` contract now says what a publisher must return: the newest revision through which the feed is complete, that revision and every earlier one.
+- No SEP, store or schema change.
+
 ## A revision is advertised only once its entries are on the feed (December 17, 2026)
 
 **Server package 0.31.0, SEP revision 2026.12.17**

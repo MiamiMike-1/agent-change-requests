@@ -583,8 +583,11 @@ export class UpstreamRelay {
         const revisions = await sink.revisionsSince(implemented);
         const latest = revisions[0];
         const check: RevisionCheck = { at: now.toISOString() };
-        const told = latest?.version ?? (ahead ? seen : undefined);
-        if (told) check.latest = told;
+        // Only a revision the read returned is recorded as told. A newer revision an answer
+        // named but the feed does not show yet (it is still being published) is read again
+        // at the next sync, since it still differs from the one recorded.
+        if (latest) check.latest = latest.version;
+        if (!latest && ahead) continue;
         if (!latest) {
           await this.revisionState.set(extension, check);
           continue;
@@ -863,6 +866,12 @@ export interface ChangeRequestsEndpointSinkOptions {
 /** Error reasons from the endpoint that mean it refused this request, not every request. */
 const REJECTED_REASONS = new Set(["invalid_params", "kind_unsupported", "tests_unsupported"]);
 
+/** A JSON-RPC error from the endpoint whose reason is invalid_params. */
+function isInvalidParams(error: unknown): boolean {
+  const e = error as { code?: unknown; data?: { reason?: unknown } } | null;
+  return e?.code === -32602 && e.data?.reason === "invalid_params";
+}
+
 /** True when an error from an UpstreamCall is the endpoint refusing this one request (SEP section 10). */
 function isRequestRejection(error: unknown): boolean {
   const e = error as { code?: unknown; data?: { reason?: unknown } } | null;
@@ -1037,11 +1046,30 @@ export class ChangeRequestsEndpointSink implements UpstreamSink {
 
   /** Reads the endpoint's changes feed (SEP section 12) from sinceVersion on. */
   async revisionsSince(sinceVersion: string): Promise<UpstreamRevision[]> {
-    const out: UpstreamRevision[] = [];
+    let out: UpstreamRevision[] = [];
+    let before: UpstreamRevision[] = [];
     let cursor: string | undefined;
-    // A bound on pages, so a feed that never ends its cursor cannot hold sync() open.
-    for (let page = 0; page < 20; page += 1) {
-      const result = await this.call("changeRequests/changes", { sinceVersion, limit: 50, ...(cursor ? { cursor } : {}) }, false);
+    let restarted = false;
+    // A bound on pages, so a feed that never ends its cursor cannot hold sync() open. A
+    // restart gets the bound afresh.
+    const maxPages = 20;
+    for (let page = 0; page < maxPages; page += 1) {
+      let result: Record<string, unknown>;
+      try {
+        result = await this.call("changeRequests/changes", { sinceVersion, limit: 50, ...(cursor ? { cursor } : {}) }, false);
+      } catch (error) {
+        // An endpoint refuses a cursor (invalid_params) once its feed has changed under the
+        // run, for one because its instances disagree for a few seconds: read again from
+        // the first page, once, so the answer comes from one view of the feed. Any other
+        // error fails the read as before.
+        if (!cursor || restarted || !isInvalidParams(error)) throw error;
+        restarted = true;
+        before = out;
+        out = [];
+        cursor = undefined;
+        page = -1;
+        continue;
+      }
       for (const entry of Array.isArray(result.changes) ? result.changes : []) {
         const e = entry as Record<string, unknown>;
         if (typeof e.version !== "string" || typeof e.summary !== "string") continue;
@@ -1058,6 +1086,16 @@ export class ChangeRequestsEndpointSink implements UpstreamSink {
       }
       cursor = typeof result.nextCursor === "string" ? result.nextCursor : undefined;
       if (!cursor) break;
+    }
+    // The first read saw a revision the second did not reach: the endpoint is between two
+    // revisions. Neither read can be trusted to hold all of the newer one, so the check
+    // fails and stays due, and the next sync reads the feed again.
+    const newest = (list: UpstreamRevision[]) =>
+      list.reduce<string | undefined>((m, r) => (m === undefined || compareVersions(r.version, m) > 0 ? r.version : m), undefined);
+    const was = newest(before);
+    const now = newest(out);
+    if (restarted && was !== undefined && (now === undefined || compareVersions(was, now) > 0)) {
+      throw new Error(`The endpoint's changes feed moved between revisions during the read (${was} first, then ${now ?? "none"}). It is read again at the next sync.`);
     }
     return out;
   }

@@ -241,6 +241,10 @@ describe("advertisePublishedRevision (SEP section 1)", () => {
     expect((await settingsOf(handler)).settings.specVersion).toBe("2026.12.12.1");
   });
 
+  it("refuses a feedCeiling of the operator's own beside it", () => {
+    expect(() => endpoint({ advertisePublishedRevision: true, feedCeiling: () => null } as never)).toThrow(/feedCeiling/);
+  });
+
   it("reads the feed at most once per cacheMs, and keeps the last value when a read fails", async () => {
     const { handler, service } = endpoint({ advertisePublishedRevision: { cacheMs: 60_000 } });
     await service.publishChange(entry("2026.12.03") as never);

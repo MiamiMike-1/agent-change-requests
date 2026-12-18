@@ -210,7 +210,9 @@ const publishers = new WeakMap<ChangeRequestService, WeakSet<Publisher>>();
  * Internal: changeRequestsFetchHandler() calls it when it is created.
  */
 export function subscribeOnce(service: ChangeRequestService, publish: Publisher): void {
-  let known = publishers.get(service);
+  // A view made by withFeedCeiling shares its service's listeners, so it counts as that service.
+  const key = service.viewOf ?? service;
+  let known = publishers.get(key);
   if (known?.has(publish)) return;
   service.subscribe(async (event) => {
     if (event.type !== "status_changed" && event.type !== "withdrawn") return;
@@ -226,7 +228,7 @@ export function subscribeOnce(service: ChangeRequestService, publish: Publisher)
     });
   });
   // Recorded only once the subscription worked, so a failed one is tried again.
-  if (!known) publishers.set(service, (known = new WeakSet()));
+  if (!known) publishers.set(key, (known = new WeakSet()));
   known.add(publish);
 }
 

@@ -37,8 +37,13 @@ export interface ChangeRequestsFetchOptions extends Omit<ChangeRequestsOptions, 
    * feed's currentVersion is then worked out from the entries, and the currentVersion
    * option is not used. By default a revision counts as on the feed once one
    * of its entries is, which meets SEP section 1 only when a revision's entries are
-   * published in one step. A publisher that writes them one at a time MUST pass read, which returns the newest revision whose entries are all on the feed, up to the
-   * revision it is given (a value past it is not advertised; the last value is kept).
+   * published in one step. A publisher that writes them one at a time MUST pass read,
+   * which returns the newest revision through which the feed is complete: every entry of
+   * that revision and of every earlier one is on the feed. It is given the revision this
+   * package implements, and a value past it is not advertised (the last value is kept).
+   * Each request reads the feed under the revision it advertises, and a cursor from a
+   * run under a higher ceiling than the current one is refused, so the caller starts again
+   * rather than missing entries. The feedCeiling option is refused with this one.
    * Pass the returned specVersion to anonymousScorecard so that route advertises the same value.
    */
   advertisePublishedRevision?: boolean | { cacheMs?: number; read?: (upTo: string) => Promise<string | null> };
@@ -128,6 +133,9 @@ export function changeRequestsFetchHandler(options: ChangeRequestsFetchOptions):
       "advertisePublishedRevision: pass instructions as a function of { specVersion }, such as ({ specVersion }) => specVersion && specRevisionLine({ revision: specVersion }), not a fixed line naming the revision.",
     );
   }
+  if (advertisePublishedRevision && rest.feedCeiling !== undefined) {
+    throw new Error("advertisePublishedRevision: leave feedCeiling out; the feed then shows no entry past the advertised revision.");
+  }
   if (advertisePublishedRevision && rest.currentVersion !== undefined) {
     throw new Error(
       "advertisePublishedRevision: leave currentVersion out; the feed's currentVersion then follows the revision on it.",
@@ -183,7 +191,9 @@ export function changeRequestsFetchHandler(options: ChangeRequestsFetchOptions):
       ...rest,
       // Read once for this request, so every part of the answer names the same revision.
       ...(published ? { specVersion: revision ?? "" } : {}),
-      service,
+      // With advertisePublishedRevision, a view whose feed, notice counts and reader place
+      // all follow this request's revision, whatever another request reads meanwhile.
+      service: published ? service.withFeedCeiling(revision ?? null) : service,
     });
     configure?.(server, installed);
     const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });

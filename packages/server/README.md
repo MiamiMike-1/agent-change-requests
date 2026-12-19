@@ -204,6 +204,8 @@ await relay.forwardPending();
 await relay.sync();
 ```
 
+Several relays can share one store, for example two processes or serverless instances of the same server. Each one claims a request in the store before it sends it, so only one sends, and the others stand back until the link is recorded or the claim runs out (`claimMinutes`, default 10). When a forward's outcome was never learned (the place took the request and the answer or the write of the link was lost), the next try asks the sink's optional `find(request)` whether the place already has it. `GitHubIssueSink` has one: it finds the issue by a hidden marker in its body, among the issues its own account opened (set `login` when the token is an app installation token). A maintainers' endpoint needs none, because it files by idempotency key. The daily cap is still counted per process.
+
 `forwardPending()` stops only at the daily cap. A sink that is down is left alone for the rest of the run while other sinks go on. A request a sink refuses for good (it throws `UpstreamRejectedError`, as `ChangeRequestsEndpointSink` does when the endpoint answers `invalid_params`) goes to `onError` and is skipped, so it never holds back the requests after it.
 
 No account, token, or sign-up is involved. The relay submits to the maintainers' endpoint as an anonymous caller, keeps the ticket it gets back on the stored record (never in anything a caller reads), and `sync()` reads the answer with that ticket.

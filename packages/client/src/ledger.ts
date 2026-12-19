@@ -30,6 +30,13 @@ export interface LedgerEntry {
   originalStatus?: Status;
   /** The latest verdict on this request the server reported (this client's or another session's), or this client's own. */
   confirmed?: "pass" | "fail";
+  /**
+   * Recorded by a read that was not the requester collecting its answers (a replayed
+   * submit's look at where the request stands): the next checkInbox() or checkTickets()
+   * still reports it. Set false once one of those returns it, or the host reads it with
+   * get() or list(); another replay, a duplicate check or a verification run leaves it.
+   */
+  unseen?: boolean;
   /** The server answered not_found for this request's ticket: checkTickets stops reading it. */
   unreadable?: boolean;
   /** Counted against the daily cap, so a replay never counts it again. */

@@ -129,6 +129,11 @@ export type SubmitOutcome =
       result: SubmitResult;
       findings: RedactionFinding[];
       /**
+       * On a replay (result.replayed) whose request could be read: where it stands now, with
+       * the maintainers' message if they left one. The message is untrusted text.
+       */
+      current?: StatusObject;
+      /**
        * Set when the server filed the request but the ledger could not record it (for a file
        * ledger, a LedgerError). result still holds the request id and, for an anonymous caller,
        * the ticket: keep it somewhere, as the ledger does not have it.
@@ -430,6 +435,8 @@ function validStatus(status: unknown): status is StatusObject {
 function stillOpen(entry: LedgerEntry): boolean {
   // The server said there is no such request for this ticket: reading again changes nothing.
   if (entry.unreadable) return false;
+  // Recorded by a replayed submit and not yet reported by a check: read once more.
+  if (entry.unseen === true) return true;
   // A shipment whose onShipped failed is read again, so it is reported again.
   if (entry.workaroundObsolete === true && entry.shipReported === false) return true;
   if (!TERMINAL_STATUSES.includes(entry.status)) return true;
@@ -444,6 +451,8 @@ const originalOf = (status: StatusObject): Status | undefined =>
 
 const changedFrom = (entry: LedgerEntry | undefined, status: StatusObject) =>
   !entry ||
+  // What a replayed submit recorded has not been reported by a check yet.
+  entry.unseen === true ||
   entry.status !== status.status ||
   entry.updatedAt !== status.updatedAt ||
   (status.status === "duplicate" && entry.originalStatus !== originalOf(status));
@@ -867,15 +876,28 @@ export class ChangeRequestsClient {
     // A replay of an earlier submission files nothing new: the server answers with the first
     // status, so read where the request stands now, and do not count it again.
     let current: StatusObject | undefined;
+    // What the replay's read found that this ledger did not have: a new status, or a
+    // message (a maintainer's question, say) on a request it never recorded or last read
+    // at another time.
+    let news = false;
     if (result.replayed === true) {
+      const prior = own(data.requests, result.requestId);
+      const first = result.status;
       try {
         // Read without recording, so the ledger below still knows what it had before. The
         // server may leave the ticket off a replay: then the ledger's is tried.
         const ticket = ticketOf(result) ?? own(data.requests, result.requestId)?.ticket;
         const params: Record<string, unknown> = ticket ? { requestId: result.requestId, ticket } : { requestId: result.requestId };
+        // This read is not the requester collecting its answers: where the server can, it
+        // leaves the update unread (SEP section 7), so the server's notice stays up.
+        if (!ticket && this.canPeek()) params.markSeen = false;
         const read = (await this.call("changeRequests/get", params)) as unknown as StatusObject;
         if (!validStatus(read) || read.requestId !== result.requestId) throw new Error("not this request");
         current = read;
+        news =
+          current.status !== (prior?.status ?? first) ||
+          (current.status === "duplicate" && prior?.originalStatus !== originalOf(current)) ||
+          (typeof current.message === "string" && current.message.trim() !== "" && prior?.updatedAt !== current.updatedAt);
         result = { ...result, status: current.status, duplicateOf: current.duplicateOf ?? null, demand: current.demand };
       } catch {
         // The first status will do.
@@ -936,6 +958,9 @@ export class ChangeRequestsClient {
           }
           if (!existing.fingerprint && sameDraft) existing.fingerprint = fingerprint;
           if (sameDraft && existing.adopted) existing.adopted = false;
+          // The submit answer carries no message, and an older server's read has cleared
+          // its notice: marked in this same update, until a check reports it.
+          if (news) existing.unseen = true;
           return;
         }
         // A replay this ledger never recorded (the first answer was lost) is counted now.
@@ -961,6 +986,7 @@ export class ChangeRequestsClient {
         const ticket = ticketOf(result);
         if (ticket) entry.ticket = ticket;
         if (sameDraft && input.context?.workaround) entry.workaround = input.context.workaround;
+        if (news) entry.unseen = true;
         put(fresh, result.requestId, entry);
       });
     } catch (error) {
@@ -982,17 +1008,46 @@ export class ChangeRequestsClient {
         // The host's callback failing never fails the submit.
         await this.report(claims);
       }
-      return { submitted: true, result, findings, notRecorded };
+      return { submitted: true, result, findings, notRecorded, ...(current ? { current } : {}) };
     }
     // A replay's read may have cleared the server's update notice: record it as any read
     // is, which reports a shipment once. The host's callback failing never fails the submit.
-    if (current) await this.remember([current]);
+    if (current) {
+      await this.remember([current]);
+      return { submitted: true, result, findings, current };
+    }
     return { submitted: true, result, findings };
   }
 
   /** Reads one request. Passes the ledger's ticket for a request filed anonymously. */
   async get(requestId: string): Promise<StatusObject> {
-    return this.getWith(requestId, own(this.ledger.load().requests, requestId)?.ticket);
+    const status = await this.getWith(requestId, own(this.ledger.load().requests, requestId)?.ticket);
+    this.delivered([status]);
+    return status;
+  }
+
+  /**
+   * The requester has these answers in hand (a check returned them, or the host read them
+   * itself): what a replayed submit left marked unseen is no longer owed a report. Only
+   * where the ledger holds that very status, so an older read clears nothing newer. Internal
+   * reads (a duplicate check, a verification run, another replay) never come here.
+   */
+  private delivered(statuses: StatusObject[]): void {
+    try {
+      const marked = this.ledger.load().requests;
+      const due = statuses.filter((s) => own(marked, s.requestId)?.unseen === true);
+      if (due.length === 0) return;
+      this.mutate((fresh) => {
+        for (const s of due) {
+          const entry = own(fresh.requests, s.requestId);
+          // False, not deleted, so a file ledger's merge keeps the change.
+          if (entry?.unseen && entry.status === s.status && entry.updatedAt === s.updatedAt) entry.unseen = false;
+        }
+      });
+    } catch (error) {
+      // Still marked: reported once more on a later check.
+      this.ledgerFailed(error);
+    }
   }
 
   private async getWith(requestId: string, ticket: string | undefined, errors?: Error[], peek = false): Promise<StatusObject> {
@@ -1045,16 +1100,22 @@ export class ChangeRequestsClient {
     // again on a later pass; the first such error still reaches the caller.
     const shipped = updated.filter(obsoletes);
     if (callbackErrors.length > 0) throw callbackErrors[0];
-    if (failed.length === 0) return { updated, shipped };
+    if (failed.length === 0) {
+      this.delivered(updated);
+      return { updated, shipped };
+    }
     // Nothing could be read (a dropped connection, say): fail as before, so a host retries.
     // A request the server says does not exist is not such a failure: it is not read again.
     const hard = failed.filter((f) => reasonOf(f.error) !== "not_found");
     if (updated.length === 0 && hard.length > 0 && hard.length === attempted - (failed.length - hard.length)) throw hard[0]!.error;
+    this.delivered(updated);
     return { updated, shipped, failed };
   }
 
   async list(query: { status?: Status[]; updatedSince?: string; cursor?: string } = {}): Promise<{ requests: StatusObject[]; nextCursor?: string }> {
-    return this.listWith(query, undefined);
+    const page = await this.listWith(query, undefined);
+    this.delivered(page.requests);
+    return page;
   }
 
   /** One inbox page, recorded (and, for checkInbox, adopted) as observe() does. */
@@ -1337,6 +1398,8 @@ export class ChangeRequestsClient {
     if (pageError !== undefined) throw pageError;
     // A callback that failed is tried again on a later check; its error reaches the caller.
     if (callbackErrors.length > 0) throw callbackErrors[0];
+    // Only now, with the updates on their way to the caller.
+    this.delivered(updated);
     return incomplete ? { updated, shipped, incomplete: true } : { updated, shipped };
   }
 
@@ -1466,8 +1529,8 @@ export class ChangeRequestsClient {
     for (const status of await this.pendingVerification(options)) {
       const stored = this.afterCall(() => own(this.ledger.load().requests, status.requestId)?.acceptanceTests, undefined);
       const known = (validTests(stored) ? stored : undefined) ?? (validTests(status.acceptanceTests) ? status.acceptanceTests : undefined) ?? [];
-      // A list carries tests only for a request that is itself shipped: a duplicate's come
-      // from a read of the request (retest does it).
+      // A server before 0.32.0 lists tests only for a request that is itself shipped: a
+      // duplicate's then come from a read of the request (retest does it).
       // So does a shipped request whose listed tests could not be used.
       if (known.length === 0 && status.status !== "duplicate" && status.acceptanceTests === undefined) {
         results.push({ requestId: status.requestId, outcome: "no_tests" });
@@ -1507,7 +1570,8 @@ export class ChangeRequestsClient {
     const latest = new Map<string, StatusObject>();
     let pages = 0;
     do {
-      const page = await this.list({ status: ["shipped", "duplicate"], ...(cursor ? { cursor } : {}) });
+      // Not the requester collecting its answers: what a replay left marked stays marked.
+      const page = await this.listWith({ status: ["shipped", "duplicate"], ...(cursor ? { cursor } : {}) }, undefined);
       // A duplicate whose original shipped is verified like a shipped request (SEP section 11).
       // A fix only the original's requester gets is not one this requester can check.
       for (const s of page.requests) {

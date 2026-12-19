@@ -137,3 +137,73 @@ describe("the reminder to confirm (SEP section 7)", () => {
     expect(metaOnly.content).toEqual([]);
   });
 });
+
+describe("the reminder to confirm covers duplicates the requester can check (SEP sections 7 and 11)", () => {
+  async function merged(availability: "all" | "requester" = "all") {
+    const ctx = makeService();
+    const original = await ctx.service.submit("user_a", request());
+    const dup = await ctx.service.submit("user_b", request({ title: "Same gap, filed by someone else" }));
+    await ctx.service.transition(dup.requestId, { status: "duplicate", duplicateOf: original.requestId });
+    await ctx.service.list("user_b", {});
+    await ctx.service.transition(original.requestId, { status: "shipped", resolution: { ...shippedResolution, availability } });
+    return { ...ctx, original: original.requestId, dup: dup.requestId };
+  }
+
+  it("reminds the requester of a duplicate once it has read that the original shipped to everyone", async () => {
+    const { service, dup } = await merged();
+    // Unread first: the update notice covers it.
+    expect(await service.notices("user_b")).toEqual({ updates: 1, unconfirmed: 0, changes: 0 });
+    const page = await service.list("user_b", {});
+    // The status carries what was asked for while the check is pending.
+    expect(page.items[0]).toMatchObject({ requestId: dup, status: "duplicate", original: { status: "shipped" }, description: expect.any(String) });
+    expect(await service.notices("user_b")).toEqual({ updates: 0, unconfirmed: 1, changes: 0 });
+    await service.confirm("user_b", { requestId: dup, outcome: "pass" });
+    expect(await service.pendingConfirmations("user_b")).toBe(0);
+  });
+
+  it("reminds a principal once when it filed both the original and the duplicate", async () => {
+    const { service } = makeService();
+    const a = await service.submit("user_a", request());
+    const b = await service.submit("user_a", request({ title: "The same gap again", idempotencyKey: "again" }));
+    await service.transition(b.requestId, { status: "duplicate", duplicateOf: a.requestId });
+    await service.transition(a.requestId, { status: "shipped", resolution: shippedResolution });
+    await service.list("user_a", {});
+    expect(await service.pendingConfirmations("user_a")).toBe(1);
+    await service.confirm("user_a", { requestId: a.requestId, outcome: "pass" });
+    expect(await service.pendingConfirmations("user_a")).toBe(0);
+  });
+
+  it("does not spend the reminder on a read with markSeen: false", async () => {
+    const { service } = await merged();
+    await service.list("user_b", { markSeen: false } as never);
+    expect(await service.pendingConfirmations("user_b")).toBe(0);
+    expect(await service.pendingUpdates("user_b")).toBe(1);
+  });
+
+  it("leaves out a duplicate whose original shipped only to its own requester, or has not shipped", async () => {
+    const { service } = await merged("requester");
+    await service.list("user_b", {});
+    expect(await service.pendingConfirmations("user_b")).toBe(0);
+
+    const open = makeService();
+    const a = await open.service.submit("user_a", request());
+    const b = await open.service.submit("user_b", request({ title: "Again" }));
+    await open.service.transition(b.requestId, { status: "duplicate", duplicateOf: a.requestId });
+    await open.service.list("user_b", {});
+    expect(await open.service.pendingConfirmations("user_b")).toBe(0);
+  });
+
+  it("counts the window from when the original went live, and lets the requester dismiss it", async () => {
+    const { service, advance } = await merged();
+    advance(20 * DAY);
+    await service.list("user_b", {});
+    expect(await service.pendingConfirmations("user_b")).toBe(1);
+    advance(11 * DAY);
+    expect(await service.pendingConfirmations("user_b")).toBe(0);
+
+    const other = await merged();
+    await other.service.list("user_b", {});
+    expect(await other.service.dismissConfirmReminder("user_b")).toBe(1);
+    expect(await other.service.pendingConfirmations("user_b")).toBe(0);
+  });
+});

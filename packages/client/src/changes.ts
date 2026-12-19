@@ -233,7 +233,16 @@ export interface ChangesCheck {
    * it did not read hold nothing it announced; call check() once consent returns.
    */
   stopped?: true;
+  /**
+   * Set when the check stopped before the end of the feed because the server repeated a
+   * cursor or sent more pages than a check reads (100). What it read is recorded and
+   * announced; lastVersion is left as it was, and the next check starts from the top again.
+   */
+  incomplete?: true;
 }
+
+/** Most pages one check reads: a server that never ends its cursor stops there. */
+const MAX_CHECK_PAGES = 100;
 
 /** Whether an entry is one a client should surface to the user. */
 export function isNotable(entry: ChangeEntry): boolean {
@@ -309,7 +318,8 @@ export class ChangesFeed {
    * client already saw, and the server counts an entry as read only once it is delivered.
    * Each page is recorded and surfaced as it arrives, so a later page that fails does not
    * lose entries the server already counts as read; the error is then thrown, and
-   * lastVersion is saved only after the last page.
+   * lastVersion is saved only after the last page. A server that repeats a cursor, or sends
+   * more than 100 pages, ends the check with incomplete set.
    */
   async check(): Promise<ChangesCheck> {
     return this.run(() => true);
@@ -345,10 +355,14 @@ export class ChangesFeed {
       const out: ChangesCheck = { currentVersion, changes, notable };
       if (recordError !== undefined) out.notRecorded = recordError instanceof Error ? recordError : new Error(String(recordError));
       if (stopped) out.stopped = true;
+      if (incomplete) out.incomplete = true;
       return out;
     };
     let cursor: string | undefined;
     let stopped = false;
+    let incomplete = false;
+    const cursors = new Set<string>();
+    let pages = 0;
     do {
       // Consent withdrawn while a notice-started read runs: read and announce no more.
       if (!mayGoOn()) {
@@ -366,7 +380,15 @@ export class ChangesFeed {
       }
       changes.push(...page.changes);
       currentVersion = page.currentVersion;
-      cursor = page.nextCursor;
+      cursor = typeof page.nextCursor === "string" && page.nextCursor !== "" ? page.nextCursor : undefined;
+      pages += 1;
+      // A cursor seen before would read the same pages again, with no end.
+      if (cursor && (cursors.has(cursor) || pages >= MAX_CHECK_PAGES)) {
+        cursor = undefined;
+        incomplete = true;
+      }
+      if (cursor) cursors.add(cursor);
+      const last = !cursor && !incomplete;
       const fresh = page.changes.filter((e) => {
         if (!isNotable(e) || !affects(e) || known.has(key(e))) return false;
         // An entry can come back on a later page when one is published between two reads.
@@ -374,13 +396,13 @@ export class ChangesFeed {
         return true;
       });
       // The server has answered: tell the user even if the ledger cannot record it now.
-      if (fresh.length || (!cursor && currentVersion)) {
+      if (fresh.length || (last && currentVersion)) {
         try {
           const after = this.ledger.load();
           // Newest first, as the feed lists them: this page goes after the earlier pages.
           const recordedThisCheck = after.notices.filter((n) => notable.some((e) => key(e) === key(n))).length;
           after.notices = [...after.notices.slice(0, recordedThisCheck), ...fresh, ...after.notices.slice(recordedThisCheck)];
-          if (!cursor && currentVersion) after.lastVersion = currentVersion;
+          if (last && currentVersion) after.lastVersion = currentVersion;
           this.ledger.save(after);
         } catch (error) {
           recordError ??= error;

@@ -146,7 +146,7 @@ Three differences matter for a bridge:
 
 - Standard Support resolves a ticket as `planned`. Here `planned` is an open status, and the request stays open until it ships or is declined.
 - Standard Support's `not_reproducible` is closer to `needs_info` when the team still wants detail, and to `declined` when it does not. A bridge should pick by whether the ticket is still open.
-- Statuses here move only along Section 5's table, so a bridge takes a mapped status only when that table allows the move, and otherwise keeps the current one. For example, `needs_info` can be entered only from `received`, so a `needs_reply` on a request already `triaged` or later keeps its status and carries the question in `message`. A Standard Support ticket can reopen after it is resolved, but `shipped` and `declined` are terminal: a reopened ticket leaves the request's status as it is.
+- Statuses here move only forward (Section 5). A bridge takes a mapped status when it is a later one (`declined` and `duplicate` can follow any open status), skipping intermediate statuses as Section 5 allows, so a ticket that goes from `open` straight to `resolved` and `fixed` moves the request to `shipped`. It never moves a request back or out of a terminal status, and otherwise keeps the current one. For example, `needs_info` comes before `triaged`, so a `needs_reply` on a request already `triaged` or later keeps its status and carries the question in `message`. A Standard Support ticket can reopen after it is resolved, but `shipped` and `declined` are terminal: a reopened ticket leaves the request's status as it is.
 
 How the answer reaches the requester:
 

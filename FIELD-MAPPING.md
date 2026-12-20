@@ -142,10 +142,11 @@ Only Standard Support has a status to map. Emic documents no acknowledgment, and
 | None | resolution `answered` |
 | `withdrawn` | None |
 
-Two differences matter for a bridge:
+Three differences matter for a bridge:
 
 - Standard Support resolves a ticket as `planned`. Here `planned` is an open status, and the request stays open until it ships or is declined.
 - Standard Support's `not_reproducible` is closer to `needs_info` when the team still wants detail, and to `declined` when it does not. A bridge should pick by whether the ticket is still open.
+- Statuses here move only along Section 5's table, so a bridge takes a mapped status only when that table allows the move, and otherwise keeps the current one. For example, `needs_info` can be entered only from `received`, so a `needs_reply` on a request already `triaged` or later keeps its status and carries the question in `message`. A Standard Support ticket can reopen after it is resolved, but `shipped` and `declined` are terminal: a reopened ticket leaves the request's status as it is.
 
 How the answer reaches the requester:
 
@@ -169,14 +170,14 @@ How the answer reaches the requester:
 | `testedVersion`, `initiatedBy` | None |
 | `note`, at most 1,000 characters | `body`, 1 to 4,000 |
 
-The models differ after a failure. A `still_broken` reply reopens the Standard Support ticket. Here `shipped` is terminal: a `fail` is recorded as the latest confirmation, the scorecard stops counting the request as fixed, and the requester may confirm again later or file a new request. A bridge from Standard Support should send `still_broken` as a `fail` confirmation and leave the status alone.
+The models differ after a failure. A `still_broken` reply reopens the Standard Support ticket. Here `shipped` is terminal: a `fail` is recorded as the latest confirmation, the scorecard stops counting the request as fixed, and the requester may confirm again later or file a new request. A bridge from Standard Support should send `still_broken` as a `fail` confirmation and leave the status alone, but only for a request that is `shipped`, or a `duplicate` whose original shipped. Any other request is refused with `not_shipped` (Section 11): there the reply is a note to the team, not a verdict, so it stays in Standard Support.
 
 ## Bridging rules
 
 **Into a change request.**
 
 - Generate `title` when the source has none, as with #2369, from the category, subcategory, and tool, for example `capability_gap/missing_parameter on list_invoices`. Cut a longer title to 120 characters.
-- Set `target` to `{ "type": "tool", "name": … }` from the tool name. When there is none (a #2369 `capability_gap` item may omit `toolName`) or there are several (`toolNames` on an interoperability item), use `{ "type": "server" }` and name the tools in `description`.
+- Set `target` to `{ "type": "tool", "name": … }` from the tool name. When there is none (a #2369 `capability_gap` item may omit `toolName`) or there are several (`toolNames` on an interoperability item), use `{ "type": "server" }` and name the tools in `description`. Name only the receiving server's own tools: an interoperability item can list another server's tools, and Section 9 forbids naming or describing tools or data from any other server connected to the same client. Drop or generalize the rest, and carry `confusedWithExternal` only as "another server", never by name.
 - Use `detail` or `observation` as `description`. When the source has no free text, use the title.
 - Generate a fresh random `idempotencyKey` of at least 32 characters for each request, and keep it with the source report so a retry sends the same key.
 - Keep only what Section 9 allows. Argument values in `context.attempts` must be placeholders unless the user approved the real ones.

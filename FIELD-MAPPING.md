@@ -11,7 +11,7 @@ Versions compared, as published on December 20, 2026:
 | Emic Agent Feedback Spec | v1, July 2026 | [emic.sh/spec](https://emic.sh/spec) |
 | MCP Discussion #2369, Client Experience Feedback | SEP draft of March 8, 2026 (`feedbackVersion` `2026-03-08`) | [Discussion #2369](https://github.com/modelcontextprotocol/modelcontextprotocol/discussions/2369), [SEP draft](https://gist.github.com/dkindlund/79223feb9f0ecd5fe2dbc6abf5f5a46e) |
 
-All three are still drafts and may have changed since. A correction is welcome as an issue in this repository or as a change request at the maintainers' endpoint.
+Standard Support and #2369 are drafts, and Emic publishes v1 as a normative spec that only adds to itself. Any of them may have changed since. A correction is welcome as an issue in this repository or as a change request at the maintainers' endpoint.
 
 ## At a glance
 
@@ -37,7 +37,7 @@ Each row is a field of `changeRequests/submit` (Section 3) and where its counter
 | `title` (required, at most 120 characters) | `title` (required, 3 to 200) | `summary` (required) | None |
 | `description` (required, at most 4,000) | `description` (required, 1 to 4,000) | `detail` | `observation` (the only free text, constrained) |
 | `target` `{ type, name }` | `tool` | `tool_name` (required) | `toolName`, or `toolNames` for interoperability |
-| `failureMode` | None (`category` is free text) | `category` | `subcategory` |
+| `failureMode` | None (`category` is the provider's own list, at most 50 characters) | `category` | `subcategory` |
 | `impact.blocked` | `impact`: `blocked` | `severity`: `blocking` | None |
 | `impact.severity` (`low`, `medium`, `high`) | None | `severity` | `severity` (1 to 5) |
 | `impact.frequency`, `impact.detectability` | None | None | None |
@@ -48,13 +48,13 @@ Each row is a field of `changeRequests/submit` (Section 3) and where its counter
 | `acceptanceTests` | None | None | None |
 | `idempotencyKey` (required; at least 32 characters for anonymous or shared callers) | `idempotency_key` (at most 64) | None | None |
 | None | `suggestion` | `suggested_fix` | None |
-| None | None | `expected`, `actual` | None |
+| None | None | `expected`, `actual`, `impact` (free text) | None |
 | None | `request_ids` | None | None |
 | None (identity is only the principal) | `session`, `agent` | `agent` | None |
-| None | `source` | `source`, `outcome`, `satisfaction_score`, `metadata` | `confusedWith`, `confusedWithExternal`, `sessionMetrics` |
-| None | None | None | Envelope: `feedbackVersion`, `generatedAt`, `cadence`, `onDemand`, `rollupMetrics` |
+| None | `source` | `source`, `outcome`, `satisfaction_score`, `metadata` | `confusedWith`, `confusedWithExternal`, `callCount`, `failureRate`, `sessionMetrics` |
+| None | None | None | Envelope: `feedbackVersion`, `generatedAt`, `cadence`, `onDemand`, `items` (required), `rollupMetrics` |
 
-Fields this extension has no place for go into `description` when they help a maintainer act, as one short labeled line each (`Expected: …`, `Suggested fix: …`). Fields that identify the requester, its session, or its agent, such as Standard Support's `agent` and `session` and Emic's `agent`, are dropped: this extension defines no field by which a requester names itself, in a direct submission or a relayed copy (Section 3).
+Fields this extension has no place for go into `description` when they help a maintainer act, as one short labeled line each (`Expected: …`, `Suggested fix: …`). The whole description, those lines included, still has to fit in 4,000 characters, so shorten the source's own text first and drop the labeled lines that don't fit. Fields that identify the requester, its session, or its agent, such as Standard Support's `agent` and `session` and Emic's `agent`, are dropped: this extension defines no field by which a requester names itself, in a direct submission or a relayed copy (Section 3).
 
 ## Kinds and failure modes
 
@@ -75,7 +75,7 @@ This extension separates what the requester wants (`kind`) from how the surface 
 
 ### From Emic `feedback_type` and `category`
 
-`feedback_type` gives the `kind`. `category`, when present, gives the `failureMode`, and a `missing_capability` category also sets the `kind`.
+`feedback_type` gives the `kind`. `category`, when present, gives the `failureMode`, and a `missing_capability` category also sets the `kind`. Both are optional in Emic. When `feedback_type` is missing, take the `kind` from `category` (`missing_capability` for `missing_capability`, `bug` for `incorrect_response`, otherwise `friction`).
 
 | Emic `feedback_type` | `kind` |
 | --- | --- |
@@ -129,7 +129,7 @@ Emic's `high`, `medium`, and `low` don't say whether the requester was blocked, 
 
 ## Status and answer
 
-Only Standard Support has a status to map. Emic documents no acknowledgment, and #2369 returns `{ "accepted": true }` and nothing later.
+Only Standard Support has a status to map. Emic documents no acknowledgment. #2369 returns `{ "accepted": true }` in-band, or takes any 2xx from its webhook, and sends nothing later.
 
 | This extension (Section 5) | Standard Support |
 | --- | --- |
@@ -137,7 +137,7 @@ Only Standard Support has a status to map. Emic documents no acknowledgment, and
 | `needs_info` | `needs_reply` ("the team asked something") |
 | `shipped` | `resolved` or `closed` with resolution `fixed` |
 | `planned` (open) | `resolved` with resolution `planned` |
-| `duplicate` | resolution `duplicate` |
+| `duplicate` | resolution `duplicate`, which names no surviving ticket: a bridge must know the original itself to set `duplicateOf` |
 | `declined` | resolution `wont_fix`, or `not_reproducible` |
 | None | resolution `answered` |
 | `withdrawn` | None |
@@ -152,10 +152,10 @@ How the answer reaches the requester:
 
 | This extension | Standard Support |
 | --- | --- |
-| `changeRequests/list` with `updatedSince`, over all of the principal's requests | `list_tickets` with `updated_since` |
+| `changeRequests/list` with `updatedSince`, over all of the principal's requests | `list_tickets` with `updated_since` and `status: "all"` (it defaults to open tickets only) |
 | `changeRequests/get` | `get_ticket` |
-| Update notice in `_meta` and one line of text on tool results (Section 7) | `unread_count` on the ticket and its `watch_url` |
-| Status events through MCP Events (Section 8), optional | `watch_url` long poll, with `ETag` |
+| Update notice in `_meta` and one line of text on tool results (Section 7) | `unread_count` on the ticket, and its `watch_url` at level 3 |
+| Status events through MCP Events (Section 8), optional | `watch_url` with `ETag`, and a long poll where the server offers one |
 | One `message` on the status object | A thread of `messages`, by `reporter`, `team`, or `system` |
 | Anonymous: a `ticket` returned on submit, a bearer credential for that one request | Without sign-in: an unguessable ticket ID of 128 bits or more |
 
@@ -170,9 +170,15 @@ How the answer reaches the requester:
 | `testedVersion`, `initiatedBy` | None |
 | `note`, at most 1,000 characters | `body`, 1 to 4,000 |
 
-The models differ after a failure. A `still_broken` reply reopens the Standard Support ticket. Here `shipped` is terminal: a `fail` is recorded as the latest confirmation, the scorecard stops counting the request as fixed, and the requester may confirm again later or file a new request. A bridge from Standard Support should send `still_broken` as a `fail` confirmation and leave the status alone, but only for a request that is `shipped`, or a `duplicate` whose original shipped. Any other request is refused with `not_shipped` (Section 11): there the reply is a note to the team, not a verdict, so it stays in Standard Support.
+The models differ after a failure. A `still_broken` reply reopens the Standard Support ticket. Here `shipped` is terminal: a `fail` is recorded as the latest confirmation, the scorecard stops counting the request as fixed, and the requester may confirm again later or file a new request. A bridge that files on the requester's own behalf should send `still_broken` as a `fail` confirmation and leave the status alone, but only for a request that is `shipped`, or a `duplicate` whose original shipped. A server relaying to an extension's maintainers does not: its upstream confirmation is its own check and MUST NOT carry the requester's outcome (Section 3). Any other request is refused with `not_shipped` (Section 11): there the reply is a note to the team, not a verdict, so it stays in Standard Support.
 
 ## Bridging rules
+
+**Before any conversion.** A bridge converts a report only when each side's own rules allow it to be sent at all:
+
+- Consent comes first. A client files a change request only for a server the user or operator enabled, with consent that is explicit, per server, revocable, and separate from any other, and never from an ephemeral or incognito session (Section 9). That holds whatever format the report started in. A server's `anonymous: true` says who may file, not that the user agreed to.
+- A server relaying to an extension's maintainers applies Section 3's limits to the copy first: no principal or other requester identity, and no `context` or acceptance tests unless its published policy says they are relayed.
+- Each target format's own rules hold in its direction. Standard Support asks the agent to get the user's approval before opening a ticket, unless the user asked for one, and to show a reply before sending it. #2369 gates its categories by the privacy level the user chose, with its own consent and no ephemeral sessions.
 
 **Into a change request.**
 
@@ -181,12 +187,12 @@ The models differ after a failure. A `still_broken` reply reopens the Standard S
 - Use `detail` or `observation` as `description`. When the source has no free text, use the title.
 - Generate a fresh random `idempotencyKey` of at least 32 characters for each request, and keep it with the source report so a retry sends the same key.
 - Keep only what Section 9 allows. Argument values in `context.attempts` must be placeholders unless the user approved the real ones.
-- File #2369 items only to a server that advertises `anonymous: true`, as an anonymous caller. The #2369 draft forbids anything that identifies the user or session, and a change request filed under a principal would identify one. The ticket that comes back is what lets an anonymous observation get an answer.
+- File #2369 items only to a server that advertises `anonymous: true`, as an anonymous caller, and only with the consent above. The #2369 draft forbids anything that identifies the user or session, and a change request filed under a principal would identify one. The ticket that comes back is what lets an anonymous observation get an answer.
 - Don't turn `sessionMetrics` or `rollupMetrics` into requests. They are telemetry, with no counterpart here.
 - One #2369 submission holds several items. Each item that asks for a change becomes its own request.
 
 **Out of a change request.**
 
-- To Standard Support: file a `ticket` when the requester wants an answer, otherwise `feedback`. Put `context.goal` in `task` and `target.name` in `tool`. Acceptance tests have no place there; add them to `description` only if they fit in plain words.
-- To Emic: `kind` gives `feedback_type`, `failureMode` gives `category` through the tables above read backwards, and `impact.severity` gives `severity` (`blocking` when `impact.blocked` is true).
-- To #2369: send only what a #2369 item can carry, a category, subcategory, tool name, severity, and a constrained observation, and none of the request's identity or context. A change request is identified and #2369 is not, so this direction suits only a client that already aggregates its own requests into periodic, anonymous telemetry.
+- To Standard Support: file a `ticket` only when the user approved one or asked for it, otherwise `feedback`. Put `context.goal` in `task` (at most 200 characters) and `target.name` in `tool` (at most 100), and leave either out when it is missing or too long rather than cut a name. Acceptance tests have no place there; add them to `description` only if they fit in plain words and Section 3 allows them to leave the server.
+- To Emic: `tool_name` is required, so convert only a request whose `target` names a tool. Set `feedback_type` from `kind`: `bug` to `bug_or_failure`, `friction` to `friction`, `missing_capability` and `feature_request` to `feature_request` (Emic has no missing-capability lane; set `category` to `missing_capability` instead). Set `category` from `failureMode`: `capability_missing` to `missing_capability`, `discoverability` to `bad_tool_description`, `data_gap` to `incomplete_response` (or `incorrect_response` when the data is wrong rather than absent), and `interface_cost` to `confusing_schema` (or `pagination_or_truncation` when paging is the cost). `scope_not_honored`, `silent_failure`, and vendor modes have no Emic category: leave `category` out. `impact.severity` gives `severity`, and `blocking` when `impact.blocked` is true.
+- To #2369: send only what a #2369 item can carry, a category, subcategory, tool name, integer severity, and a constrained observation, and none of the request's identity or context. Skip a request that maps to no category the user's privacy level allows, or that has no `impact.severity` to turn into an integer (`high` to 4, `medium` to 3, `low` to 2, and 5 only when `impact.blocked` is true). A change request is identified and #2369 is not, so this direction suits only a client that already aggregates its own requests into periodic, anonymous telemetry.

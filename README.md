@@ -168,6 +168,7 @@ The design also borrows from issue trackers (request and status model), payment 
 |---|---|
 | [SEP-0000-agent-change-requests.md](SEP-0000-agent-change-requests.md) | The full draft: specification, rationale, security, and open questions |
 | [IMPLEMENTING.md](IMPLEMENTING.md) | How to implement the draft, with a starter prompt for a coding agent |
+| [FIELD-MAPPING.md](FIELD-MAPPING.md) | How the request, status, and confirmation map to Standard Support, Emic, and Discussion #2369 |
 | [spec-revisions.json](spec-revisions.json) | The draft's revisions, as changes feed entries. Servers advertise the revision they implement as `specVersion` |
 | [scorecard.md](scorecard.md) | The live ledger from the task-app test |
 | [scorecard-maintainers-endpoint.md](scorecard-maintainers-endpoint.md) | A snapshot of the ledger from the extension's own maintainers' endpoint |
@@ -184,7 +185,7 @@ The design also borrows from issue trackers (request and status model), payment 
 - Test the verification job with a real host: no client implements it yet, so the first run will use a general agent with scheduled check-ins and only the server's tools and reminder to go on.
 - Run the controlled demo described above, then a pilot with server operators and client hosts outside this project.
 - Ask MCP maintainers what would make the extension fit an official home later, such as narrowing it to the messages between client and server.
-- Invite the projects above to co-author, since they've already proven the demand, and publish a field mapping from this request object to Standard Support, Emic, and #2369.
+- Invite the projects above to co-author, since they've already proven the demand. The [field mapping](FIELD-MAPPING.md) to Standard Support, Emic, and #2369 is the starting point, and corrections from those projects are welcome.
 
 ## Feedback
 

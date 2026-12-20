@@ -50,11 +50,11 @@ Each row is a field of `changeRequests/submit` (Section 3) and where its counter
 | None | `suggestion` | `suggested_fix` | None |
 | None | None | `expected`, `actual` | None |
 | None | `request_ids` | None | None |
-| None (identity is only the principal) | `source`, `session`, `agent` | `source`, `agent` | None |
-| None | None | `outcome`, `satisfaction_score`, `metadata` | `confusedWith`, `confusedWithExternal`, `sessionMetrics` |
+| None (identity is only the principal) | `session`, `agent` | `agent` | None |
+| None | `source` | `source`, `outcome`, `satisfaction_score`, `metadata` | `confusedWith`, `confusedWithExternal`, `sessionMetrics` |
 | None | None | None | Envelope: `feedbackVersion`, `generatedAt`, `cadence`, `onDemand`, `rollupMetrics` |
 
-Fields this extension has no place for go into `description` when they help a maintainer act, as one short labeled line each (`Expected: …`, `Suggested fix: …`). Fields that name the requester or its agent, such as Standard Support's `agent` and `session` and Emic's `agent`, are dropped: this extension defines no field by which a requester names itself, in a direct submission or a relayed copy (Section 3).
+Fields this extension has no place for go into `description` when they help a maintainer act, as one short labeled line each (`Expected: …`, `Suggested fix: …`). Fields that identify the requester, its session, or its agent, such as Standard Support's `agent` and `session` and Emic's `agent`, are dropped: this extension defines no field by which a requester names itself, in a direct submission or a relayed copy (Section 3).
 
 ## Kinds and failure modes
 

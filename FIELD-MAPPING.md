@@ -82,7 +82,7 @@ This extension separates what the requester wants (`kind`) from how the surface 
 | `bug_or_failure` | `bug` |
 | `friction`, `docs_feedback`, `schema_feedback`, `workflow_feedback` | `friction` |
 | `feature_request` | `feature_request` |
-| `support_ticket` | No counterpart: route it to support |
+| `support_ticket` ("a failure the agent is formally raising for a fix") | `bug`, or `missing_capability` when `category` is `missing_capability`. The reporter asked for a fix and an answer, which is what a change request gives |
 | `positive_feedback` | No counterpart: it asks for no change |
 
 | Emic `category` | `failureMode` |

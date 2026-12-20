@@ -4,7 +4,7 @@
  * inbox. A server receives these requests like any other; the relay is what gets them
  * one level up, to the people who can change the standard or its SDKs.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { ChangeRequestError } from "./errors.js";
 import { isTerminal } from "./lifecycle.js";
 import { LIMITS, pickImpact, pickTarget, stableJson } from "./validate.js";
@@ -127,6 +127,7 @@ export function wrapSink(sink: UpstreamSink, overrides: Partial<Pick<UpstreamSin
     forward: overrides.forward ?? ((request) => sink.forward(request)),
     poll: overrides.poll ?? ((ref) => sink.poll(ref)),
   };
+  if (sink.find) wrapped.find = (request) => sink.find!(request);
   if (sink.confirm) wrapped.confirm = (ref, confirmation) => sink.confirm!(ref, confirmation);
   if (sink.revisionsSince) wrapped.revisionsSince = (since) => sink.revisionsSince!(since);
   if (sink.takeRevision) wrapped.takeRevision = () => sink.takeRevision!();
@@ -144,6 +145,15 @@ export interface UpstreamSink {
    */
   readonly scored?: boolean;
   forward(request: UpstreamRequest): Promise<{ ref: string; url?: string }>;
+  /**
+   * Optional (0.32.0). Looks for a copy of this request the place already has, by
+   * request.key, and returns its reference, or null when there is none. The relay asks
+   * before it forwards again after a forward whose outcome it never learned (the place
+   * took the request, and the answer or the write of the link was lost). A sink whose
+   * place files by idempotency key needs none: forward() there returns the first copy. A
+   * sink without it, at a place without idempotency, can file such a request twice.
+   */
+  find?(request: UpstreamRequest): Promise<{ ref: string; url?: string } | null>;
   poll(ref: string): Promise<UpstreamState>;
   /**
    * Optional. Tells the place whether a shipped change worked, for one relayed request
@@ -201,6 +211,13 @@ export interface UpstreamRelayOptions {
    * over the cap stay on this server, and forward() can send them later. 0 turns it off.
    */
   maxPerDay?: number;
+  /**
+   * How long a worker's claim on a request holds, in minutes. Default 10. Relays that share
+   * one store (several processes, or serverless instances) each claim a request in the
+   * store before sending it, so only one sends. A worker that stops mid-forward holds the
+   * request this long before another takes it over; set it above the sink's slowest answer.
+   */
+  claimMinutes?: number;
   /**
    * The revision this server implements of each extension it relays for, keyed like
    * sinks. sync() asks each sink for revisions newer than this one (SEP section 1).
@@ -304,6 +321,9 @@ export class UpstreamRelay {
   private readonly onError: (error: unknown, requestId: string) => void;
   private readonly now: () => Date;
   private readonly inFlight = new Map<string, ForwardAttempt>();
+  /** This worker's name on the claims it takes in the store. */
+  private readonly claimId = randomUUID();
+  private readonly claimMs: number;
   private readonly maxPerDay: number;
   private readonly implemented: Map<string, string | false>;
   private readonly onRevisions: ((notice: RevisionNotice) => void | Promise<void>) | undefined;
@@ -349,6 +369,8 @@ export class UpstreamRelay {
     this.onError = options.onError ?? (() => {});
     this.now = options.now ?? (() => new Date());
     this.maxPerDay = options.maxPerDay ?? 20;
+    const minutes = options.claimMinutes;
+    this.claimMs = (typeof minutes === "number" && Number.isFinite(minutes) && minutes > 0 ? minutes : 10) * 60_000;
     this.implemented = new Map(Object.entries(options.implemented ?? {}));
     this.onRevisions = options.onRevisions;
     this.revisionEveryMs = (options.revisionCheckEveryHours ?? 168) * 3_600_000;
@@ -561,8 +583,11 @@ export class UpstreamRelay {
         const revisions = await sink.revisionsSince(implemented);
         const latest = revisions[0];
         const check: RevisionCheck = { at: now.toISOString() };
-        const told = latest?.version ?? (ahead ? seen : undefined);
-        if (told) check.latest = told;
+        // Only a revision the read returned is recorded as told. A newer revision an answer
+        // named but the feed does not show yet (it is still being published) is read again
+        // at the next sync, since it still differs from the one recorded.
+        if (latest) check.latest = latest.version;
+        if (!latest && ahead) continue;
         if (!latest) {
           await this.revisionState.set(extension, check);
           continue;
@@ -671,38 +696,98 @@ export class UpstreamRelay {
     const copy = upstreamRequest(record, sink.scored === true ? this.serverName : undefined);
     // A first look at the cap, so a full day writes no relay key for every new request.
     this.checkCap(this.now().getTime());
-    copy.key = await this.service.relayKeyFor(requestId);
-    // The cap is checked and the slot taken together, with no await between, so forwards of
-    // different requests running at once cannot all pass the check. A local failure before
-    // this point costs no slot.
-    const nowMs = this.now().getTime();
-    this.checkCap(nowMs);
-    this.sentAt.push(nowMs);
-    let sent: { ref: string; url?: string };
-    try {
-      sent = await sink.forward(copy);
-    } catch (error) {
-      // A request the place refused was not filed, so it does not count against the cap.
-      // Any other failure keeps its slot: the place may have filed it and lost the answer,
-      // and a sink without idempotency would file it again on the next run.
-      if (error instanceof UpstreamRejectedError) {
-        const slot = this.sentAt.lastIndexOf(nowMs);
-        if (slot >= 0) this.sentAt.splice(slot, 1);
-      } else {
-        attempt.failed = "sink";
+    // Taken in the store, so another worker sharing it (a second process, a serverless
+    // instance) does not send the same request while this one does.
+    const claim = await this.service.claimRelay(requestId, this.claimId, this.claimMs);
+    if (claim.outcome === "linked") return claim.link;
+    if (claim.outcome === "held") return null;
+    copy.key = claim.key;
+    // Nothing was sent by this try: the claim is given up, keeping the trace of an earlier
+    // try whose outcome is unknown. A failure to give it up only delays the next try.
+    const release = async () => {
+      try {
+        await this.service.releaseRelay(requestId, this.claimId, { unknown: claim.retry });
+      } catch (error) {
+        this.report(error, requestId);
       }
-      throw error;
+    };
+    let sent: { ref: string; url?: string } | undefined;
+    // An earlier forward left its claim: the place may have taken the request before the
+    // answer or the link was lost. A sink that can look says whether it did.
+    if (claim.retry && sink.find) {
+      try {
+        sent = (await sink.find(copy)) ?? undefined;
+      } catch (error) {
+        // Not marked as the sink being down: a lookup that cannot tell for this one
+        // request says nothing about the requests after it.
+        await release();
+        throw error;
+      }
+      if (!sent) {
+        // The lookup may have used up most of the claim. It is taken afresh, in one guarded
+        // write, so the send below starts with a whole claim, and stops here if another
+        // worker took the request over or filed it while the lookup ran.
+        const renewed = await this.service.claimRelay(requestId, this.claimId, this.claimMs);
+        if (renewed.outcome === "linked") return renewed.link;
+        if (renewed.outcome === "held") return null;
+      }
+    }
+    if (!sent) {
+      // Read again just before sending: the lookup above can take long, and the request
+      // may have been withdrawn, linked by another worker, or claimed after this claim ran out.
+      const latest = await this.service.recordOf(requestId);
+      if (latest.upstream) return latest.upstream;
+      if (isTerminal(latest.status)) {
+        await release();
+        return null;
+      }
+      if (latest.relayClaim?.id !== this.claimId) return null;
+      // The cap is checked and the slot taken together, with no await between, so forwards of
+      // different requests running at once cannot all pass the check. A local failure before
+      // this point costs no slot.
+      const nowMs = this.now().getTime();
+      try {
+        this.checkCap(nowMs);
+      } catch (error) {
+        await release();
+        throw error;
+      }
+      this.sentAt.push(nowMs);
+      try {
+        sent = await sink.forward(copy);
+      } catch (error) {
+        // A request the place refused was not filed, so it does not count against the cap.
+        // Any other failure keeps its slot and its claim: the place may have filed it and
+        // lost the answer, so other workers wait out the claim, and the next try asks the
+        // sink (find) before it files again.
+        if (error instanceof UpstreamRejectedError) {
+          const slot = this.sentAt.lastIndexOf(nowMs);
+          if (slot >= 0) this.sentAt.splice(slot, 1);
+          await release();
+        } else {
+          attempt.failed = "sink";
+        }
+        throw error;
+      }
     }
     // A sink that does not say whether its place keeps a scorecard leaves the link unknown
     // rather than guess (see scored); sync() reports it.
     const link: UpstreamLink = { extension, ref: sent.ref, forwardedAt: this.now().toISOString() };
     if (typeof sink.scored === "boolean") link.scored = sink.scored;
     if (sent.url) link.url = sent.url;
+    let kept: UpstreamLink;
     try {
-      await this.service.setUpstream(requestId, link);
+      kept = await this.service.linkRelay(requestId, link);
     } catch (error) {
       attempt.failed = "record";
       throw error;
+    }
+    if (kept.ref !== link.ref || kept.extension !== link.extension) {
+      // This forward outlived its claim and another worker filed the request meanwhile.
+      // The link already recorded is the one followed; the operator hears of the extra copy.
+      // No reference in the text: a maintainers' endpoint's holds its ticket, a credential.
+      this.report(new Error(`${requestId} was filed twice: a forward answered after its claim ran out, and another worker had filed it meanwhile. The link on record is kept. Set claimMinutes above the sink's slowest answer.`), requestId);
+      return kept;
     }
 
     // Tell the requester where it went. Only a received request moves; if a builder
@@ -788,6 +873,12 @@ export interface ChangeRequestsEndpointSinkOptions {
 
 /** Error reasons from the endpoint that mean it refused this request, not every request. */
 const REJECTED_REASONS = new Set(["invalid_params", "kind_unsupported", "tests_unsupported"]);
+
+/** A JSON-RPC error from the endpoint whose reason is invalid_params. */
+function isInvalidParams(error: unknown): boolean {
+  const e = error as { code?: unknown; data?: { reason?: unknown } } | null;
+  return e?.code === -32602 && e.data?.reason === "invalid_params";
+}
 
 /** True when an error from an UpstreamCall is the endpoint refusing this one request (SEP section 10). */
 function isRequestRejection(error: unknown): boolean {
@@ -963,11 +1054,30 @@ export class ChangeRequestsEndpointSink implements UpstreamSink {
 
   /** Reads the endpoint's changes feed (SEP section 12) from sinceVersion on. */
   async revisionsSince(sinceVersion: string): Promise<UpstreamRevision[]> {
-    const out: UpstreamRevision[] = [];
+    let out: UpstreamRevision[] = [];
+    let before: UpstreamRevision[] = [];
     let cursor: string | undefined;
-    // A bound on pages, so a feed that never ends its cursor cannot hold sync() open.
-    for (let page = 0; page < 20; page += 1) {
-      const result = await this.call("changeRequests/changes", { sinceVersion, limit: 50, ...(cursor ? { cursor } : {}) }, false);
+    let restarted = false;
+    // A bound on pages, so a feed that never ends its cursor cannot hold sync() open. A
+    // restart gets the bound afresh.
+    const maxPages = 20;
+    for (let page = 0; page < maxPages; page += 1) {
+      let result: Record<string, unknown>;
+      try {
+        result = await this.call("changeRequests/changes", { sinceVersion, limit: 50, ...(cursor ? { cursor } : {}) }, false);
+      } catch (error) {
+        // An endpoint refuses a cursor (invalid_params) once its feed has changed under the
+        // run, for one because its instances disagree for a few seconds: read again from
+        // the first page, once, so the answer comes from one view of the feed. Any other
+        // error fails the read as before.
+        if (!cursor || restarted || !isInvalidParams(error)) throw error;
+        restarted = true;
+        before = out;
+        out = [];
+        cursor = undefined;
+        page = -1;
+        continue;
+      }
       for (const entry of Array.isArray(result.changes) ? result.changes : []) {
         const e = entry as Record<string, unknown>;
         if (typeof e.version !== "string" || typeof e.summary !== "string") continue;
@@ -985,6 +1095,16 @@ export class ChangeRequestsEndpointSink implements UpstreamSink {
       cursor = typeof result.nextCursor === "string" ? result.nextCursor : undefined;
       if (!cursor) break;
     }
+    // The first read saw a revision the second did not reach: the endpoint is between two
+    // revisions. Neither read can be trusted to hold all of the newer one, so the check
+    // fails and stays due, and the next sync reads the feed again.
+    const newest = (list: UpstreamRevision[]) =>
+      list.reduce<string | undefined>((m, r) => (m === undefined || compareVersions(r.version, m) > 0 ? r.version : m), undefined);
+    const was = newest(before);
+    const now = newest(out);
+    if (restarted && was !== undefined && (now === undefined || compareVersions(was, now) > 0)) {
+      throw new Error(`The endpoint's changes feed moved between revisions during the read (${was} first, then ${now ?? "none"}). It is read again at the next sync.`);
+    }
     return out;
   }
 }
@@ -998,6 +1118,12 @@ export interface GitHubIssueSinkOptions {
   token: string;
   /** Labels for new issues. Default ["agent-change-request"]. */
   labels?: string[];
+  /**
+   * The login of the account the token files issues as. find() looks only at issues that
+   * account opened. Left out, it is read once from the host's /user, which an app
+   * installation token cannot call: set it for one.
+   */
+  login?: string;
   /**
    * The base URL of your GitHub host's REST API, such as https://api.github.example, or
    * https://github.example/api/v3 for a GitHub Enterprise Server. Required: the request text and the token go there, so
@@ -1048,12 +1174,23 @@ export function issueBody(request: UpstreamRequest): string {
     ...facts,
     "",
     "Close this issue as completed when the change ships, or as not planned to decline it. The relaying server reads that state and tells the requester.",
+    // How the relay finds this issue again when its answer was lost (see find).
+    ...(request.key ? ["", copyMarker(request.key)] : []),
   ].join("\n");
+}
+
+/**
+ * A hidden line that marks an issue as the copy of one relayed request. A digest, so the
+ * relay key itself, which a maintainers' endpoint treats as a credential, is never published.
+ */
+function copyMarker(key: string): string {
+  return `<!-- relayed-copy: ${createHash("sha256").update(`relayed-copy:${key}`).digest("hex").slice(0, 32)} -->`;
 }
 
 interface IssueResponse {
   number: number;
   html_url: string;
+  body?: string | null;
   state: "open" | "closed";
   state_reason?: string | null;
   closed_at?: string | null;
@@ -1117,9 +1254,12 @@ export class GitHubIssueSink implements UpstreamSink {
   private readonly labels: string[];
   private readonly apiBase: string;
   private readonly fetchImpl: typeof fetch;
+  private login: string | undefined;
 
   constructor(options: GitHubIssueSinkOptions) {
     if (!options.token) throw new Error("GitHubIssueSink needs a token.");
+    if (options.login !== undefined && !/^[\w.-]+(\[bot\])?$/.test(options.login)) throw new Error("login must be an account name.");
+    this.login = options.login;
     this.repo = options.repo;
     if (typeof this.repo !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(this.repo)) throw new Error("repo must be owner/name.");
     this.token = options.token;
@@ -1145,6 +1285,52 @@ export class GitHubIssueSink implements UpstreamSink {
       labels: this.labels,
     });
     return { ref: `${this.repo}#${issue.number}`, url: issue.html_url };
+  }
+
+  /**
+   * The issue an earlier forward of this request opened, found by the hidden marker in its
+   * body, or null. Only issues opened by the account this sink files as are read, so
+   * nobody else can point the request at an issue of their own by copying the marker into
+   * it (the author of an issue can edit its body, and close it). Labels are not used to
+   * find it: a host drops them when the token may not set them. Throws when that account
+   * has more issues to read than this looks through, so the relay waits rather than file
+   * a second one.
+   */
+  async find(request: UpstreamRequest): Promise<{ ref: string; url?: string } | null> {
+    if (!request.key) return null;
+    const marker = copyMarker(request.key);
+    // Changed since the request was filed here, less a day for clocks that disagree.
+    const filed = Date.parse(request.submittedAt);
+    const since = Number.isNaN(filed) ? "" : `&since=${encodeURIComponent(new Date(filed - 86_400_000).toISOString())}`;
+    const login = await this.account();
+    for (let page = 1; page <= 10; page += 1) {
+      const issues = await this.call<IssueResponse[]>(
+        "GET",
+        `/repos/${this.repo}/issues?state=all&creator=${encodeURIComponent(login)}&sort=created&direction=asc&per_page=100&page=${page}${since}`,
+      );
+      // An answer that is no list says nothing about whether the issue exists.
+      if (!Array.isArray(issues)) throw new Error(`GitHub's list of issues in ${this.repo} was not a list.`);
+      for (const issue of issues) {
+        // The host filtered by creator; checked again here, since the outcome rests on it.
+        const mine = issue.user?.login?.toLowerCase() === login.toLowerCase();
+        if (mine && !issue.pull_request && typeof issue.body === "string" && issue.body.includes(marker)) {
+          return { ref: `${this.repo}#${issue.number}`, url: issue.html_url };
+        }
+      }
+      if (issues.length < 100) return null;
+    }
+    throw new Error(`Too many issues in ${this.repo} to tell whether this request was already filed there.`);
+  }
+
+  /** The account the token files as: the login option, or read once from the host. */
+  private async account(): Promise<string> {
+    if (this.login) return this.login;
+    const user = await this.call<{ login?: unknown }>("GET", "/user");
+    if (typeof user?.login !== "string" || !/^[\w.-]+(\[bot\])?$/.test(user.login)) {
+      throw new Error("GitHubIssueSink could not read which account its token files as. Set the login option.");
+    }
+    this.login = user.login;
+    return user.login;
   }
 
   async poll(ref: string): Promise<UpstreamState> {
@@ -1272,6 +1458,8 @@ export class GitHubIssueSink implements UpstreamSink {
       },
     };
     if (body !== undefined) init.body = JSON.stringify(body);
+    // Well under a relay claim (10 minutes by default), so a hung connection never outlives it.
+    init.signal = AbortSignal.timeout(60_000);
     const res = await this.fetchImpl(`${this.apiBase}${path}`, init);
     if (missingIsNull && (res.status === 404 || res.status === 410)) return null;
     if (!res.ok) throw new Error(`GitHub ${method} ${path} failed with ${res.status}.`);

@@ -391,6 +391,99 @@ describe("inbox and replays across sessions", () => {
     expect(two.ledger.load().requests[filed.result.requestId]).toMatchObject({ workaround: gap.context.workaround, target: gap.target });
   });
 
+  it("keeps a maintainer's question for the inbox check after a replay from a fresh client", async () => {
+    const one = await setup();
+    const filed = await one.cr.submit({ ...gap, idempotencyKey: "key-q1" });
+    if (!filed.submitted) throw new Error("not filed");
+    const id = filed.result.requestId;
+    await one.service.transition(id, { status: "needs_info", message: "Which customer field?" });
+
+    const two = await setup({ service: one.service });
+    const again = await two.cr.submit({ ...gap, idempotencyKey: "key-q1" });
+    if (!again.submitted) throw new Error("not sent");
+    expect(again.result).toMatchObject({ replayed: true, status: "needs_info" });
+    // The replay hands the question over, and leaves the server's update unread.
+    expect(again.current).toMatchObject({ requestId: id, message: "Which customer field?" });
+    expect((await one.service.listAll()).items[0]!.unread).toBe(true);
+    const check = await two.cr.checkInbox();
+    expect(check.updated.map((s) => [s.requestId, s.message])).toEqual([[id, "Which customer field?"]]);
+    // Reported once.
+    expect((await two.cr.checkInbox()).updated).toEqual([]);
+  });
+
+  it("keeps the question for the inbox check when the server cannot leave it unread", async () => {
+    // A server from before markSeen: the replay's read clears its notice.
+    const first = await setup();
+    const filed = await first.cr.submit({ ...gap, idempotencyKey: "key-q2" });
+    if (!filed.submitted) throw new Error("not filed");
+    const id = filed.result.requestId;
+    await first.service.transition(id, { status: "needs_info", message: "Which customer field?" });
+    const one = await setup({ service: first.service });
+    one.cr.specVersion = () => "2026.12.08";
+    const again = await one.cr.submit({ ...gap, idempotencyKey: "key-q2" });
+    if (!again.submitted) throw new Error("not sent");
+    expect((await first.service.listAll()).items[0]!.unread).toBe(false);
+    expect(one.cr.entries().find((e) => e.requestId === id)).toMatchObject({ status: "needs_info", unseen: true });
+    const check = await one.cr.checkInbox();
+    expect(check.updated.map((s) => s.message)).toEqual(["Which customer field?"]);
+    expect((await one.cr.checkInbox()).updated).toEqual([]);
+    expect(one.cr.entries().find((e) => e.requestId === id)!.unseen).toBe(false);
+  });
+
+  it("keeps a question on an anonymous request for checkTickets after a replay", async () => {
+    const { cr, service } = await setup({ anonymous: true, getPrincipal: () => null });
+    const filed = await cr.submit({ ...gap, idempotencyKey: "3f0c9a52-7d1e-4b8a-9c66-0a1b2c3d4e5f" });
+    if (!filed.submitted) throw new Error("not filed");
+    const id = filed.result.requestId;
+    await service.transition(id, { status: "declined", message: "Out of scope: use the export." });
+    const again = await cr.submit({ ...gap, idempotencyKey: "3f0c9a52-7d1e-4b8a-9c66-0a1b2c3d4e5f" });
+    if (!again.submitted) throw new Error(`not sent: ${JSON.stringify(again)}`);
+    expect(again.result.status).toBe("declined");
+    // A second retry, and a later submit's duplicate check, are not the requester collecting it.
+    await cr.submit({ ...gap, idempotencyKey: "3f0c9a52-7d1e-4b8a-9c66-0a1b2c3d4e5f" });
+    await cr.submit({ ...gap, title: "Another gap on the same tool" }, { newProblem: true });
+    const check = await cr.checkTickets();
+    expect(check.updated.map((s) => s.message)).toContain("Out of scope: use the export.");
+    expect((await cr.checkTickets()).updated.map((s) => s.message)).not.toContain("Out of scope: use the export.");
+  });
+
+  it("keeps the question when the inbox check that read it fails, and through a verification run", async () => {
+    const one = await setup();
+    const filed = await one.cr.submit({ ...gap, idempotencyKey: "key-q5" });
+    if (!filed.submitted) throw new Error("not filed");
+    await one.service.transition(filed.result.requestId, { status: "declined", message: "Not planned." });
+    const two = await setup({ service: one.service });
+    two.cr.specVersion = () => "2026.12.08";
+    await two.cr.submit({ ...gap, idempotencyKey: "key-q5" });
+    await two.cr.pendingVerification();
+    // A second page that fails: the check throws, and the question is still owed.
+    const call = two.client.request.bind(two.client);
+    let lists = 0;
+    two.client.request = (async (...args: Parameters<typeof call>) => {
+      const req = args[0] as { method: string; params?: { cursor?: string } };
+      if (req.method !== "changeRequests/list") return call(...args);
+      lists += 1;
+      if (lists === 2) throw new Error("connection lost");
+      const page = (await call(...args)) as { requests: unknown[] };
+      return lists === 1 ? { ...page, nextCursor: "more" } : page;
+    }) as typeof call;
+    await expect(two.cr.checkInbox()).rejects.toThrow("connection lost");
+    expect((await two.cr.checkInbox()).updated.map((s) => s.message)).toEqual(["Not planned."]);
+    expect((await two.cr.checkInbox()).updated).toEqual([]);
+  });
+
+  it("keeps the question through a second retry of the same key", async () => {
+    const one = await setup();
+    const filed = await one.cr.submit({ ...gap, idempotencyKey: "key-q4" });
+    if (!filed.submitted) throw new Error("not filed");
+    await one.service.transition(filed.result.requestId, { status: "declined", message: "Not planned." });
+    const two = await setup({ service: one.service });
+    await two.cr.submit({ ...gap, idempotencyKey: "key-q4" });
+    await two.cr.submit({ ...gap, idempotencyKey: "key-q4" });
+    expect((await two.cr.checkInbox()).updated.map((s) => s.message)).toEqual(["Not planned."]);
+    expect((await two.cr.checkInbox()).updated).toEqual([]);
+  });
+
   it("tells the host when a replay finds the request has shipped", async () => {
     const { cr, service, shipped } = await setup();
     const filed = await cr.submit({ ...gap, idempotencyKey: "key-3" });

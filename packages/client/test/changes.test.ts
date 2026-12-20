@@ -157,6 +157,36 @@ describe("ChangesFeed", () => {
   });
 });
 
+describe("ChangesFeed.check() bounds", () => {
+  const page = (n: number, nextCursor?: string) => ({
+    currentVersion: "1.0.0",
+    changes: [{ version: "1.0.0", publishedAt: "2026-01-01T00:00:00Z", type: "deprecated" as const, breaking: false, summary: `entry ${n}` }],
+    ...(nextCursor ? { nextCursor } : {}),
+  });
+
+  it("stops when the server repeats a cursor, keeps what it read, and leaves lastVersion alone", async () => {
+    const { feed, seen, ledger } = await setup();
+    let calls = 0;
+    // a, b, then a again, for ever.
+    feed.read = async () => page(++calls, calls % 2 === 1 ? "a" : "b");
+    const check = await feed.check();
+    expect(check.incomplete).toBe(true);
+    expect(calls).toBe(3);
+    expect(seen.map((e) => e.summary)).toEqual(["entry 1", "entry 2", "entry 3"]);
+    expect(ledger.load().lastVersion).toBeUndefined();
+  });
+
+  it("reads at most 100 pages of a feed whose cursors never end", async () => {
+    const { feed, seen } = await setup();
+    let calls = 0;
+    feed.read = async () => page(++calls, `c${calls}`);
+    const check = await feed.check();
+    expect(check.incomplete).toBe(true);
+    expect(calls).toBe(100);
+    expect(seen).toHaveLength(100);
+  });
+});
+
 describe("server/discover", () => {
   const settings = { kinds: ["bug"], acceptanceTests: false, events: false, anonymous: false, changes: true };
   // A server that names the extension only in its server/discover answer, as a server on

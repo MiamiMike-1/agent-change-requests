@@ -202,3 +202,157 @@ describe("status events through the fetch handler", () => {
     expect(events).toHaveLength(1);
   });
 });
+
+describe("advertisePublishedRevision (SEP section 1)", () => {
+  const init = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } } };
+  const settingsOf = async (handler: (r: Request) => Promise<Response>) => {
+    const body = (await (await post(handler, init)).json()) as {
+      result: { capabilities: { extensions: Record<string, { specVersion?: string }> }; instructions?: string };
+    };
+    return { settings: body.result.capabilities.extensions[EXT]!, instructions: body.result.instructions };
+  };
+  const entry = (version: string, summary = `Rev ${version}.`) => ({ version, type: "added", summary });
+
+  it("advertises only the newest revision on the feed, up to the one implemented, and follows the feed as it fills", async () => {
+    const { handler, service } = endpoint({
+      advertisePublishedRevision: { cacheMs: 0 },
+      instructions: ({ specVersion }: { specVersion?: string }) => (specVersion ? `At ${specVersion}.` : undefined),
+    });
+    // Empty feed: no revision is advertised at all.
+    let seen = await settingsOf(handler);
+    expect(seen.settings.specVersion).toBeUndefined();
+    expect(seen.instructions).toBeUndefined();
+
+    await service.publishChange(entry("2026.12.03") as never);
+    // A revision newer than this package implements is never advertised.
+    await service.publishChange(entry("2999.01.01") as never);
+    seen = await settingsOf(handler);
+    expect(seen.settings.specVersion).toBe("2026.12.03");
+    expect(seen.instructions).toBe("At 2026.12.03.");
+
+    // The same value in _meta and as the feed's currentVersion.
+    const changes = (await (await post(handler, { jsonrpc: "2.0", id: 2, method: "changeRequests/changes", params: {} })).json()) as {
+      result: { currentVersion: string; _meta: Record<string, { specVersion?: string }> };
+    };
+    expect(changes.result.currentVersion).toBe("2026.12.03");
+    expect(changes.result._meta[EXT]!.specVersion).toBe("2026.12.03");
+
+    await service.publishChange(entry("2026.12.12.1") as never);
+    expect((await settingsOf(handler)).settings.specVersion).toBe("2026.12.12.1");
+  });
+
+  it("refuses a feedCeiling of the operator's own beside it", () => {
+    expect(() => endpoint({ advertisePublishedRevision: true, feedCeiling: () => null } as never)).toThrow(/feedCeiling/);
+  });
+
+  it("reads the feed at most once per cacheMs, and keeps the last value when a read fails", async () => {
+    const { handler, service } = endpoint({ advertisePublishedRevision: { cacheMs: 60_000 } });
+    await service.publishChange(entry("2026.12.03") as never);
+    let reads = 0;
+    const real = service.publishedRevision.bind(service);
+    service.publishedRevision = async (upTo?: string, accept?: (v: string) => boolean) => {
+      reads += 1;
+      return real(upTo, accept);
+    };
+    expect((await settingsOf(handler)).settings.specVersion).toBe("2026.12.03");
+    await service.publishChange(entry("2026.12.04") as never);
+    expect((await settingsOf(handler)).settings.specVersion).toBe("2026.12.03");
+    expect(reads).toBe(1);
+
+    // With the cache expired every time, a failing read keeps the last value.
+    let fail = false;
+    const flaky = endpoint({
+      advertisePublishedRevision: { cacheMs: 0, read: async () => (fail ? Promise.reject(new Error("down")) : "2026.12.03") },
+    });
+    expect((await settingsOf(flaky.handler)).settings.specVersion).toBe("2026.12.03");
+    fail = true;
+    expect((await settingsOf(flaky.handler)).settings.specVersion).toBe("2026.12.03");
+  });
+
+  it("advertises only revision-shaped versions, and refuses a fixed instructions line naming the implemented revision", async () => {
+    const { handler, service } = endpoint({ advertisePublishedRevision: { cacheMs: 0 } });
+    await service.publishChange(entry("2026.12.03") as never);
+    await service.publishChange(entry("1.2.3") as never);
+    expect((await settingsOf(handler)).settings.specVersion).toBe("2026.12.03");
+    const { specRevisionLine } = await import("../src/notice.js");
+    expect(() => endpoint({ advertisePublishedRevision: true, instructions: specRevisionLine() })).toThrow(/function/);
+    expect(() => endpoint({ advertisePublishedRevision: true, currentVersion: "2026.12.17" })).toThrow(/currentVersion/);
+  });
+
+  it("leaves a server without the option advertising the revision this package implements, to instructions too", async () => {
+    const { handler, specVersion } = endpoint({ instructions: ({ specVersion: v }: { specVersion?: string }) => `At ${v}.` });
+    const { SPEC_VERSION } = await import("../src/types.js");
+    const seen = await settingsOf(handler);
+    expect(seen.settings.specVersion).toBe(SPEC_VERSION);
+    expect(seen.instructions).toBe(`At ${SPEC_VERSION}.`);
+    expect(specVersion()).toBe(SPEC_VERSION);
+  });
+
+  it("uses the operator's read, so a revision still being published is not advertised", async () => {
+    const { handler, service, specVersion } = endpoint({
+      advertisePublishedRevision: { cacheMs: 0, read: async () => "2026.12.03" },
+    });
+    await service.publishChange(entry("2026.12.03") as never);
+    await service.publishChange(entry("2026.12.04", "First of two.") as never);
+    expect((await settingsOf(handler)).settings.specVersion).toBe("2026.12.03");
+    expect(specVersion()).toBe("2026.12.03");
+  });
+
+  it("does not hold a call up for long on a read that hangs", async () => {
+    const { handler } = endpoint({
+      advertisePublishedRevision: { cacheMs: 0, read: () => new Promise<string | null>(() => undefined) },
+    });
+    const started = Date.now();
+    expect((await settingsOf(handler)).settings.specVersion).toBeUndefined();
+    expect(Date.now() - started).toBeLessThan(5000);
+  }, 10_000);
+
+  it("shows no feed entry past the advertised revision, so a reader never gets part of a revision", async () => {
+    const { handler, service } = endpoint({
+      advertisePublishedRevision: { cacheMs: 0, read: async () => "2026.12.03" },
+    });
+    await service.publishChange(entry("2026.12.03") as never);
+    await service.publishChange(entry("2026.12.04", "First of two.") as never);
+    const page = (await (await post(handler, { jsonrpc: "2.0", id: 3, method: "changeRequests/changes", params: {} })).json()) as {
+      result: { currentVersion: string; changes: { version: string }[] };
+    };
+    expect(page.result.changes.map((c) => c.version)).toEqual(["2026.12.03"]);
+    expect(page.result.currentVersion).toBe("2026.12.03");
+  });
+
+  it("never names a revision still being published as currentVersion, and never one past the implemented revision", async () => {
+    const { service } = endpoint({ advertisePublishedRevision: true });
+    await service.publishChange(entry("2026.12.03") as never);
+    // No complete revision read yet: not the newest entry, which may be partial.
+    expect((await service.changes(null, {})).currentVersion).toBe("0.0.0");
+
+    const ahead = endpoint({ advertisePublishedRevision: { cacheMs: 0, read: async () => "2999.01.01" } });
+    expect((await settingsOf(ahead.handler)).settings.specVersion).toBeUndefined();
+  });
+});
+
+describe("advertisePublishedRevision under overlapping calls", () => {
+  it("uses an answer even when newer reads started before it came back", async () => {
+    const answers: ((v: string) => void)[] = [];
+    const { handler } = changeRequestsFetchHandler({
+      appName: "Maintainers",
+      extensionId: EXT,
+      getPrincipal: () => null,
+      anonymous: true,
+      legacyTools: false,
+      store: new MemoryStore(),
+      advertisePublishedRevision: { cacheMs: 60_000, read: () => new Promise<string>((done) => answers.push(done)) },
+    });
+    const init = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } } };
+    const first = post(handler, init);
+    const second = post(handler, init);
+    await new Promise((r) => setTimeout(r, 20));
+    // The second read answers first, then the first: the newer answer stays.
+    answers[1]!("2026.12.04");
+    answers[0]!("2026.12.03");
+    await Promise.all([first, second]);
+    const third = (await (await post(handler, init)).json()) as { result: { capabilities: { extensions: Record<string, { specVersion?: string }> } } };
+    expect(third.result.capabilities.extensions[EXT]!.specVersion).toBe("2026.12.04");
+    expect(answers).toHaveLength(2);
+  });
+});

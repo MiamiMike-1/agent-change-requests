@@ -561,6 +561,36 @@ describe("merging duplicates", () => {
     // A duplicate in a circle has no original to show, and its merge is not repeated forever.
     expect((await service.statusOf(ids[0]!)).original).toBeUndefined();
   });
+
+  it("lists duplicates of a chain longer than a read follows, and flattens the chain", async () => {
+    const { service, store } = makeService({ dailyCap: 0 });
+    const ids: string[] = [];
+    for (let i = 0; i < 1003; i += 1) ids.push((await service.submit(`user_${i % 7}`, request({ idempotencyKey: `long-${i}` }))).requestId);
+    // Written to the store directly, as two long chains merged at their ends would leave it.
+    for (let i = 0; i < 1002; i += 1) {
+      const r = (await store.get(ids[i]!))!;
+      await store.update({ ...r, status: "duplicate", duplicateOf: ids[i + 1]!, revision: r.revision + 1 }, r.revision);
+    }
+    const end = ids[1002]!;
+    await service.transition(end, { status: "shipped", resolution: { availability: "all" } });
+    // 1,002 and 1,001 links from the end: no original. 1,000 links: read as before.
+    expect((await service.statusOf(ids[0]!)).original).toBeUndefined();
+    expect((await service.statusOf(ids[2]!)).original?.status).toBe("shipped");
+    const before = await service.findBrokenMerges();
+    expect(before).toMatchObject({ circles: [], dangling: [] });
+    expect([...before.overLimit].sort()).toEqual([ids[0], ids[1]].sort());
+
+    expect(await service.flattenMerges()).toEqual({ flattened: 1001 });
+    expect((await service.findBrokenMerges()).overLimit).toEqual([]);
+    expect((await service.statusOf(ids[0]!)).original?.status).toBe("shipped");
+    expect((await store.get(ids[0]!))!.duplicateOf).toBe(end);
+    expect((await service.statusOf(end)).demand).toBe(7);
+    // The deepest duplicate can be confirmed now.
+    await service.list("user_0", {});
+    expect((await service.confirm("user_0", { requestId: ids[0]!, outcome: "pass" })).confirmation?.outcome).toBe("pass");
+    // Nothing left to do on a second run.
+    expect(await service.flattenMerges()).toEqual({ flattened: 0 });
+  }, 60_000);
 });
 
 describe("confirm", () => {

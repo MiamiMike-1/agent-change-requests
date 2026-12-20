@@ -159,7 +159,7 @@ export type Evidence = (typeof EVIDENCE)[number];
  * The revision of the Agent Change Requests draft this package implements (SEP section 1,
  * `specVersion`). Revisions are listed in spec-revisions.json at the repository root.
  */
-export const SPEC_VERSION = "2026.12.13";
+export const SPEC_VERSION = "2026.12.17.1";
 
 /**
  * True for a name that means the change requests extension: any <prefix>/change-requests,
@@ -246,8 +246,16 @@ export interface ChangeRequestRecord {
   approximate: Stage[];
   /** True while a status change has not been read by the submitter. */
   unread: boolean;
-  /** True once the submitter has read the request after it shipped. */
+  /**
+   * True once the submitter has read the request after it shipped. Also for a duplicate,
+   * once its submitter has read it after the request it was merged into shipped to everyone.
+   */
   pickedUp: boolean;
+  /**
+   * A duplicate only (0.32.0): when the request it was merged into went live, as read when
+   * pickedUp was set. The reminder to confirm counts its window from here.
+   */
+  originalLiveAt?: string;
   /** True once the submitter dismissed the reminder to confirm this request. */
   confirmReminderOff?: boolean;
   /** When a result last carried the reminder to confirm this request. */
@@ -263,6 +271,14 @@ export interface ChangeRequestRecord {
    * relay's ticket.
    */
   relayKey?: string;
+  /**
+   * Which relay worker is forwarding this request, and since when (0.32.0). Workers that
+   * share the store take it before they send, so only one sends at a time. It stays, with
+   * an old time, after a forward whose outcome is unknown, so the next try can ask the sink
+   * whether the place already has the request. Removed once the link is recorded. Never
+   * returned to a caller.
+   */
+  relayClaim?: { id: string; at: string };
   /**
    * The label a relaying server sent with this request, when it sent one (SEP section 3).
    * Unverified. For the maintainers' own view: never returned to callers, never in the scorecard.

@@ -109,6 +109,12 @@ export interface ServiceOptions {
   feed?: ChangeFeedStore;
   /** Set false to turn the changes feed off even when the store supports it. */
   changes?: boolean;
+  /**
+   * The newest version the changes feed may show. Entries past it are hidden from every
+   * caller, and all are while it returns null. A maintainers' endpoint uses it so that a
+   * revision still being published is not shown in part (SEP section 1).
+   */
+  feedCeiling?: () => string | null;
   /** The server's current version, returned by changes(). Default: the newest version in the feed. */
   currentVersion?: string | (() => string);
   /** Orders versions for sinceVersion. Default: semantic versions. */
@@ -238,6 +244,9 @@ export class ChangeRequestService {
   private readonly feed: ChangeFeedStore | undefined;
   private readonly anonymousDailyCap: number;
   private readonly currentVersionOption: ServiceOptions["currentVersion"];
+  private readonly feedCeiling: ServiceOptions["feedCeiling"];
+  /** For a view made by withFeedCeiling, the service it reads through. */
+  readonly viewOf?: ChangeRequestService;
   private readonly compare: CompareVersions;
   private readonly dailyCap: number;
   private readonly isShared: (principal: string) => boolean;
@@ -263,6 +272,7 @@ export class ChangeRequestService {
       if (feed) this.feed = feed;
     }
     this.currentVersionOption = options.currentVersion;
+    this.feedCeiling = options.feedCeiling;
     this.compare = options.compareVersions ?? defaultCompareVersions;
     this.isShared = options.isSharedCredential ?? (() => false);
     const isOperator = options.isOperatorPrincipal;
@@ -436,7 +446,7 @@ export class ChangeRequestService {
     const who = this.requireInbox(principal);
     const record = await this.ownRecord(who, requestId);
     const links = await this.readLinks([record]);
-    if (markSeen) await this.markSeen([record]);
+    if (markSeen) await this.markSeen([record], links.survivor);
     return this.buildStatus(record, { submitted: true }, links.demand.get(record.requestId) ?? 1, links.original.get(record.requestId));
   }
 
@@ -452,7 +462,7 @@ export class ChangeRequestService {
     }
     const page = await this.store.list(who, validateListQuery(query));
     const links = await this.readLinks(page.items);
-    if (markSeen) await this.markSeen(page.items);
+    if (markSeen) await this.markSeen(page.items, links.survivor);
     const result: Page<StatusObject> = {
       items: page.items.map((r) => this.buildStatus(r, {}, links.demand.get(r.requestId) ?? 1, links.original.get(r.requestId))),
     };
@@ -567,7 +577,7 @@ export class ChangeRequestService {
     if (!this.feed || !this.hasInbox(principal)) return 0;
     const reader = await this.feed.getReader(principal);
     if (!reader) {
-      const newest = (await this.feed.listChanges())[0]?.seq ?? 0;
+      const newest = this.firstContactSeq(await this.feed.listChanges(), principal);
       await this.advanceReader(principal, newest);
       return 0;
     }
@@ -608,10 +618,14 @@ export class ChangeRequestService {
     const due: ChangeRequestRecord[] = [];
     let cursor: string | undefined;
     do {
-      const page = await this.store.list(principal, { status: ["shipped"], limit: 100, order: "created", ...(cursor ? { cursor } : {}) });
+      // A duplicate whose original shipped to everyone is checked and confirmed like a
+      // shipped request (SEP section 11), so it is reminded like one. It is picked up only
+      // once its requester has read it after that shipment (see markSeen).
+      const page = await this.store.list(principal, { status: ["shipped", "duplicate"], limit: 100, order: "created", ...(cursor ? { cursor } : {}) });
       for (const r of page.items) {
         if (!r.pickedUp || r.unread || r.confirmReminderOff || r.confirmations.length > 0) continue;
-        const live = Date.parse(r.stages.live ?? r.stages.published ?? r.updatedAt);
+        if (r.status === "duplicate" && !r.originalLiveAt) continue;
+        const live = Date.parse(r.status === "duplicate" ? r.originalLiveAt! : r.stages.live ?? r.stages.published ?? r.updatedAt);
         if (Number.isNaN(live) || live < cutoff) continue;
         due.push(r);
       }
@@ -671,7 +685,7 @@ export class ChangeRequestService {
     const who = this.requireInbox(principal);
     const existing = await this.feed.getReader(who);
     // First contact: everything already published counts as read, as in pendingChanges.
-    const start = existing?.seenSeq ?? (await this.feed.listChanges())[0]?.seq ?? 0;
+    const start = existing?.seenSeq ?? this.firstContactSeq(await this.feed.listChanges(), who);
     if (this.feed.setReaderMuted) {
       // Writes only the switch, so a feed read running at the same time keeps its place.
       await this.feed.setReaderMuted(who, !enabled, start);
@@ -706,6 +720,45 @@ export class ChangeRequestService {
    * top, or the last page of a run of pages that started at the top with the same query,
    * marks what it covered. Entries that never count toward the notice do not hold it back.
    */
+  /**
+   * The newest version on the changes feed that every caller can see, up to `upTo` when
+   * given (compared with `compareVersions`) and passing `accept` when given, or null when
+   * there is none or no feed. A
+   * maintainers' endpoint advertises this as its revision (SEP section 1), so a caller is
+   * never told of a revision whose entries it cannot read yet.
+   */
+  async publishedRevision(upTo?: string, accept?: (version: string) => boolean): Promise<string | null> {
+    if (!this.feed) return null;
+    const all = await this.feed.listChanges();
+    let newest: string | null = null;
+    for (const c of all) {
+      if (!this.availableTo(c, null)) continue;
+      if (accept && !accept(c.version)) continue;
+      if (upTo !== undefined && this.compare(c.version, upTo) > 0) continue;
+      if (newest === null || this.compare(c.version, newest) > 0) newest = c.version;
+    }
+    return newest;
+  }
+
+  /**
+   * A view of this service, sharing its store, feed and listeners, that reads the changes
+   * feed under a fixed ceiling instead of the feedCeiling option, so one request's page,
+   * notice counts and reader place all follow the revision that request advertised. With
+   * no feedCeiling option, this service itself. Only for a ChangeRequestService itself:
+   * a subclass, whose own private (#) fields a view cannot reach, is refused.
+   */
+  withFeedCeiling(ceiling: string | null): ChangeRequestService {
+    if (!this.feedCeiling) return this;
+    const root = this.viewOf ?? this;
+    if (Object.getPrototypeOf(root) !== ChangeRequestService.prototype) {
+      throw new Error("withFeedCeiling works on a ChangeRequestService itself, not on a subclass.");
+    }
+    const view = Object.create(root) as ChangeRequestService;
+    Object.defineProperty(view, "feedCeiling", { value: () => ceiling });
+    Object.defineProperty(view, "viewOf", { value: root });
+    return view;
+  }
+
   async changes(principal: string | null | undefined, asked: ChangesQuery = {}): Promise<ChangesPage> {
     if (!this.feed) throw new ChangeRequestError("invalid_params", "This server has no changes feed.");
     if (asked.cursor !== undefined && typeof asked.cursor !== "string") {
@@ -737,8 +790,35 @@ export class ChangeRequestService {
     }
     // Shared credentials and anonymous callers see only what everyone sees.
     const who = this.hasInbox(principal) ? principal : null;
+    // Read before the feed, so a ceiling that moves while the feed is read is not used.
+    const liveCeiling = this.feedCeiling ? this.feedCeiling() : undefined;
     const all = await this.feed.listChanges();
-    const visible = all.filter((c) => this.visibleTo(c, who));
+    // The feed ceiling the run began with, kept in its cursor, so a ceiling raised between
+    // pages neither shifts the run's pages nor marks an entry read that it never returned.
+    // The cursor is not authenticated, so its ceiling can only lower the live one, never
+    // raise it. A ceiling now lower than the run's (another instance, or a ceiling taken
+    // back) would shrink the list the cursor's offset counts in and skip entries, so such
+    // a cursor is refused and the caller starts again.
+    const carried = cursor?.ceiling;
+    if (
+      liveCeiling !== undefined &&
+      carried !== undefined &&
+      (liveCeiling === null ? carried !== null : carried !== null && this.compare(carried, liveCeiling) > 0)
+    ) {
+      throw new ChangeRequestError(
+        "invalid_params",
+        "The feed this cursor was paging through has changed. Start again without a cursor.",
+      );
+    }
+    const runCeiling: string | null | undefined =
+      liveCeiling === undefined || carried === undefined || liveCeiling === null
+        ? liveCeiling
+        : carried === null || this.compare(carried, liveCeiling) < 0
+          ? carried
+          : liveCeiling;
+    const hiddenInRun = (c: ChangeRecord) =>
+      runCeiling !== undefined && (runCeiling === null || this.compare(c.version, runCeiling) > 0);
+    const visible = all.filter((c) => !hiddenInRun(c) && this.availableTo(c, who));
     const sinceMs = query.since !== undefined ? Date.parse(query.since) : undefined;
     const matching = visible
       .filter((c) => query.sinceVersion === undefined || this.compare(c.version, query.sinceVersion) > 0)
@@ -772,13 +852,13 @@ export class ChangeRequestService {
     };
     const more = offset + limit < inRun.length;
     if (more) {
-      page.nextCursor = encodeFeedCursor({ offset: offset + limit, top: runTop, key: runKey, sinceVersion: query.sinceVersion, since: query.since, limit });
+      page.nextCursor = encodeFeedCursor({ offset: offset + limit, top: runTop, key: runKey, sinceVersion: query.sinceVersion, since: query.since, limit, ...(runCeiling !== undefined ? { ceiling: runCeiling } : {}) });
     }
 
     if (who) {
       const existing = await this.feed.getReader(who);
       // First contact: everything already published counts as read, as in pendingChanges.
-      const start = existing?.seenSeq ?? all[0]?.seq ?? 0;
+      const start = existing?.seenSeq ?? this.firstContactSeq(all, who, hiddenInRun);
       // Returned to this caller: this page, or, on the last page of a run that began at
       // the top, every entry the run held.
       const wholeRun = !more && (offset === 0 || top !== undefined);
@@ -789,7 +869,10 @@ export class ChangeRequestService {
       for (const c of [...all].sort((a, b) => a.seq - b.seq)) {
         if (c.seq <= start) continue;
         if (c.seq > runTop) break;
-        if (this.visibleTo(c, who) && countsForNotice(c) && !given.has(c.seq)) break;
+        if (!hiddenInRun(c) && this.availableTo(c, who) && countsForNotice(c) && !given.has(c.seq)) break;
+        // An entry hidden only by the feed ceiling is not read yet: it is shown later.
+        // One only another principal could see never stops this caller's place.
+        if (hiddenInRun(c) && this.availableTo(c, who) && countsForNotice(c)) break;
         seen = c.seq;
       }
       if (!existing || seen > start) await this.advanceReader(who, seen);
@@ -984,6 +1067,79 @@ export class ChangeRequestService {
     }
     return this.mutate(requestId, (r) => {
       r.upstream = { ...link };
+      delete r.relayClaim;
+    });
+  }
+
+  /**
+   * Takes the request for one relay worker (claimId) before it forwards, as one guarded
+   * write, so workers sharing the store never send the same request at once. "claimed"
+   * comes with the relay key (see relayKeyFor) and with retry: true when an earlier
+   * forward left its claim behind, which means the place may already have the request.
+   * "held": another worker took it less than leaseMs ago. "linked": already forwarded.
+   */
+  async claimRelay(
+    requestId: string,
+    claimId: string,
+    leaseMs: number,
+  ): Promise<{ outcome: "claimed"; key: string; retry: boolean } | { outcome: "held" } | { outcome: "linked"; link: UpstreamLink }> {
+    if (typeof claimId !== "string" || claimId.length === 0) throw new ChangeRequestError("invalid_params", "A relay claim needs an id.");
+    type Claimed = { outcome: "claimed"; key: string; retry: boolean } | { outcome: "held" } | { outcome: "linked"; link: UpstreamLink };
+    const decide = (r: ChangeRequestRecord, now: Date): Claimed | undefined => {
+      if (r.upstream) return { outcome: "linked", link: r.upstream };
+      const held = r.relayClaim;
+      const age = held ? now.getTime() - Date.parse(held.at) : Number.NaN;
+      // A claim dated a little ahead of this clock (another worker's clock runs fast) still
+      // holds; one dated further ahead than a claim lasts is not waited for.
+      if (held && held.id !== claimId && !Number.isNaN(age) && age < leaseMs && age > -leaseMs) return { outcome: "held" };
+      return undefined;
+    };
+    let result: Claimed | undefined;
+    // Nothing to write for a request already linked or held.
+    const stored = typeof requestId === "string" ? await this.store.get(requestId) : null;
+    if (!stored) throw new ChangeRequestError("not_found", "No such request.");
+    result = decide(stored, this.now());
+    if (result) return result;
+    await this.mutate(requestId, (r) => {
+      const now = this.now();
+      result = decide(r, now);
+      if (result) return;
+      const retry = r.relayClaim !== undefined;
+      r.relayKey ??= `relay:${randomBytes(32).toString("hex")}`;
+      r.relayClaim = { id: claimId, at: now.toISOString() };
+      result = { outcome: "claimed", key: r.relayKey, retry };
+    });
+    return result!;
+  }
+
+  /**
+   * Records where a relay forwarded a request, unless a link is already there: a forward
+   * that outlived its claim may find that another worker filed the request meanwhile, and
+   * the link in the record is the one being followed. Returns the link the record holds.
+   */
+  async linkRelay(requestId: string, link: UpstreamLink): Promise<UpstreamLink> {
+    if (typeof link?.ref !== "string" || link.ref.length === 0) {
+      throw new ChangeRequestError("invalid_params", "An upstream link needs a ref.");
+    }
+    const record = await this.mutate(requestId, (r) => {
+      r.upstream ??= { ...link };
+      delete r.relayClaim;
+    });
+    return record.upstream!;
+  }
+
+  /**
+   * Gives up a relay claim this worker holds, after a forward that did not happen. With
+   * unknown, an earlier forward's outcome is still not known: the claim stays as a trace,
+   * dated so any worker may take it at once, and the next claim says retry.
+   */
+  async releaseRelay(requestId: string, claimId: string, options: { unknown?: boolean } = {}): Promise<void> {
+    const stored = typeof requestId === "string" ? await this.store.get(requestId) : null;
+    if (!stored || stored.relayClaim?.id !== claimId) return;
+    await this.mutate(requestId, (r) => {
+      if (r.relayClaim?.id !== claimId) return;
+      if (options.unknown) r.relayClaim = { id: claimId, at: new Date(0).toISOString() };
+      else delete r.relayClaim;
     });
   }
 
@@ -1077,6 +1233,35 @@ export class ChangeRequestService {
   }
 
   private visibleTo(change: ChangeRecord, principal: string | null): boolean {
+    if (this.pastCeiling(change)) return false;
+    return this.availableTo(change, principal);
+  }
+
+  /**
+   * Where a new reader starts: after every entry already published, except entries past
+   * the feed ceiling, which stay unread until they are shown (listChanges is newest first).
+   */
+  private firstContactSeq(
+    all: ChangeRecord[],
+    who: string | null,
+    pastCeiling: (c: ChangeRecord) => boolean = (c) => this.pastCeiling(c),
+  ): number {
+    const newest = all.reduce((m, c) => Math.max(m, c.seq), 0);
+    if (!this.feedCeiling) return newest;
+    // Stops before the first entry past the ceiling that this caller may see, whatever
+    // comes after it. One only another principal could see holds nobody back.
+    const firstHidden = all.reduce((m, c) => (pastCeiling(c) && this.availableTo(c, who) ? Math.min(m, c.seq) : m), Infinity);
+    return Math.min(newest, firstHidden - 1);
+  }
+
+  /** True for an entry the feed ceiling hides from everyone for now. */
+  private pastCeiling(change: ChangeRecord): boolean {
+    if (!this.feedCeiling) return false;
+    const ceiling = this.feedCeiling();
+    return ceiling === null || this.compare(change.version, ceiling) > 0;
+  }
+
+  private availableTo(change: ChangeRecord, principal: string | null): boolean {
     if (change.availability === "all") return true;
     return principal !== null && (change.releasedTo ?? []).includes(principal);
   }
@@ -1379,23 +1564,16 @@ export class ChangeRequestService {
   }
 
   /**
-   * Merges left broken by versions before 0.26.0, for the operator to repair by hand:
-   * duplicates whose chain comes back to itself (circles, listed once each), and the other
-   * duplicates whose chain ends nowhere, at a request that does not exist or in one of
-   * those circles. None of them has an original to show. Pages through every request.
+   * Merges an operator should look at. Left broken by versions before 0.26.0, to repair by
+   * hand: duplicates whose chain comes back to itself (circles, listed once each), and the
+   * other duplicates whose chain ends nowhere, at a request that does not exist or in one
+   * of those circles (dangling). None of them has an original to show. And overLimit:
+   * duplicates of a sound chain that is longer than a status read follows (1,000 links),
+   * so they show no original either, and cannot be confirmed, though the request at the
+   * end counts their demand. flattenMerges() repairs those. Pages through every request.
    */
-  async findBrokenMerges(): Promise<{ circles: string[][]; dangling: string[] }> {
-    const next = new Map<string, string | undefined>();
-    const exists = new Set<string>();
-    let cursor: string | undefined;
-    do {
-      const page = await this.store.list(null, { order: "created", limit: MAX_PAGE_SIZE, ...(cursor ? { cursor } : {}) });
-      for (const r of page.items) {
-        exists.add(r.requestId);
-        if (r.status === "duplicate") next.set(r.requestId, r.duplicateOf);
-      }
-      cursor = page.nextCursor;
-    } while (cursor);
+  async findBrokenMerges(): Promise<{ circles: string[][]; dangling: string[]; overLimit: string[] }> {
+    const { next, exists } = await this.readMergeLinks();
     const circles: string[][] = [];
     const dangling: string[] = [];
     const inCircle = new Set<string>();
@@ -1419,7 +1597,60 @@ export class ChangeRequestService {
         dangling.push(start);
       }
     }
-    return { circles, dangling };
+    const ends = chainEnds(next, exists);
+    const overLimit = [...ends].filter(([, end]) => end.links > MAX_CHAIN).map(([id]) => id);
+    return { circles, dangling, overLimit };
+  }
+
+  /**
+   * Points every duplicate that was merged into another duplicate straight at the request
+   * at the end of its chain, so no chain is longer than one link and every duplicate reads
+   * its original again. Run it when findBrokenMerges() lists overLimit. Circles and
+   * dangling chains are left as they are. The request at the end keeps its demand; a
+   * duplicate in the middle of a chain no longer counts the ones that were merged into it.
+   * Raises no update and changes no status. Safe to run again: each duplicate is rewritten
+   * only if its link is still the one read. Run it at a quiet time: an original that ships
+   * or is declined while its chain is being rewritten can miss raising the update for a
+   * duplicate being moved, which then reads the right outcome with no notice. Pages through
+   * every request. Returns how many it rewrote.
+   */
+  async flattenMerges(): Promise<{ flattened: number }> {
+    const { next, exists } = await this.readMergeLinks();
+    let flattened = 0;
+    for (const [id, end] of chainEnds(next, exists)) {
+      const parent = next.get(id);
+      if (end.links < 2 || parent === undefined) continue;
+      let wrote = false;
+      try {
+        await this.mutate(id, (r) => {
+          wrote = false;
+          if (r.status !== "duplicate" || r.duplicateOf !== parent) return;
+          r.duplicateOf = end.id;
+          wrote = true;
+        });
+      } catch (error) {
+        // A request removed meanwhile is nothing to flatten.
+        if (!(error instanceof ChangeRequestError)) throw error;
+      }
+      if (wrote) flattened += 1;
+    }
+    return { flattened };
+  }
+
+  /** Every duplicate's link, and every request id, read in pages. */
+  private async readMergeLinks(): Promise<{ next: Map<string, string | undefined>; exists: Set<string> }> {
+    const next = new Map<string, string | undefined>();
+    const exists = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const page = await this.store.list(null, { order: "created", limit: MAX_PAGE_SIZE, ...(cursor ? { cursor } : {}) });
+      for (const r of page.items) {
+        exists.add(r.requestId);
+        if (r.status === "duplicate") next.set(r.requestId, r.duplicateOf);
+      }
+      cursor = page.nextCursor;
+    } while (cursor);
+    return { next, exists };
   }
 
   /**
@@ -1427,12 +1658,21 @@ export class ChangeRequestService {
    * request changed meanwhile (merged, say), the caller gets what it was shown, and the
    * newer update stays for its next read.
    */
-  private async markSeen(records: ChangeRequestRecord[]): Promise<void> {
+  private async markSeen(records: ChangeRequestRecord[], survivors?: Map<string, ChangeRequestRecord>): Promise<void> {
     for (const seen of records) {
-      if (!seen.unread && !(seen.status === "shipped" && !seen.pickedUp)) continue;
+      // What the requester can now check: its own shipped request, or a duplicate of one
+      // that shipped to everyone (a fix only the original's requester gets is not).
+      // A duplicate of the principal's own request is checked on that request, once.
+      const end = seen.status === "duplicate" ? survivors?.get(seen.requestId) : undefined;
+      const original = end && end.principal !== seen.principal ? end : undefined;
+      const checkable = seen.status === "shipped" || (original !== undefined && shippedToAll(original));
+      if (!seen.unread && !(checkable && !seen.pickedUp)) continue;
       const fresh = structuredClone(seen);
       fresh.unread = false;
-      if (fresh.status === "shipped") fresh.pickedUp = true;
+      if (checkable) {
+        fresh.pickedUp = true;
+        if (original) fresh.originalLiveAt = original.stages.live ?? original.stages.published ?? original.updatedAt;
+      }
       fresh.revision = seen.revision + 1;
       if (await this.store.update(fresh, seen.revision)) Object.assign(seen, fresh);
     }
@@ -1462,22 +1702,29 @@ export class ChangeRequestService {
    * demand and, for a duplicate, its original's outcome. Done before an inbox read clears
    * any update, so a failed lookup leaves the update in place.
    */
-  private async readLinks(records: ChangeRequestRecord[]): Promise<{ demand: Map<string, number>; original: Map<string, OriginalOutcome> }> {
+  private async readLinks(
+    records: ChangeRequestRecord[],
+  ): Promise<{ demand: Map<string, number>; original: Map<string, OriginalOutcome>; survivor: Map<string, ChangeRequestRecord> }> {
     const merged = await this.mergedInto(records.map((r) => r.requestId));
     const survivors = new Map<string, ChangeRequestRecord | null>();
     const demand = new Map<string, number>();
     const original = new Map<string, OriginalOutcome>();
+    // The request at the end of each duplicate's chain, by the duplicate's id.
+    const survivor = new Map<string, ChangeRequestRecord>();
     for (const record of records) {
       demand.set(record.requestId, new Set([record.principal, ...(merged.get(record.requestId) ?? []).map((l) => l.principal)]).size);
       if (record.status === "duplicate" && record.duplicateOf) {
         // A chain that loops (back through this record or not) ends nowhere, so one read
         // per survivor serves every duplicate on the page.
         if (!survivors.has(record.duplicateOf)) survivors.set(record.duplicateOf, await this.liveSurvivor(record.duplicateOf));
-        const survivor = survivors.get(record.duplicateOf);
-        if (survivor) original.set(record.requestId, outcomeOf(survivor));
+        const end = survivors.get(record.duplicateOf);
+        if (end) {
+          original.set(record.requestId, outcomeOf(end));
+          survivor.set(record.requestId, end);
+        }
       }
     }
-    return { demand, original };
+    return { demand, original, survivor };
   }
 
   private buildStatus(record: ChangeRequestRecord, options: { submitted?: boolean }, demand: number, original: OriginalOutcome | undefined): StatusObject {
@@ -1498,7 +1745,12 @@ export class ChangeRequestService {
     if (record.version) status.version = record.version;
     // While a shipped request waits for its requester's check, carry what the requester
     // asked for, so any later session of that principal can retry the call (SEP section 6).
-    if (options.submitted || (record.status === "shipped" && record.confirmations.length === 0)) {
+    // A duplicate whose original shipped to everyone waits for the same check.
+    const awaitsCheck =
+      record.confirmations.length === 0 &&
+      (record.status === "shipped" ||
+        (record.status === "duplicate" && original?.status === "shipped" && original.resolution?.availability !== "requester"));
+    if (options.submitted || awaitsCheck) {
       status.description = record.description;
       if (record.target) status.target = record.target;
       if (record.acceptanceTests) status.acceptanceTests = record.acceptanceTests;
@@ -1535,6 +1787,44 @@ export class ChangeRequestService {
   }
 }
 
+/**
+ * For each duplicate whose chain is sound (it ends at a request that exists and is not a
+ * duplicate): that request, and how many links away it is. Duplicates in or leading to a
+ * circle, or to a request that does not exist, are left out.
+ */
+function chainEnds(next: Map<string, string | undefined>, exists: Set<string>): Map<string, { id: string; links: number }> {
+  const ends = new Map<string, { id: string; links: number } | null>();
+  for (const start of next.keys()) {
+    if (ends.has(start)) continue;
+    const path: string[] = [];
+    const onPath = new Set<string>();
+    let id: string | undefined = start;
+    while (id !== undefined && next.has(id) && !ends.has(id) && !onPath.has(id)) {
+      onPath.add(id);
+      path.push(id);
+      id = next.get(id);
+    }
+    // Where the walk stopped: a chain already worked out, a request that is no duplicate, or nowhere.
+    let end: { id: string; links: number } | null = null;
+    if (id !== undefined && !onPath.has(id)) {
+      if (next.has(id)) end = ends.get(id) ?? null;
+      else if (exists.has(id)) end = { id, links: 0 };
+    }
+    for (let i = path.length - 1; i >= 0; i -= 1) {
+      end = end && { id: end.id, links: end.links + 1 };
+      ends.set(path[i]!, end);
+    }
+  }
+  const sound = new Map<string, { id: string; links: number }>();
+  for (const [id, end] of ends) if (end) sound.set(id, end);
+  return sound;
+}
+
+/** Whether a request shipped to every caller, so the requester of a duplicate of it can check the change. */
+function shippedToAll(record: ChangeRequestRecord): boolean {
+  return record.status === "shipped" && record.resolution?.availability !== "requester";
+}
+
 /** What a duplicate shows of the request it was merged into: its outcome, never its content. */
 function outcomeOf(record: ChangeRequestRecord): OriginalOutcome {
   const outcome: OriginalOutcome = { status: record.status, updatedAt: record.updatedAt };
@@ -1566,12 +1856,15 @@ interface FeedCursor {
   sinceVersion?: string | undefined;
   since?: string | undefined;
   limit: number;
+  /** The feed ceiling the run began with (null: everything hidden), when the server has one. */
+  ceiling?: string | null;
 }
 
 function encodeFeedCursor(c: FeedCursor): string {
   const body: Record<string, unknown> = { o: c.offset, t: c.top, k: c.key, l: c.limit };
   if (c.sinceVersion !== undefined) body.v = c.sinceVersion;
   if (c.since !== undefined) body.s = c.since;
+  if (c.ceiling !== undefined) body.c = c.ceiling;
   return Buffer.from(JSON.stringify(body), "utf8").toString("base64url");
 }
 
@@ -1582,6 +1875,7 @@ function decodeFeedCursor(cursor: string): FeedCursor | null {
     const count = (v: unknown) => typeof v === "number" && Number.isInteger(v) && v >= 0;
     const text = (v: unknown) => v === undefined || (typeof v === "string" && v !== "");
     if (!count(p.o) || !count(p.t) || !count(p.l) || typeof p.k !== "string" || !text(p.v) || !text(p.s)) return null;
+    if (p.c !== undefined && p.c !== null && (typeof p.c !== "string" || p.c === "")) return null;
     return {
       offset: p.o as number,
       top: p.t as number,
@@ -1589,6 +1883,7 @@ function decodeFeedCursor(cursor: string): FeedCursor | null {
       sinceVersion: p.v as string | undefined,
       since: p.s as string | undefined,
       limit: p.l as number,
+      ...(p.c !== undefined ? { ceiling: p.c as string | null } : {}),
     };
   } catch {
     return null;

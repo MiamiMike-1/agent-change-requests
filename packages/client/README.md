@@ -90,7 +90,7 @@ await changeRequests.confirm({ requestId, outcome: "pass", evidence: "observed",
 
 ## What's new: the changes feed
 
-When the server advertises `changes: true`, `ChangesFeed` reads every page of `changeRequests/changes` and surfaces the breaking and deprecated entries it has not recorded before. It reads the whole feed rather than from the last version it saw, because a deprecation can be published under an older version:
+When the server advertises `changes: true`, `ChangesFeed` reads every page of `changeRequests/changes` and surfaces the breaking and deprecated entries it has not recorded before. It reads the whole feed rather than from the last version it saw, because a deprecation can be published under an older version. A check stops when the server repeats a cursor, or after 100 pages, and returns what it read with `incomplete: true`:
 
 ```ts
 import { ChangesFeed, FileChangesLedger } from "@agent-change-requests/client";

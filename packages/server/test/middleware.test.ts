@@ -430,3 +430,23 @@ describe("status events through a wrapped service", () => {
     expect(events.map((e) => e.payload.title)).toEqual(["[redacted]"]);
   });
 });
+
+describe("specVersion option", () => {
+  it("leaves the field out, and never fails the call, when the function throws", async () => {
+    const { McpServer } = await import("@modelcontextprotocol/sdk/server/mcp.js");
+    const { installChangeRequests } = await import("../src/middleware.js");
+    const { MemoryStore } = await import("../src/store.js");
+    const server = new McpServer({ name: "t", version: "1.0.0" });
+    const installed = installChangeRequests(server, {
+      appName: "T",
+      extensionId: "com.example/change-requests",
+      getPrincipal: () => null,
+      store: new MemoryStore(),
+      onWarning: () => undefined,
+      specVersion: () => {
+        throw new Error("lookup failed");
+      },
+    });
+    expect(installed.settings.specVersion).toBeUndefined();
+  });
+});

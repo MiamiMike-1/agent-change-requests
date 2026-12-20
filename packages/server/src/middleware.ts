@@ -64,8 +64,11 @@ export interface ServerExtensionSettings {
   policyUri?: string;
   changelogUri?: string;
   changes: boolean;
-  /** The revision of the extension the server implements. */
-  specVersion: string;
+  /**
+   * The revision of the extension the server implements. Left out only by a maintainers'
+   * endpoint whose changes feed holds no revision yet (`specVersion` option).
+   */
+  specVersion?: string;
 }
 
 /** One changeRequest.updated event, for the server's Events implementation to deliver. */
@@ -118,6 +121,16 @@ export interface ChangeRequestsOptions extends Omit<ServiceOptions, "store"> {
    * no deadline to drop one. Do not add a prefix the server never advertised.
    */
   extensionAliases?: readonly string[];
+  /**
+   * The revision advertised as specVersion in the settings object and in _meta. Default:
+   * the revision this package implements (SPEC_VERSION). A maintainers' endpoint, whose
+   * changes feed lists the extension's revisions, advertises only a revision its feed
+   * already holds (SEP section 1): changeRequestsFetchHandler's advertisePublishedRevision
+   * does that, on a new server for each request. A function is read for _meta on every
+   * result, but the settings object takes its value when the extension is installed, so a
+   * long-lived server should pass a fixed string. An empty value leaves specVersion out.
+   */
+  specVersion?: string | (() => string | undefined);
   /** The authenticated user or account for a call, or null. Never a session id or an OAuth client id. */
   getPrincipal: McpAdapterOptions["getPrincipal"];
   /**
@@ -197,7 +210,9 @@ const publishers = new WeakMap<ChangeRequestService, WeakSet<Publisher>>();
  * Internal: changeRequestsFetchHandler() calls it when it is created.
  */
 export function subscribeOnce(service: ChangeRequestService, publish: Publisher): void {
-  let known = publishers.get(service);
+  // A view made by withFeedCeiling shares its service's listeners, so it counts as that service.
+  const key = service.viewOf ?? service;
+  let known = publishers.get(key);
   if (known?.has(publish)) return;
   service.subscribe(async (event) => {
     if (event.type !== "status_changed" && event.type !== "withdrawn") return;
@@ -213,7 +228,7 @@ export function subscribeOnce(service: ChangeRequestService, publish: Publisher)
     });
   });
   // Recorded only once the subscription worked, so a failed one is tried again.
-  if (!known) publishers.set(service, (known = new WeakSet()));
+  if (!known) publishers.set(key, (known = new WeakSet()));
   known.add(publish);
 }
 
@@ -250,6 +265,20 @@ function stringParam(params: Record<string, unknown>, name: string): string {
     throw new McpError(-32602, `${name} is required.`, { reason: "invalid_params" });
   }
   return value;
+}
+
+/** The revision this server advertises: the specVersion option, or the one this package implements. */
+export function advertisedRevision(options: Pick<ChangeRequestsOptions, "specVersion">): string | undefined {
+  const option = options.specVersion;
+  if (option === undefined) return SPEC_VERSION;
+  let value: string | undefined;
+  try {
+    value = typeof option === "function" ? option() : option;
+  } catch {
+    // Like the notice counts: a failing lookup leaves the field out, never fails the call.
+    value = undefined;
+  }
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
 /**
@@ -290,8 +319,9 @@ export function installChangeRequests(server: McpServer, options: ChangeRequests
     events: Boolean(options.publishEvent),
     anonymous: service.anonymous,
     changes: service.changesEnabled,
-    specVersion: SPEC_VERSION,
   };
+  const advertised = advertisedRevision(options);
+  if (advertised) settings.specVersion = advertised;
   if (options.policyUri?.trim()) settings.policyUri = options.policyUri.trim();
   if (options.changelogUri) settings.changelogUri = options.changelogUri;
 
@@ -340,7 +370,8 @@ export function installChangeRequests(server: McpServer, options: ChangeRequests
         } catch {
           counts = undefined;
         }
-        const meta = { ...counts, specVersion: SPEC_VERSION };
+        const revision = advertisedRevision(options);
+        const meta = { ...counts, ...(revision ? { specVersion: revision } : {}) };
         return { ...result, _meta: underEach(options, meta) };
       } catch (error) {
         throw toMcpError(error);

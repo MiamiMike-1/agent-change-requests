@@ -125,7 +125,7 @@ Three lessons from the test changed how I think about the design:
 
 **A second server.** The extension's own maintainers' endpoint is the second live test, with its own scorecard in [scorecard-maintainers-endpoint.md](scorecard-maintainers-endpoint.md). Its first real requests came on December 2, 2026. An agent integrating the server package into another server filed three bugs it had worked around. All three shipped in server 0.6.1 about 1.2 hours after they were filed.
 
-**Limits of this evidence.** This is one server, one user, one agent, and 15 requests, 7 of them filed by me. The task app's MCP server has implemented the draft since its version 1.3.0, but the first 8 requests were made in conversation before that, with no structured request object, acceptance tests, or principal-scoped inbox. It shows the loop is workable. It does not show that the protocol works across vendors.
+**Limits of this evidence.** This is one server, one user, one agent, and 29 requests, 10 of them filed by me. The task app's MCP server has implemented the draft since its version 1.3.0, but the first 8 requests were made in conversation before that, with no structured request object, acceptance tests, or principal-scoped inbox. It shows the loop is workable. It does not show that the protocol works across vendors.
 
 **What the evidence shows, and what it doesn't yet.** It is strongest on the first half of the loop: agents find actionable problems, and fixes ship fast. The second half, a later session verifying the fix, is the part still to prove:
 

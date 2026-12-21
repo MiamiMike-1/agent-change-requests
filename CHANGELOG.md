@@ -1,5 +1,11 @@
 # Changelog
 
+## Last-updated dates on the scorecards (December 21, 2026)
+
+Documentation only: no package release, no change to the SEP's protocol or to `SPEC_VERSION`.
+
+- The README and both scorecards open with two badges: when `main` last changed in this repository, and when the maintainers' endpoint was last updated. Both dates are in UTC and come from the endpoint's `GET /api/public/updated`, so nobody edits them. They say when the code last moved; the date on a scorecard's running numbers still says when its figures were taken.
+
 ## A field mapping to other agent-feedback formats (December 20, 2026)
 
 Documentation only: no package release, no change to the SEP's protocol or to `SPEC_VERSION`.

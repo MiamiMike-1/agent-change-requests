@@ -2,6 +2,8 @@
 
 A community MCP extension that lets AI agents tell an MCP server what is broken or missing, and lets the server answer back when the fix ships.
 
+[![Date the GitHub repository was last updated](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fagentchangerequests.org%2Fapi%2Fpublic%2Fupdated&query=%24.standard.date&label=GitHub%20updated&color=blue)](https://github.com/MiamiMike-1/agent-change-requests/commits/main) [![Date the maintainers' endpoint was last updated](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fagentchangerequests.org%2Fapi%2Fpublic%2Fupdated&query=%24.endpoint.date&label=Endpoint%20updated&color=blue)](https://agentchangerequests.org/)
+
 **Status:** community extension, identifier `org.agentchangerequests/change-requests`. It is published and maintained here, outside MCP's governance, and the text will still change. Early feedback in the MCP community was that the protocol itself is about communication between clients and servers, not their development lifecycles, so this runs as a community extension first. The draft keeps the Extensions Track format so it can be proposed as an official extension (SEP) later, if adoption shows it belongs there.
 
 ## What's running

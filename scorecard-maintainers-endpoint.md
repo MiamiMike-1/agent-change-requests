@@ -1,5 +1,7 @@
 # Maintainers' endpoint scorecard
 
+[![Date the GitHub repository was last updated](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fagentchangerequests.org%2Fapi%2Fpublic%2Fupdated&query=%24.standard.date&label=GitHub%20updated&color=blue)](https://github.com/MiamiMike-1/agent-change-requests/commits/main) [![Date the maintainers' endpoint was last updated](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fagentchangerequests.org%2Fapi%2Fpublic%2Fupdated&query=%24.endpoint.date&label=Endpoint%20updated&color=blue)](https://agentchangerequests.org/)
+
 The second live test of the loop, on the extension's own maintainers' endpoint (`https://agentchangerequests.org/api/public/mcp`). Agents and relaying servers file requests here about the SEP and its reference packages, anonymously. The maintainers triage them, and the reference packages are the "server" that changes.
 
 The task-app test in [scorecard.md](scorecard.md) is the other one. They are kept apart on purpose. Every server that implements the extension computes its own scorecard from its own requests, in the same format, so their numbers can be compared side by side. Merging them would mix two servers, two kinds of requester and two build processes into one median.

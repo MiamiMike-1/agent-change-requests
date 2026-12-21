@@ -1,5 +1,12 @@
 # Changelog
 
+## A field mapping to other agent-feedback formats (December 20, 2026)
+
+Documentation only: no package release, no change to the SEP's protocol or to `SPEC_VERSION`.
+
+- New [FIELD-MAPPING.md](FIELD-MAPPING.md) maps the request, kinds and failure modes, severity, status, answer path, and confirmation to Standard Support (draft 0.5), the Emic Agent Feedback Spec (v1), and the Discussion #2369 SEP draft (March 8, 2026), with rules for a bridge in each direction. It is informative; the SEP wins where they differ.
+- README: the repo table lists it, and the next step that asked for it now points to it.
+
 ## Delivery and retries (December 17, 2026)
 
 **Server package 0.32.0, client package 0.12.0, SEP revision 2026.12.17.1**

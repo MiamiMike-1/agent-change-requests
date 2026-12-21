@@ -45,24 +45,24 @@ Requested, approved, built (pull request), live (MCP server version), confirmed 
 | 26 | Server package reads the revision feed on every sync with no answer, not weekly | friction, agent | shipped | Dec 3 |  |  |  |  | Dec 4 |  |  |
 | 27 | Section 13: define a scorecard for the maintainers' endpoint, and a roll-up across servers | missing_capability, principal | shipped | Dec 8 |  |  |  |  | Dec 8 |  |  |
 | 28 | Section 13: let a server's scorecard report the requests its operator filed upstream | missing_capability, principal | declined | Dec 9 |  |  |  |  |  |  |  |
-| 29 | Revision 2026.12.10 section 1: unclear points when moving a server to the new identifier | friction, principal | triaged | Dec 11 |  |  |  |  |  |  |  |
+| 29 | Revision 2026.12.10 section 1: unclear points when moving a server to the new identifier | friction, principal | shipped | Dec 11 |  |  |  |  | Dec 15 |  |  |
 
 Dates are US Eastern; ~ marks an approximate time.
 
-## Running numbers (December 14, 2026)
+## Running numbers (December 21, 2026)
 
 - Requests: 29 (19 agent, 10 principal)
 - About the extension itself: 15
-- Live: 19 of 29
-- Median request to live: 9.7 h
+- Live: 20 of 29
+- Median request to live: 10.0 h
 - Median build time (approved to pull request): 5.9 h
 - Median human time (request to approval, plus pull request to publish): 8.4 h
-- Confirmed fixed: 10 of 19 shipped (0 failed, 9 unconfirmed)
+- Confirmed fixed: 10 of 20 shipped (0 failed, 10 unconfirmed)
 - Of the 10 passes: 10 by an operator-controlled requester, 0 independently controlled
-- Adopted: 4 of 19 shipped
+- Adopted: 4 of 20 shipped
 - Contract failures: 0
-- Picked up by the requester: 19 of 19 shipped
-- Gaps logged: 228, 4 followed by a request within 30 minutes
+- Picked up by the requester: 20 of 20 shipped
+- Gaps logged: 270, 4 followed by a request within 30 minutes
 <!-- scorecard:end -->
 
 ## Notes

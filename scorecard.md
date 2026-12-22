@@ -1,5 +1,7 @@
 # Task app agent change requests scorecard
 
+[![Date the GitHub repository was last updated](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fagentchangerequests.org%2Fapi%2Fpublic%2Fupdated&query=%24.standard.date&label=GitHub%20updated&color=blue)](https://github.com/MiamiMike-1/agent-change-requests/commits/main) [![Date the maintainers' endpoint was last updated](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fagentchangerequests.org%2Fapi%2Fpublic%2Fupdated&query=%24.endpoint.date&label=Endpoint%20updated&color=blue)](https://agentchangerequests.org/)
+
 A live test of the agent change request loop on my own task app, which has its own MCP server. The requester is a Claude agent that manages my task list through the app. The builder is Claude Code working in the app's repo. I approve each request and merge each change. Times are US Eastern. The test started November 21, 2026, and covers requests back to November 18.
 
 This is one of two live tests. The other, on the extension's own maintainers' endpoint, is in [scorecard-maintainers-endpoint.md](scorecard-maintainers-endpoint.md). Each server keeps its own scorecard in the same format, so the two can be compared but are not merged.

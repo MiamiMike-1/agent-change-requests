@@ -95,6 +95,66 @@ describe("the reminder to confirm (SEP section 7)", () => {
     expect((await service.notices("user_a")).unconfirmed).toBe(0);
   });
 
+  it("still goes out, once, for the rest when the oldest request is confirmed while calls are writing", async () => {
+    const count = 3;
+    for (let point = 1; point <= count; point += 1) {
+      for (const otherAt of [0, 1, 2, 3]) {
+        const { service, store, ids } = await severalShippedAndRead(count);
+        const update = store.update.bind(store);
+        let calls = 0;
+        let other = 0;
+        store.update = async (record, expected) => {
+          calls += 1;
+          const call = calls;
+          if (call === otherAt) other += (await service.notices("user_a")).unconfirmed;
+          if (call === point) {
+            const own = store.update;
+            store.update = update;
+            await service.confirm("user_a", { requestId: ids[0]!, outcome: "pass" });
+            store.update = own;
+          }
+          return update(record, expected);
+        };
+        const first = (await service.notices("user_a")).unconfirmed;
+        const counts = [first, other].filter((n) => n > 0);
+        // One result carried it: with all three before the confirmation, with two after.
+        expect(counts, `confirmed at write ${point}, second call at ${otherAt}`).toHaveLength(1);
+        expect([2, 3]).toContain(counts[0]);
+        if (otherAt === 0) expect(first).toBe(point === 1 ? 2 : 3);
+        expect((await service.notices("user_a")).unconfirmed).toBe(0);
+      }
+    }
+  });
+
+  it("does not come back when a write to another of the requests got in the way", async () => {
+    const { service, store, ids, advance } = await severalShippedAndRead(3);
+    const update = store.update.bind(store);
+    let calls = 0;
+    store.update = async (record, expected) => {
+      calls += 1;
+      if (calls === 2) {
+        const other = (await store.get(ids[1]!))!;
+        await update({ ...other, revision: other.revision + 1 }, other.revision);
+      }
+      return update(record, expected);
+    };
+    expect((await service.notices("user_a")).unconfirmed).toBe(3);
+    advance(3_600_000);
+    expect((await service.notices("user_a")).unconfirmed).toBe(0);
+  });
+
+  it("counts a request that became due while a reminder was going out a minute later", async () => {
+    const { service, advance } = await severalShippedAndRead(1);
+    expect((await service.notices("user_a")).unconfirmed).toBe(1);
+    const { requestId } = await service.submit("user_a", request({ title: "Next", idempotencyKey: "next" }));
+    await service.transition(requestId, { status: "shipped", resolution: shippedResolution });
+    await service.list("user_a", {});
+    advance(59_000);
+    expect((await service.notices("user_a")).unconfirmed).toBe(0);
+    advance(1_000);
+    expect((await service.notices("user_a")).unconfirmed).toBe(2);
+  });
+
   it("waits for a later call when the store cannot record it, and never fails the call", async () => {
     const { service, store } = await shippedAndRead();
     await service.list("user_a", {});

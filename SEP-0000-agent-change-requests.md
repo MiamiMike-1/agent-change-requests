@@ -361,7 +361,7 @@ Status events are optional. A server that leaves `events` off, for example becau
 
 ### 10. Errors
 
-Servers report failures as JSON-RPC errors with code `-32602` for invalid parameters, and with `data.reason` set to one of `kind_unsupported`, `tests_unsupported`, `not_shipped`, `rate_limited`, `not_found`, or `terminal_status`. A `rate_limited` error SHOULD include `data.retryAfterMs`.
+Servers report failures as JSON-RPC errors with code `-32602` for invalid parameters, and with `data.reason` set to one of `invalid_params` (a parameter that is malformed or not accepted, when no other reason fits), `kind_unsupported`, `tests_unsupported`, `not_shipped`, `rate_limited`, `not_found`, or `terminal_status`. A `rate_limited` error SHOULD include `data.retryAfterMs`.
 
 ### 11. Confirmation
 

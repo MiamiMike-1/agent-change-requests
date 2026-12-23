@@ -224,7 +224,7 @@ export interface ChangesCheck {
   currentVersion: string;
   /** Every entry in the feed, newest first (before 0.9.0: only those after the last version seen). After a restart, what the second read returned, with what only the first returned when the second did not finish. */
   changes: ChangeEntry[];
-  /** Of those, the breaking and deprecated entries that affect this client's targets and were not recorded before. */
+  /** The breaking and deprecated entries among them that affect this client's targets and were not recorded before. After a restart, those of both reads. */
   notable: ChangeEntry[];
   /** Set when the ledger could not record this check; the next check reads the feed again and reports the same entries, onChange included. */
   notRecorded?: Error;
@@ -375,17 +375,15 @@ export class ChangesFeed {
     let pages = 0;
     // What the read before a restart returned. undefined until the check has restarted.
     let earlier: ChangeEntry[] | undefined;
-    // Newest first, as the feed lists them. After a restart, entries the second read has not
-    // returned come first: a feed that hides entries hides its newest.
-    const inFeedOrder = (list: ChangeEntry[]): ChangeEntry[] => {
-      if (!earlier) return list;
-      const at = new Map(changes.map((e, i) => [key(e), i]));
-      return [...list].sort((a, b) => (at.get(key(a)) ?? -1) - (at.get(key(b)) ?? -1));
-    };
+    // Pages arrive newest first. After a restart the second read's pages overlap the first's,
+    // so the entries are ordered by publication time, as mergeChangesLedgers orders them.
+    const newestFirst = (list: ChangeEntry[]): ChangeEntry[] =>
+      earlier ? [...list].sort((a, b) => (time(a) === time(b) ? 0 : time(b) > time(a) ? 1 : -1)) : list;
     // For a second read that did not finish: what the first returned and it did not get to.
     const keepEarlier = (): void => {
-      const reread = new Set(changes.map(key));
-      changes.push(...(earlier ?? []).filter((e) => !reread.has(key(e))));
+      const whole = (e: ChangeEntry) => JSON.stringify(canonical(e));
+      const reread = new Set(changes.map(whole));
+      changes.push(...(earlier ?? []).filter((e) => !reread.has(whole(e))));
     };
     do {
       // Consent withdrawn while a notice-started read runs: read and announce no more.
@@ -437,7 +435,7 @@ export class ChangesFeed {
           // Newest first, as the feed lists them: this page goes after the earlier pages.
           const recordedThisCheck = after.notices.filter((n) => notable.some((e) => key(e) === key(n))).length;
           after.notices = [
-            ...inFeedOrder([...after.notices.slice(0, recordedThisCheck), ...fresh]),
+            ...newestFirst([...after.notices.slice(0, recordedThisCheck), ...fresh]),
             ...after.notices.slice(recordedThisCheck),
           ];
           if (last && currentVersion) after.lastVersion = currentVersion;
@@ -446,7 +444,7 @@ export class ChangesFeed {
           recordError ??= error;
         }
       }
-      notable.splice(0, notable.length, ...inFeedOrder([...notable, ...fresh]));
+      notable.splice(0, notable.length, ...newestFirst([...notable, ...fresh]));
       // Every entry is announced even if a callback for another one fails.
       // A page already read is announced in full, even if consent is withdrawn meanwhile:
       // the server counts it as read, and announcing it sends nothing. The check stops

@@ -4,7 +4,7 @@
     {
       "version": "2026.12.23",
       "type": "changed",
-      "summary": "Revisions (Section 1): a maintainers' endpoint's feed MUST (was SHOULD) show none of a revision's entries while they are being published, and the endpoint advertises the newest revision through which its feed is complete, every earlier one included. Changes feed (Section 12): a server that cannot continue a run of pages SHOULD refuse its cursor with invalid_params, and the client SHOULD read again from the first page, once. No method or field changes.",
+      "summary": "Revisions (Section 1): a maintainers' endpoint's feed MUST (was SHOULD) show none of a revision's entries while they are being published, and it advertises the newest revision through which its feed is complete, every earlier one included. Changes feed (Section 12): a server that cannot continue a run of pages SHOULD refuse its cursor with invalid_params, and the client SHOULD read again from the first page, once. Section 10 lists invalid_params. No method or field changes.",
       "changed": [
         {
           "type": "extension",

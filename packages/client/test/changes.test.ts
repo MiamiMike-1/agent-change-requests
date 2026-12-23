@@ -188,7 +188,8 @@ describe("ChangesFeed.check() bounds", () => {
 });
 
 describe("ChangesFeed.check() when the server refuses a cursor", () => {
-  const entry = (summary: string) => ({ version: "1.0.0", publishedAt: "2026-01-01T00:00:00Z", type: "deprecated" as const, breaking: false, summary });
+  // Published in the order of their letters.
+  const entry = (summary: string) => ({ version: "1.0.0", publishedAt: `2026-01-0${summary.charCodeAt(0) - 96}T0${summary[1] ?? 0}:00:00Z`, type: "deprecated" as const, breaking: false, summary });
   const page = (names: string[], nextCursor?: string) => ({ currentVersion: "1.0.0", changes: names.map(entry), ...(nextCursor ? { nextCursor } : {}) });
   const refused = (reason = "invalid_params") => new McpError(-32602, "The feed has changed. Start again without a cursor.", { reason });
   const names = (list: ChangeEntry[]) => list.map((e) => e.summary);
@@ -228,12 +229,22 @@ describe("ChangesFeed.check() when the server refuses a cursor", () => {
   });
 
   it("fails after a second refusal, with everything it read and announced", async () => {
-    const { feed, seen, asked } = await scripted([page(["b"], "c1"), page(["a"], "c2"), refused(), page(["c", "b"], "d1"), refused()]);
+    const { feed, seen, asked, ledger } = await scripted([page(["b"], "c1"), page(["a"], "c2"), refused(), page(["c", "b"], "d1"), refused()]);
     const error = (await feed.check().catch((e: unknown) => e)) as ChangesCheckError;
     expect(error).toBeInstanceOf(ChangesCheckError);
     expect(asked).toHaveLength(5);
     expect(names(error.partial.changes)).toEqual(["c", "b", "a"]);
+    expect(names(error.partial.notable)).toEqual(["c", "b", "a"]);
+    expect(names(ledger.load().notices)).toEqual(["c", "b", "a"]);
     expect(names(seen)).toEqual(["b", "a", "c"]);
+  });
+
+  it("keeps two entries that differ only in the requests they name when the second read fails", async () => {
+    const [one, two] = ["cr_1", "cr_2"].map((id) => ({ ...entry("a"), changeRequestIds: [id] }));
+    const both = { currentVersion: "1.0.0", changes: [one!, two!], nextCursor: "c1" };
+    const { feed } = await scripted([both, refused(), { ...both, changes: [one!] }, refused()]);
+    const error = (await feed.check().catch((e: unknown) => e)) as ChangesCheckError;
+    expect(error.partial.changes.map((e) => e.changeRequestIds)).toEqual([["cr_1"], ["cr_2"]]);
   });
 
   it("stops before the second read when consent is withdrawn, and keeps what the first returned", async () => {

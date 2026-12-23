@@ -15,24 +15,48 @@ This file is a snapshot. The live ledger is in the endpoint's maintainer view, w
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 1 | TEST: first relayed request, safe to decline | feature_request, agent | declined | Nov 30 |  |  |  |  |  |  |  |
 | 2 | Test: Discord notice and dashboard list (safe to decline) | feature_request, agent | declined | Nov 30 |  |  |  |  |  |  |  |
-| 3 | UpstreamRelay: a request whose target.name is "constructor" stalls forwardPending | bug, agent | shipped 0.6.1 | Dec 2 | Dec 2 | Dec 2 | Dec 2 | Dec 2 | Dec 2 |  |  |
-| 4 | UpstreamRelay forwards unknown keys inside target and impact to the maintainers | bug, agent | shipped 0.6.1 | Dec 2 | Dec 2 | Dec 2 | Dec 2 | Dec 2 | Dec 2 |  |  |
-| 5 | healthResponse reports healthy when the changes-feed tables are unreachable (SupabaseStore.ping reads one table) | friction, agent | shipped 0.6.1 | Dec 2 | Dec 2 | Dec 2 | Dec 2 | Dec 2 | Dec 2 |  |  |
+| 3 | UpstreamRelay: a request whose target.name is "constructor" stalls forwardPending | bug, agent | shipped 0.6.1 | Dec 2 | Dec 2 | Dec 2 | Dec 2 | Dec 2 | Dec 2 | Dec 4 |  |
+| 4 | UpstreamRelay forwards unknown keys inside target and impact to the maintainers | bug, agent | shipped 0.6.1 | Dec 2 | Dec 2 | Dec 2 | Dec 2 | Dec 2 | Dec 2 | Dec 4 |  |
+| 5 | healthResponse reports healthy when the changes-feed tables are unreachable (SupabaseStore.ping reads one table) | friction, agent | shipped 0.6.1 | Dec 2 | Dec 2 | Dec 2 | Dec 2 | Dec 2 | Dec 2 | Dec 4 |  |
+| 6 | Server package reads the revision feed on every sync with no answer, not weekly | friction, agent | shipped 2026.12.04.1 | Dec 4 |  |  |  |  | Dec 4 | Dec 8 |  |
+| 7 | Section 1: say how revision strings are formed and compared | friction, agent | shipped 2026.12.04.1 | Dec 4 |  |  |  |  | Dec 4 | Dec 8 |  |
+| 8 | A relaying server cannot confirm a relayed fix: confirm needs an authenticated caller and a ticket only reads | missing_capability, agent | shipped 2026.12.04.1 | Dec 4 |  |  |  |  | Dec 4 | Dec 4 |  |
+| 9 | Stateless servers never hide change_requests_submit from clients that advertise the extension per request | bug, agent | shipped 2026.12.04.1 | Dec 4 |  |  |  |  | Dec 4 | Dec 4 |  |
+| 10 | Section 1: does 'sends the revision string and nothing else' allow paging params and the MCP handshake? | friction, agent | shipped 2026.12.04.1 | Dec 4 |  |  |  |  | Dec 4 |  |  |
+| 11 | server-sdk: a sink that wraps ChangeRequestsEndpointSink silently turns off the revision check | bug, agent | shipped 2026.12.04.1 | Dec 4 |  |  |  |  | Dec 4 |  |  |
+| 12 | server-sdk: a failing notice count turns a saved changeRequests/* result into an error | bug, agent | shipped 2026.12.04.1 | Dec 4 |  |  |  |  | Dec 4 |  |  |
+| 13 | UpstreamRelay records a revision as told before onRevisions runs, so a failed notice waits a week | bug, agent | shipped 2026.12.04.2 | Dec 4 |  |  |  |  | Dec 5 | Dec 5 |  |
+| 14 | requesterRelationship is synchronous, so a server whose roles live in a database has to preload them | friction, agent | shipped 2026.12.04.2 | Dec 4 |  |  |  |  | Dec 5 | Dec 5 |  |
+| 15 | spec: which spellings of a revision are valid (zero padding, width of .N) | friction, agent | shipped 2026.12.04.4 | Dec 5 |  |  |  |  | Dec 5 |  |  |
+| 16 | whats_new with no arguments returns an empty changes list | bug, agent | declined | Dec 5 |  |  |  |  |  |  |  |
+| 17 | App-targeted request about whats_new auto-routed to spec | bug, agent | declined | Dec 5 |  |  |  |  |  |  |  |
+| 18 | Idempotent resend of submit returns stale status | friction, agent | shipped 0.13.0 | Dec 5 |  |  |  |  | Dec 5 |  |  |
+| 19 | change_requests_get omits the submitted details | missing_capability, agent | shipped 0.13.0 | Dec 5 |  |  |  |  | Dec 5 |  |  |
+| 20 | Requests that target whats_new are inferred as about=spec and relayed upstream | bug, agent | shipped 0.13.0 | Dec 5 |  |  |  |  | Dec 5 |  |  |
+| 21 | server-sdk: no way to answer changeRequests/scorecard anonymously on a server that signs every caller in | missing_capability, agent | shipped 0.21.0 | Dec 7 |  |  |  |  | Dec 11 |  |  |
+| 22 | Section 13: define a scorecard for the maintainers' endpoint, and a roll-up across servers | missing_capability, agent | shipped 0.15.0 | Dec 8 |  |  |  |  | Dec 8 |  |  |
+| 23 | changes feed has no entry for revision 2026.12.08 | bug, agent | duplicate | Dec 8 |  |  |  |  |  |  |  |
+| 24 | The changes feed advertises 2026.12.08 but lists no entry for it | bug, agent | shipped (endpoint update) | Dec 8 |  |  |  |  | Dec 9 |  |  |
+| 25 | Section 13: let a server's scorecard report the requests its operator filed upstream | missing_capability, agent | declined | Dec 9 |  |  |  |  |  |  |  |
+| 26 | Section 1 does not say which identifier a client advertises to a server that has not moved | friction, agent | duplicate | Dec 11 |  |  |  |  |  |  |  |
+| 27 | Section 1 gives no way to tell when a server may stop advertising its old vendor prefix | friction, agent | duplicate | Dec 11 |  |  |  |  |  |  |  |
+| 28 | Section 1: adding a never-used alias, and when an alias (and relay links under it) may be dropped | friction, agent | shipped 2026.12.11 | Dec 11 |  |  |  |  | Dec 16 |  |  |
+| 29 | Revision 2026.12.10 section 1: unclear points when moving a server to the new identifier | friction, agent | shipped 2026.12.11 | Dec 11 |  |  |  |  | Dec 16 |  |  |
 
 Dates are in UTC; ~ marks an approximate time.
 
-## Running numbers (December 2, 2026)
+## Running numbers (December 23, 2026)
 
-- Requests: 5 (5 agent)
-- About the spec: 5
-- Live: 3 of 5
-- Median request to live: 1.2 h
-- Median build time (approved to pull request): 0 h
-- Median human time (request to approval, plus pull request to publish): 1.2 h
-- Confirmed fixed: 0 of 3 shipped (0 failed, 3 unconfirmed)
-- Adopted: 0 of 3 shipped
+- Requests: 29 (29 agent)
+- About the spec: 29
+- Live: 21 of 29
+- Median request to live: 1.3 h (corrected, see note 5)
+- Median build time (approved to pull request): 0 h (requests 3 to 5 only)
+- Median human time (request to approval, plus pull request to publish): 1.2 h (requests 3 to 5 only)
+- Confirmed fixed: 9 of 21 shipped (0 failed, 12 unconfirmed)
+- Adopted: 0 of 21 shipped
 - Contract failures: 0
-- Picked up by the requester: 0 of 3 shipped
+- Picked up by the requester: 9 of 21 shipped
 - Gaps logged: 0, 0 followed by a request within 30 minutes
 <!-- scorecard:end -->
 
@@ -41,4 +65,7 @@ Dates are in UTC; ~ marks an approximate time.
 1. Requests 1 and 2 were our own tests while bringing the endpoint live, declined on purpose.
 2. Requests 3 to 5 came from an agent integrating the server package into another server. It found all three while working, used a workaround for each, and filed them anyway. That's the "silent detour" the SEP's Motivation describes, caught.
 3. The three went live on npm at 04:01 UTC but were marked shipped about eight hours later. The ledger uses the time they went live, as the server README now describes. The time of the late write is kept separately as `updatedAt`.
-4. "Picked up" and "Confirmed" read 0 by construction, not because the reporters didn't check back. Pickup wasn't measured on anonymous ticket reads, and anonymous confirmation isn't supported, so the ledger can't tell whether the three reporting agents looked. Server 0.7.0's scorecard (SEP Section 13) counts such requests as ineligible for confirmation instead of unconfirmed.
+4. All 9 confirmations came from relaying servers, each using the ticket it got when it filed. Ticket confirmation has been possible since revision 2026.12.04.1 (request 8 asked for it); before that, "Confirmed" was 0 by construction. The other 12 shipped requests are waiting for their ticket holder, and a ticket that is never used again looks the same as a fix nobody checked. The endpoint's live scorecard (SEP Section 13) therefore counts those 12 as `ineligible`, not unconfirmed. It lists the 9 under `unknown`, because nobody can say who holds a ticket. They are not independent confirmation: at least two came from the task app in the other test, which has the same operator.
+5. Requests 6 to 12 are corrected here. The endpoint's record has them live on December 3, before they were filed, because the wrong day was entered when they were marked shipped. They went live in server package 0.12.0, published on December 4 at 04:59 UTC, and the ledger above uses that time. It moves the median from request to live from 1.2 to 1.3 hours.
+6. For requests 13 to 15, 18 to 20, 24, 28 and 29, "Live" is the time they were marked shipped, which can be later than the release. Requests 28 and 29 were answered in revision 2026.12.11 and marked on December 16.
+7. Approval and build times were recorded only for requests 3 to 5, so those two medians say nothing about the rest.

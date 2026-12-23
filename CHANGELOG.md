@@ -1,5 +1,12 @@
 # Changelog
 
+## Maintainers' endpoint scorecard refreshed (December 23, 2026)
+
+Documentation only: no package release, no change to the SEP's protocol or to `SPEC_VERSION`.
+
+- `scorecard-maintainers-endpoint.md` holds the ledger as of December 23, 2026 (29 requests, 21 shipped, 9 confirmed) in place of December 2. Requests 6 to 12 use the time server package 0.12.0 was published, because the endpoint's record has them live the day before they were filed. The notes say so, and what the other figures rest on.
+- README: the paragraphs on the second server give the new figures, and no longer say that no relaying server has confirmed a fix.
+
 ## One reminder at a time, and a feed read that starts again (December 23, 2026)
 
 **Server package 0.33.0, client package 0.13.0, SEP revision 2026.12.23**

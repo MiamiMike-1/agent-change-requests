@@ -280,6 +280,13 @@ export interface ChangeRequestRecord {
    */
   relayClaim?: { id: string; at: string };
   /**
+   * The last time a relay's sink refused this request for good, and the extension it was
+   * sent under (0.33.1). forwardPending() leaves the request alone for a day after it, also
+   * in a process started since. Removed once the request is forwarded. Never returned to a
+   * caller.
+   */
+  relayRefused?: { extension: string; at: string };
+  /**
    * The label a relaying server sent with this request, when it sent one (SEP section 3).
    * Unverified. For the maintainers' own view: never returned to callers, never in the scorecard.
    */

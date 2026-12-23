@@ -1110,6 +1110,7 @@ export class ChangeRequestService {
     return this.mutate(requestId, (r) => {
       r.upstream = { ...link };
       delete r.relayClaim;
+      delete r.relayRefused;
     });
   }
 
@@ -1166,6 +1167,7 @@ export class ChangeRequestService {
     const record = await this.mutate(requestId, (r) => {
       r.upstream ??= { ...link };
       delete r.relayClaim;
+      delete r.relayRefused;
     });
     return record.upstream!;
   }
@@ -1173,15 +1175,18 @@ export class ChangeRequestService {
   /**
    * Gives up a relay claim this worker holds, after a forward that did not happen. With
    * unknown, an earlier forward's outcome is still not known: the claim stays as a trace,
-   * dated so any worker may take it at once, and the next claim says retry.
+   * dated so any worker may take it at once, and the next claim says retry. With refused,
+   * the place refused the request for good: the refusal is kept on the record, in the same
+   * write, so every worker sharing the store leaves the request alone for a while.
    */
-  async releaseRelay(requestId: string, claimId: string, options: { unknown?: boolean } = {}): Promise<void> {
+  async releaseRelay(requestId: string, claimId: string, options: { unknown?: boolean; refused?: { extension: string; at: string } } = {}): Promise<void> {
     const stored = typeof requestId === "string" ? await this.store.get(requestId) : null;
     if (!stored || stored.relayClaim?.id !== claimId) return;
     await this.mutate(requestId, (r) => {
       if (r.relayClaim?.id !== claimId) return;
       if (options.unknown) r.relayClaim = { id: claimId, at: new Date(0).toISOString() };
       else delete r.relayClaim;
+      if (options.refused) r.relayRefused = { extension: options.refused.extension, at: options.refused.at };
     });
   }
 

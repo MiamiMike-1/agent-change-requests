@@ -622,13 +622,7 @@ export class ChangeRequestService {
       // shipped request (SEP section 11), so it is reminded like one. It is picked up only
       // once its requester has read it after that shipment (see markSeen).
       const page = await this.store.list(principal, { status: ["shipped", "duplicate"], limit: 100, order: "created", ...(cursor ? { cursor } : {}) });
-      for (const r of page.items) {
-        if (!r.pickedUp || r.unread || r.confirmReminderOff || r.confirmations.length > 0) continue;
-        if (r.status === "duplicate" && !r.originalLiveAt) continue;
-        const live = Date.parse(r.status === "duplicate" ? r.originalLiveAt! : r.stages.live ?? r.stages.published ?? r.updatedAt);
-        if (Number.isNaN(live) || live < cutoff) continue;
-        due.push(r);
-      }
+      for (const r of page.items) if (awaitsConfirmation(r, cutoff)) due.push(r);
       cursor = page.nextCursor;
     } while (cursor);
     return due;
@@ -637,7 +631,8 @@ export class ChangeRequestService {
   /**
    * The reminder count to put on this result: pendingConfirmations, but at most once per
    * confirmReminderEveryHours, unless a request is due that has not been in a reminder
-   * yet. Records when it was sent.
+   * yet. Records when it was sent, and only the call whose write recorded it gets the
+   * count, so results answered at the same moment do not repeat the reminder.
    */
   private async confirmReminderDue(principal: string | null | undefined): Promise<number> {
     if (this.confirmReminderDays === 0 || !this.hasInbox(principal)) return 0;
@@ -646,21 +641,48 @@ export class ChangeRequestService {
     const now = this.now();
     if (this.confirmReminderEveryHours > 0) {
       const quiet = now.getTime() - this.confirmReminderEveryHours * 3_600_000;
-      const fresh = due.some((r) => !r.confirmRemindedAt || Date.parse(r.confirmRemindedAt) <= quiet);
-      if (!fresh) return 0;
+      // The oldest request not reminded in this window stands for the whole reminder: the
+      // call that writes its time sends the count. It is written last, so a call that lists
+      // the requests while this one is writing still finds it, and competes for the same one.
+      const claim = due.find((r) => remindable(r, quiet));
+      if (!claim) return 0;
       const at = now.toISOString();
       for (const record of due) {
+        if (record === claim) continue;
         // One attempt, and a lost race is left alone: the call that won it wrote the
         // same thing, and a notice must never fail the work it rides on.
         try {
-          const expected = record.revision;
-          await this.store.update({ ...record, confirmRemindedAt: at, revision: expected + 1 }, expected);
+          await this.store.update({ ...record, confirmRemindedAt: at, revision: record.revision + 1 }, record.revision);
         } catch {
-          // The count is still sent. The next due call writes the time.
+          // The next reminder writes the time.
         }
       }
+      if (!(await this.claimReminder(claim, at, quiet))) return 0;
     }
     return due.length;
+  }
+
+  /**
+   * Writes the time of the reminder on this request, and says whether this call did it.
+   * After a lost race the stored request is checked again: false when another call has
+   * reminded in this window, or the request no longer waits for a check. Also false when
+   * the store fails, since a reminder whose time is not recorded would come back on every
+   * result; the next call tries again.
+   */
+  private async claimReminder(record: ChangeRequestRecord, at: string, quiet: number): Promise<boolean> {
+    const cutoff = Date.parse(at) - this.confirmReminderDays * 86_400_000;
+    try {
+      let current: ChangeRequestRecord | null = record;
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        if (!current || !awaitsConfirmation(current, cutoff) || !remindable(current, quiet)) return false;
+        const expected: number = current.revision;
+        if (await this.store.update({ ...current, confirmRemindedAt: at, revision: expected + 1 }, expected)) return true;
+        current = await this.store.get(record.requestId);
+      }
+    } catch {
+      // A notice must never fail the work it rides on.
+    }
+    return false;
   }
 
   /**
@@ -1785,6 +1807,20 @@ export class ChangeRequestService {
       }
     }
   }
+}
+
+/** Whether the requester has read that this request went live since cutoff, and has not confirmed it or turned its reminder off. */
+function awaitsConfirmation(r: ChangeRequestRecord, cutoff: number): boolean {
+  if (r.status !== "shipped" && r.status !== "duplicate") return false;
+  if (!r.pickedUp || r.unread || r.confirmReminderOff || r.confirmations.length > 0) return false;
+  if (r.status === "duplicate" && !r.originalLiveAt) return false;
+  const live = Date.parse(r.status === "duplicate" ? r.originalLiveAt! : r.stages.live ?? r.stages.published ?? r.updatedAt);
+  return !Number.isNaN(live) && live >= cutoff;
+}
+
+/** Whether no reminder has covered this request since quiet. */
+function remindable(r: ChangeRequestRecord, quiet: number): boolean {
+  return !r.confirmRemindedAt || Date.parse(r.confirmRemindedAt) <= quiet;
 }
 
 /**

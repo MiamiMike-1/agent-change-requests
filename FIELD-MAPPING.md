@@ -6,7 +6,7 @@ Versions compared, as published on December 20, 2026:
 
 | Format | Version | Source |
 | --- | --- | --- |
-| Agent Change Requests | revision 2026.12.17.1 | [SEP-0000-agent-change-requests.md](SEP-0000-agent-change-requests.md) |
+| Agent Change Requests | revision 2026.12.23 | [SEP-0000-agent-change-requests.md](SEP-0000-agent-change-requests.md) |
 | Standard Support (`dev.standardsupport/support`) | draft 0.5, November 21, 2026 | [standardsupport.dev](https://standardsupport.dev/), [spec.md](https://standardsupport.dev/spec.md) |
 | Emic Agent Feedback Spec | v1, July 2026 | [emic.sh/spec](https://emic.sh/spec) |
 | MCP Discussion #2369, Client Experience Feedback | SEP draft of March 8, 2026 (`feedbackVersion` `2026-03-08`) | [Discussion #2369](https://github.com/modelcontextprotocol/modelcontextprotocol/discussions/2369), [SEP draft](https://gist.github.com/dkindlund/79223feb9f0ecd5fe2dbc6abf5f5a46e) |

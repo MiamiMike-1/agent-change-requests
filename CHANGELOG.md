@@ -1,5 +1,15 @@
 # Changelog
 
+## One reminder at a time, and a feed read that starts again (December 23, 2026)
+
+**Server package 0.33.0, client package 0.13.0, SEP revision 2026.12.23**
+
+- SEP section 1: while a revision's entries are being published, a maintainers' endpoint's feed MUST show none of them (before: SHOULD), and the endpoint advertises the newest revision through which its feed is complete, meaning every entry of that revision and of every earlier one is there. Before, the text could be read as allowing a later complete revision to be advertised over an earlier partial one. Section 12: a server that can no longer continue a run of pages SHOULD refuse its cursor with `invalid_params` rather than leave entries out, and a client SHOULD then read again from the first page, once. No method or field changes. `SPEC_VERSION` is `2026.12.23`. The server package has behaved this way since 0.31.1.
+- Server: the reminder to confirm goes on one result when several calls for the same principal are answered at once (#44). Only the call whose guarded write records the reminder's time sends the count. A write by something else, such as a status change, is retried against the fresh record. When the store cannot record the time, the reminder waits for the next call; before, it was sent anyway and could come back on every result.
+- Server: `ChangeRequestsEndpointSink.poll()` gives a time for a relayed request the maintainers merged into one that shipped: the original's `updatedAt`, the closest time the status object carries. Before, such a request was dated by when the relay polled (#47).
+- Client: `ChangesFeed.check()` reads the feed again from the first page, once and with a fresh page bound, when the server refuses a later page's cursor with `invalid_params`. `changes` then holds the second read alone, `notable` holds what either read announced, and nothing is announced twice. Before, the check failed and only the next one read the feed in full. A second refusal, or any other error, fails the check as before; its `partial` holds what both reads returned.
+- No store or schema change.
+
 ## Last-updated dates on the scorecards (December 21, 2026)
 
 Documentation only: no package release, no change to the SEP's protocol or to `SPEC_VERSION`.

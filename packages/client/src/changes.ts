@@ -222,7 +222,7 @@ export interface ChangesFeedOptions {
 
 export interface ChangesCheck {
   currentVersion: string;
-  /** Every entry in the feed, newest first (before 0.9.0: only those after the last version seen). */
+  /** Every entry in the feed, newest first (before 0.9.0: only those after the last version seen). After a restart, what the second read returned, with what only the first returned when the second did not finish. */
   changes: ChangeEntry[];
   /** Of those, the breaking and deprecated entries that affect this client's targets and were not recorded before. */
   notable: ChangeEntry[];
@@ -277,6 +277,12 @@ export class ChangesCheckError extends Error {
   }
 }
 
+/** Whether the server refused a call's parameters (SEP section 10): for a later page, its cursor. */
+function isRefusedCursor(error: unknown): boolean {
+  const e = error as { code?: unknown; data?: { reason?: unknown } | null } | null;
+  return e?.code === -32602 && e.data?.reason === "invalid_params";
+}
+
 export class ChangesFeed {
   private readonly client: Client;
   private readonly options: ChangesFeedOptions;
@@ -319,7 +325,10 @@ export class ChangesFeed {
    * Each page is recorded and surfaced as it arrives, so a later page that fails does not
    * lose entries the server already counts as read; the error is then thrown, and
    * lastVersion is saved only after the last page. A server that repeats a cursor, or sends
-   * more than 100 pages, ends the check with incomplete set.
+   * more than 100 pages, ends the check with incomplete set. When the server refuses the
+   * cursor of a later page (invalid_params: its feed changed under the read), the check
+   * reads the feed again from the first page, once, and changes holds that second read
+   * alone; nothing already announced is announced again.
    */
   async check(): Promise<ChangesCheck> {
     return this.run(() => true);
@@ -359,23 +368,49 @@ export class ChangesFeed {
       return out;
     };
     let cursor: string | undefined;
+    let again = false;
     let stopped = false;
     let incomplete = false;
     const cursors = new Set<string>();
     let pages = 0;
+    // What the read before a restart returned. undefined until the check has restarted.
+    let earlier: ChangeEntry[] | undefined;
+    // Newest first, as the feed lists them. After a restart, entries the second read has not
+    // returned come first: a feed that hides entries hides its newest.
+    const inFeedOrder = (list: ChangeEntry[]): ChangeEntry[] => {
+      if (!earlier) return list;
+      const at = new Map(changes.map((e, i) => [key(e), i]));
+      return [...list].sort((a, b) => (at.get(key(a)) ?? -1) - (at.get(key(b)) ?? -1));
+    };
+    // For a second read that did not finish: what the first returned and it did not get to.
+    const keepEarlier = (): void => {
+      const reread = new Set(changes.map(key));
+      changes.push(...(earlier ?? []).filter((e) => !reread.has(key(e))));
+    };
     do {
       // Consent withdrawn while a notice-started read runs: read and announce no more.
       if (!mayGoOn()) {
         stopped = true;
         break;
       }
+      again = false;
       const query: ChangesQuery = {};
       if (cursor) query.cursor = cursor;
       let page: ChangesPage;
       try {
         page = await this.read(query);
       } catch (error) {
+        if (cursor && !earlier && isRefusedCursor(error)) {
+          // The next pass has no cursor: it reads the first page again, with a fresh bound.
+          earlier = changes.splice(0);
+          cursor = undefined;
+          cursors.clear();
+          pages = 0;
+          again = true;
+          continue;
+        }
         // What earlier pages surfaced is recorded already; hand it back with the error.
+        keepEarlier();
         throw new ChangesCheckError(error, partial());
       }
       changes.push(...page.changes);
@@ -401,14 +436,17 @@ export class ChangesFeed {
           const after = this.ledger.load();
           // Newest first, as the feed lists them: this page goes after the earlier pages.
           const recordedThisCheck = after.notices.filter((n) => notable.some((e) => key(e) === key(n))).length;
-          after.notices = [...after.notices.slice(0, recordedThisCheck), ...fresh, ...after.notices.slice(recordedThisCheck)];
+          after.notices = [
+            ...inFeedOrder([...after.notices.slice(0, recordedThisCheck), ...fresh]),
+            ...after.notices.slice(recordedThisCheck),
+          ];
           if (last && currentVersion) after.lastVersion = currentVersion;
           this.ledger.save(after);
         } catch (error) {
           recordError ??= error;
         }
       }
-      notable.push(...fresh);
+      notable.splice(0, notable.length, ...inFeedOrder([...notable, ...fresh]));
       // Every entry is announced even if a callback for another one fails.
       // A page already read is announced in full, even if consent is withdrawn meanwhile:
       // the server counts it as read, and announcing it sends nothing. The check stops
@@ -420,7 +458,8 @@ export class ChangesFeed {
           callbackError ??= error;
         }
       }
-    } while (cursor);
+    } while (cursor || again);
+    if (stopped || incomplete) keepEarlier();
 
     if (callbackError !== undefined) throw new ChangesCheckError(callbackError, partial());
     return partial();

@@ -187,6 +187,99 @@ describe("ChangesFeed.check() bounds", () => {
   });
 });
 
+describe("ChangesFeed.check() when the server refuses a cursor", () => {
+  const entry = (summary: string) => ({ version: "1.0.0", publishedAt: "2026-01-01T00:00:00Z", type: "deprecated" as const, breaking: false, summary });
+  const page = (names: string[], nextCursor?: string) => ({ currentVersion: "1.0.0", changes: names.map(entry), ...(nextCursor ? { nextCursor } : {}) });
+  const refused = (reason = "invalid_params") => new McpError(-32602, "The feed has changed. Start again without a cursor.", { reason });
+  const names = (list: ChangeEntry[]) => list.map((e) => e.summary);
+
+  /** A feed that answers with each step in turn, and the cursors it was asked for. */
+  async function scripted(steps: (ReturnType<typeof page> | Error)[], options: Parameters<typeof setup>[0] = {}) {
+    const ctx = await setup(options);
+    const asked: (string | undefined)[] = [];
+    ctx.feed.read = async (query = {}) => {
+      asked.push(query.cursor);
+      const step = steps[asked.length - 1]!;
+      if (step instanceof Error) throw step;
+      return step;
+    };
+    return { ...ctx, asked };
+  }
+
+  it("reads again from the first page, once, and announces nothing twice", async () => {
+    const { feed, seen, ledger, asked } = await scripted([page(["b", "a2"], "c1"), refused(), page(["c", "b"], "d1"), page(["a2", "a"])]);
+    const check = await feed.check();
+    expect(asked).toEqual([undefined, "c1", undefined, "d1"]);
+    expect(names(check.changes)).toEqual(["c", "b", "a2", "a"]);
+    expect(names(seen)).toEqual(["b", "a2", "c", "a"]);
+    // Newest first, as the feed lists them, in the result and in the ledger.
+    expect(names(check.notable)).toEqual(["c", "b", "a2", "a"]);
+    expect(names(ledger.load().notices)).toEqual(["c", "b", "a2", "a"]);
+    expect(ledger.load().lastVersion).toBe("1.0.0");
+    expect(check.incomplete).toBeUndefined();
+  });
+
+  it("may see the first read's cursors again in the second", async () => {
+    const { feed, asked } = await scripted([page(["c"], "c1"), page(["b"], "c2"), refused(), page(["c"], "c1"), page(["b"], "c2"), page(["a"])]);
+    const check = await feed.check();
+    expect(asked).toHaveLength(6);
+    expect(names(check.changes)).toEqual(["c", "b", "a"]);
+    expect(check.incomplete).toBeUndefined();
+  });
+
+  it("fails after a second refusal, with everything it read and announced", async () => {
+    const { feed, seen, asked } = await scripted([page(["b"], "c1"), page(["a"], "c2"), refused(), page(["c", "b"], "d1"), refused()]);
+    const error = (await feed.check().catch((e: unknown) => e)) as ChangesCheckError;
+    expect(error).toBeInstanceOf(ChangesCheckError);
+    expect(asked).toHaveLength(5);
+    expect(names(error.partial.changes)).toEqual(["c", "b", "a"]);
+    expect(names(seen)).toEqual(["b", "a", "c"]);
+  });
+
+  it("stops before the second read when consent is withdrawn, and keeps what the first returned", async () => {
+    let consent = true;
+    const { feed, asked } = await scripted([page(["b"], "c1"), refused(), page(["b"])], { consent: () => consent });
+    const read = feed.read.bind(feed);
+    feed.read = async (query = {}) => {
+      if (query.cursor) consent = false;
+      return read(query);
+    };
+    const check = await feed.inspect({ _meta: { [EXT]: { changes: 1 } } });
+    expect(asked).toHaveLength(2);
+    expect(check!.stopped).toBe(true);
+    expect(names(check!.changes)).toEqual(["b"]);
+  });
+
+  it("does not start again for a refused first page, another reason, or another error", async () => {
+    for (const steps of [
+      [refused()],
+      [page(["a"], "c1"), refused("not_found")],
+      [page(["a"], "c1"), new McpError(-32603, "down", { reason: "invalid_params" })],
+      [page(["a"], "c1"), new McpError(-32602, "no reason")],
+      [page(["a"], "c1"), new Error("network")],
+    ]) {
+      const { feed, asked } = await scripted(steps);
+      await expect(feed.check()).rejects.toBeInstanceOf(ChangesCheckError);
+      expect(asked).toHaveLength(steps.length);
+    }
+  });
+
+  it("recovers from a refusal by the server package itself", async () => {
+    const { feed, service } = await setup({}, "1.0.0");
+    for (let i = 0; i < 60; i += 1) await service.publishChange({ version: "1.0.0", type: "added", summary: `entry ${i}` });
+    const read = feed.read.bind(feed);
+    let calls = 0;
+    feed.read = async (query = {}) => {
+      calls += 1;
+      // A cursor the server did not make, once.
+      return read(calls === 2 ? { ...query, cursor: "not-a-cursor" } : query);
+    };
+    const check = await feed.check();
+    expect(check.changes).toHaveLength(60);
+    expect(new Set(names(check.changes)).size).toBe(60);
+  });
+});
+
 describe("server/discover", () => {
   const settings = { kinds: ["bug"], acceptanceTests: false, events: false, anonymous: false, changes: true };
   // A server that names the extension only in its server/discover answer, as a server on

@@ -5,7 +5,7 @@
 **Server package 0.33.1**
 
 - Server: when a sink refuses a request for good (`UpstreamRejectedError`), the relay keeps the refusal on the stored request (new record field `relayRefused`, never returned to a caller), so `forwardPending()` leaves the request for a day in every process that shares the store. Before, the refusal was held in memory only: where each scheduled run is a new process, the three oldest refused requests were tried on every run, paused the sink, and kept newer requests from ever being sent.
-- Server: `forwardPending()` tries requests a sink refused more than a day ago after the ones it has not refused. Before, a schedule of one run a day found the same refused requests due again each time, first in line, also in a long-lived process.
+- Server: `forwardPending()` tries requests a sink refused more than a day ago after the ones it has not refused, except one per sink, which goes first so that new refusals never keep it waiting for good. Before, a schedule of one run a day found the same refused requests due again each time, first in line, also in a long-lived process.
 - Server: `ChangeRequestService.claimRelay()` takes `{ unless }`, asked in the same guarded write, and may answer `skipped`. A scheduled run uses it to leave a request alone that another worker had refused since the run read it.
 - A refusal is tied to the identifier the sink is registered under. `relay.forward(requestId)` still tries a refused request at once.
 - No schema change: the field is part of the stored record. No change to the SEP's protocol or to `SPEC_VERSION`.

@@ -365,10 +365,15 @@ export class UpstreamRelay {
     return seen === undefined ? at : Math.max(seen, at);
   }
 
-  /** True when a sink refused the request less than a day ago. */
+  /**
+   * True when a sink refused the request less than a day ago, and nothing was tried since. A
+   * claim newer than the refusal is a later forward whose outcome is not known yet (a refusal
+   * gives its claim up), so the next run must look into that one.
+   */
   private recentlyRefused(record: ChangeRequestRecord, extension: string, nowMs: number): boolean {
     const at = this.refusedAt(record, extension, nowMs);
-    return at !== undefined && nowMs - at < REJECTED_RETRY_MS;
+    if (at === undefined || nowMs - at >= REJECTED_RETRY_MS) return false;
+    return !(record.relayClaim && Date.parse(record.relayClaim.at) > at);
   }
 
   constructor(options: UpstreamRelayOptions) {
@@ -643,8 +648,8 @@ export class UpstreamRelay {
    * while other sinks go on, except when it throws UpstreamRejectedError: that request is
    * reported through onError, left for a day, and the next one is tried, so one request the
    * place refuses never holds back the others. The refusal is kept on the stored request, so
-   * the day holds in a process started since, and once it is over the request is tried after
-   * those no sink has refused. A failure to record a forward that reached
+   * the day holds in a process started since. Once it is over, one such request per sink is
+   * tried first and the others after those no sink has refused. A failure to record a forward that reached
    * the sink stops the run, so a store that cannot write never files the same requests
    * over and over.
    */
@@ -665,7 +670,7 @@ export class UpstreamRelay {
           waiting.add(r.requestId);
           const at = this.refusedAt(r, extension, nowMs);
           if (at === undefined) fresh.push(r);
-          else if (nowMs - at >= REJECTED_RETRY_MS) refusedBefore.push({ record: r, at });
+          else if (!this.recentlyRefused(r, extension, nowMs)) refusedBefore.push({ record: r, at });
         }
       }
       cursor = page.nextCursor;
@@ -680,11 +685,21 @@ export class UpstreamRelay {
     // Refusals in a row per sink. Several in a row look like the sink refusing everything,
     // for example after the place changed its rules, so the sink is left for this run.
     const refusals = new Map<UpstreamSink, number>();
-    // Oldest first: the scan is in creation order. Requests refused more than a day ago come
-    // last, the longest wait first: on a daily schedule they are due again on every run, and
-    // tried first they would pause the sink before it saw a request it has never refused.
+    // Oldest first: the scan is in creation order. Requests refused before come last, the
+    // longest wait first: on a daily schedule they are due again on every run, and tried first
+    // they would pause the sink before it saw a request it has never refused. One per
+    // sink does go first, so a steady stream of new refusals cannot keep the older ones
+    // waiting for good; a single refusal never pauses the sink.
     refusedBefore.sort((a, b) => a.at - b.at);
-    for (const record of [...fresh, ...refusedBefore.map((r) => r.record)]) {
+    const first: ChangeRequestRecord[] = [];
+    const last: ChangeRequestRecord[] = [];
+    const sinksTried = new Set<UpstreamSink | undefined>();
+    for (const { record } of refusedBefore) {
+      const sink = this.sinks.get(this.extensionFor(record) as string);
+      (sinksTried.has(sink) ? last : first).push(record);
+      sinksTried.add(sink);
+    }
+    for (const record of [...first, ...fresh, ...last]) {
       const extension = this.extensionFor(record);
       const sink = extension === undefined ? undefined : this.sinks.get(extension);
       if (sink && down.has(sink)) continue;
@@ -730,9 +745,10 @@ export class UpstreamRelay {
     // instance) does not send the same request while this one does.
     // A scheduled try checks the refusal in the same guarded write: another worker's run may
     // have had this request refused since this run read it.
-    const claim = await this.service.claimRelay(requestId, this.claimId, this.claimMs, scheduled
-      ? { unless: (latest) => this.recentlyRefused(latest, extension, this.now().getTime()) }
-      : {});
+    const guard = scheduled
+      ? { unless: (latest: ChangeRequestRecord) => this.recentlyRefused(latest, extension, this.now().getTime()) }
+      : {};
+    const claim = await this.service.claimRelay(requestId, this.claimId, this.claimMs, guard);
     if (claim.outcome === "linked") return claim.link;
     if (claim.outcome === "skipped") {
       attempt.skipped = true;
@@ -765,9 +781,12 @@ export class UpstreamRelay {
         // The lookup may have used up most of the claim. It is taken afresh, in one guarded
         // write, so the send below starts with a whole claim, and stops here if another
         // worker took the request over or filed it while the lookup ran.
-        const renewed = await this.service.claimRelay(requestId, this.claimId, this.claimMs);
+        const renewed = await this.service.claimRelay(requestId, this.claimId, this.claimMs, guard);
         if (renewed.outcome === "linked") return renewed.link;
-        if (renewed.outcome !== "claimed") return null;
+        if (renewed.outcome !== "claimed") {
+          if (renewed.outcome === "skipped") attempt.skipped = true;
+          return null;
+        }
       }
     }
     if (!sent) {

@@ -283,6 +283,8 @@ interface ForwardAttempt {
   work: Promise<UpstreamLink | null>;
   /** "sink": sink.forward failed. "record": the sink took it, but the link was not stored. */
   failed?: "sink" | "record";
+  /** True when a scheduled try left the request alone because a sink refused it lately. */
+  skipped?: boolean;
 }
 
 /** How long forwardPending() leaves a request a sink refused before trying it again. */
@@ -333,7 +335,11 @@ export class UpstreamRelay {
   private warnedNoPrimary = false;
   private readonly warnedUnclassified = new Set<string>();
   private sentAt: number[] = [];
-  /** Requests a sink refused, with when. forwardPending() leaves them for a day. */
+  /**
+   * Requests a sink refused whose refusal the store could not record, with when. The record
+   * (relayRefused) holds every other one, for all processes. forwardPending() leaves both
+   * for a day.
+   */
   private readonly rejected = new Map<string, number>();
 
   /** onError, which must not stop the run if it throws. */
@@ -345,17 +351,27 @@ export class UpstreamRelay {
     }
   }
 
-  /** Drops refusals older than a day, so the map does not keep requests that ended. */
-  private sweepRejected(nowMs: number): void {
-    for (const [id, at] of this.rejected) if (nowMs - at >= REJECTED_RETRY_MS) this.rejected.delete(id);
+  /**
+   * When a sink last refused the request under this extension, in milliseconds, or
+   * undefined: the later of what the record says and what this process could not record. A refusal on
+   * the record under another identifier came from another registration, and a time more
+   * than a day ahead of this clock is not believed, so neither is waited for.
+   */
+  private refusedAt(record: ChangeRequestRecord, extension: string, nowMs: number): number | undefined {
+    const seen = this.rejected.get(record.requestId);
+    const refused = record.relayRefused;
+    const at = refused && refused.extension === extension ? Date.parse(refused.at) : Number.NaN;
+    if (Number.isNaN(at) || at - nowMs >= REJECTED_RETRY_MS) return seen;
+    return seen === undefined ? at : Math.max(seen, at);
   }
 
-  private isRejected(requestId: string, nowMs: number): boolean {
-    const at = this.rejected.get(requestId);
-    if (at === undefined) return false;
-    if (nowMs - at < REJECTED_RETRY_MS) return true;
-    this.rejected.delete(requestId);
-    return false;
+  /**
+   * True when a sink refused the request less than a day ago, and nothing was tried since:
+   * a new claim clears the refusal, so a later forward whose answer was lost is looked into.
+   */
+  private recentlyRefused(record: ChangeRequestRecord, extension: string, nowMs: number): boolean {
+    const at = this.refusedAt(record, extension, nowMs);
+    return at !== undefined && nowMs - at < REJECTED_RETRY_MS;
   }
 
   constructor(options: UpstreamRelayOptions) {
@@ -390,7 +406,6 @@ export class UpstreamRelay {
     return this.service.subscribe((event: ChangeEvent) => {
       if (event.type !== "submitted") return;
       void this.forward(event.requestId).catch((error) => {
-        if (error instanceof UpstreamRejectedError) this.rejected.set(event.requestId, this.now().getTime());
         this.report(error, event.requestId);
       });
     });
@@ -401,18 +416,24 @@ export class UpstreamRelay {
    * or null when the request does not match. Safe to call again: it forwards once.
    */
   async forward(requestId: string): Promise<UpstreamLink | null> {
-    return this.attempt(requestId).work;
+    for (;;) {
+      const attempt = this.attempt(requestId, false);
+      const link = await attempt.work;
+      // A scheduled try under way that skips a refused request does not answer this call.
+      if (!attempt.skipped) return link;
+    }
   }
 
   /**
    * The forward of requestId under way, or a new one. Every caller waiting on it shares the
-   * attempt, and with it where the attempt failed.
+   * attempt, and with it where the attempt failed. A scheduled one leaves a request alone
+   * that a sink refused less than a day ago.
    */
-  private attempt(requestId: string): ForwardAttempt {
+  private attempt(requestId: string, scheduled: boolean): ForwardAttempt {
     const pending = this.inFlight.get(requestId);
     if (pending) return pending;
     const attempt = {} as ForwardAttempt;
-    attempt.work = this.forwardOnce(requestId, attempt).finally(() => this.inFlight.delete(requestId));
+    attempt.work = this.forwardOnce(requestId, attempt, scheduled).finally(() => this.inFlight.delete(requestId));
     this.inFlight.set(requestId, attempt);
     return attempt;
   }
@@ -623,29 +644,37 @@ export class UpstreamRelay {
    * the run. A sink that fails for any other reason is left alone for the rest of the run
    * while other sinks go on, except when it throws UpstreamRejectedError: that request is
    * reported through onError, left for a day, and the next one is tried, so one request the
-   * place refuses never holds back the others. A failure to record a forward that reached
+   * place refuses never holds back the others. The refusal is kept on the stored request, so
+   * the day holds in a process started since. Once it is over, one such request per sink is
+   * tried first and the others after those no sink has refused. A failure to record a forward that reached
    * the sink stops the run, so a store that cannot write never files the same requests
    * over and over.
    */
   async forwardPending(): Promise<string[]> {
     this.warnIfNoPrimarySink();
-    const pending: ChangeRequestRecord[] = [];
+    const fresh: ChangeRequestRecord[] = [];
+    const refusedBefore: { record: ChangeRequestRecord; at: number }[] = [];
     const nowMs = this.now().getTime();
-    this.sweepRejected(nowMs);
+    const waiting = new Set<string>();
     let cursor: string | undefined;
     do {
       const page = await this.service.listAll({ order: "created", ...(cursor ? { cursor } : {}) });
       for (const r of page.items) {
         const extension = this.extensionFor(r);
         if (
-          !r.upstream && !isTerminal(r.status) && extension !== undefined && this.sinks.has(extension) &&
-          !this.isRejected(r.requestId, nowMs)
+          !r.upstream && !isTerminal(r.status) && extension !== undefined && this.sinks.has(extension)
         ) {
-          pending.push(r);
+          waiting.add(r.requestId);
+          const at = this.refusedAt(r, extension, nowMs);
+          if (at === undefined) fresh.push(r);
+          else if (!this.recentlyRefused(r, extension, nowMs)) refusedBefore.push({ record: r, at });
         }
       }
       cursor = page.nextCursor;
     } while (cursor);
+    // Drops old refusals of requests that ended, so the map does not keep them for good. One
+    // still waiting stays, because its refusal decides its place in line.
+    for (const [id, at] of this.rejected) if (nowMs - at >= REJECTED_RETRY_MS && !waiting.has(id)) this.rejected.delete(id);
     const forwarded: string[] = [];
     // Sinks that failed in this run. Keyed by the sink itself, since one sink can serve
     // several identifiers.
@@ -653,22 +682,34 @@ export class UpstreamRelay {
     // Refusals in a row per sink. Several in a row look like the sink refusing everything,
     // for example after the place changed its rules, so the sink is left for this run.
     const refusals = new Map<UpstreamSink, number>();
-    // Oldest first: the scan is in creation order.
-    for (const record of pending) {
+    // Oldest first: the scan is in creation order. Requests refused before come last, the
+    // longest wait first: on a daily schedule they are due again on every run, and tried first
+    // they would pause the sink before it saw a request it has never refused. One per
+    // sink does go first, so a steady stream of new refusals cannot keep the older ones
+    // waiting for good; a single refusal never pauses the sink.
+    refusedBefore.sort((a, b) => a.at - b.at);
+    const first: ChangeRequestRecord[] = [];
+    const last: ChangeRequestRecord[] = [];
+    const sinksTried = new Set<UpstreamSink | undefined>();
+    for (const { record } of refusedBefore) {
+      const sink = this.sinks.get(this.extensionFor(record) as string);
+      (sinksTried.has(sink) ? last : first).push(record);
+      sinksTried.add(sink);
+    }
+    for (const record of [...first, ...fresh, ...last]) {
       const extension = this.extensionFor(record);
       const sink = extension === undefined ? undefined : this.sinks.get(extension);
       if (sink && down.has(sink)) continue;
       // A refusal attach() saw while this run was busy counts too.
-      if (this.isRejected(record.requestId, this.now().getTime())) continue;
-      const attempt = this.attempt(record.requestId);
+      if (extension !== undefined && this.recentlyRefused(record, extension, this.now().getTime())) continue;
+      const attempt = this.attempt(record.requestId, true);
       try {
         if (await attempt.work) forwarded.push(record.requestId);
-        if (sink) refusals.delete(sink);
+        if (sink && !attempt.skipped) refusals.delete(sink);
       } catch (error) {
         const fromSink = attempt.failed === "sink";
         const unrecorded = attempt.failed === "record";
         if (error instanceof UpstreamRejectedError) {
-          this.rejected.set(record.requestId, this.now().getTime());
           const inARow = (sink ? refusals.get(sink) ?? 0 : 0) + 1;
           if (sink) refusals.set(sink, inARow);
           if (sink && inARow >= REFUSALS_BEFORE_PAUSE) down.add(sink);
@@ -684,7 +725,7 @@ export class UpstreamRelay {
     return forwarded;
   }
 
-  private async forwardOnce(requestId: string, attempt: ForwardAttempt): Promise<UpstreamLink | null> {
+  private async forwardOnce(requestId: string, attempt: ForwardAttempt, scheduled: boolean): Promise<UpstreamLink | null> {
     const record = await this.service.recordOf(requestId);
     if (record.upstream) return record.upstream;
     const extension = this.extensionFor(record);
@@ -698,16 +739,27 @@ export class UpstreamRelay {
     this.checkCap(this.now().getTime());
     // Taken in the store, so another worker sharing it (a second process, a serverless
     // instance) does not send the same request while this one does.
-    const claim = await this.service.claimRelay(requestId, this.claimId, this.claimMs);
+    // A scheduled try checks the refusal in the same guarded write: another worker's run may
+    // have had this request refused since this run read it.
+    const guard = scheduled
+      ? { unless: (latest: ChangeRequestRecord) => this.recentlyRefused(latest, extension, this.now().getTime()) }
+      : {};
+    const claim = await this.service.claimRelay(requestId, this.claimId, this.claimMs, guard);
     if (claim.outcome === "linked") return claim.link;
+    if (claim.outcome === "skipped") {
+      attempt.skipped = true;
+      return null;
+    }
     if (claim.outcome === "held") return null;
     copy.key = claim.key;
+    this.rejected.delete(requestId);
     // Nothing was sent by this try: the claim is given up, keeping the trace of an earlier
     // try whose outcome is unknown. A failure to give it up only delays the next try.
-    const release = async () => {
+    const release = async (refused?: { extension: string; at: string }) => {
       try {
-        await this.service.releaseRelay(requestId, this.claimId, { unknown: claim.retry });
+        await this.service.releaseRelay(requestId, this.claimId, { unknown: claim.retry, ...(refused ? { refused } : {}) });
       } catch (error) {
+        if (refused) this.rejected.set(requestId, Date.parse(refused.at));
         this.report(error, requestId);
       }
     };
@@ -720,16 +772,19 @@ export class UpstreamRelay {
       } catch (error) {
         // Not marked as the sink being down: a lookup that cannot tell for this one
         // request says nothing about the requests after it.
-        await release();
+        await release(error instanceof UpstreamRejectedError ? { extension, at: this.now().toISOString() } : undefined);
         throw error;
       }
       if (!sent) {
         // The lookup may have used up most of the claim. It is taken afresh, in one guarded
         // write, so the send below starts with a whole claim, and stops here if another
         // worker took the request over or filed it while the lookup ran.
-        const renewed = await this.service.claimRelay(requestId, this.claimId, this.claimMs);
+        const renewed = await this.service.claimRelay(requestId, this.claimId, this.claimMs, guard);
         if (renewed.outcome === "linked") return renewed.link;
-        if (renewed.outcome === "held") return null;
+        if (renewed.outcome !== "claimed") {
+          if (renewed.outcome === "skipped") attempt.skipped = true;
+          return null;
+        }
       }
     }
     if (!sent) {
@@ -763,7 +818,7 @@ export class UpstreamRelay {
         if (error instanceof UpstreamRejectedError) {
           const slot = this.sentAt.lastIndexOf(nowMs);
           if (slot >= 0) this.sentAt.splice(slot, 1);
-          await release();
+          await release({ extension, at: this.now().toISOString() });
         } else {
           attempt.failed = "sink";
         }

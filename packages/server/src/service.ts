@@ -1110,6 +1110,7 @@ export class ChangeRequestService {
     return this.mutate(requestId, (r) => {
       r.upstream = { ...link };
       delete r.relayClaim;
+      delete r.relayRefused;
     });
   }
 
@@ -1119,14 +1120,17 @@ export class ChangeRequestService {
    * comes with the relay key (see relayKeyFor) and with retry: true when an earlier
    * forward left its claim behind, which means the place may already have the request.
    * "held": another worker took it less than leaseMs ago. "linked": already forwarded.
+   * "skipped": unless() said to leave the record as it now stands alone; it is asked in the
+   * same guarded write. A claim clears an earlier refusal (relayRefused).
    */
   async claimRelay(
     requestId: string,
     claimId: string,
     leaseMs: number,
-  ): Promise<{ outcome: "claimed"; key: string; retry: boolean } | { outcome: "held" } | { outcome: "linked"; link: UpstreamLink }> {
+    options: { unless?: (record: ChangeRequestRecord) => boolean } = {},
+  ): Promise<{ outcome: "claimed"; key: string; retry: boolean } | { outcome: "held" } | { outcome: "skipped" } | { outcome: "linked"; link: UpstreamLink }> {
     if (typeof claimId !== "string" || claimId.length === 0) throw new ChangeRequestError("invalid_params", "A relay claim needs an id.");
-    type Claimed = { outcome: "claimed"; key: string; retry: boolean } | { outcome: "held" } | { outcome: "linked"; link: UpstreamLink };
+    type Claimed = { outcome: "claimed"; key: string; retry: boolean } | { outcome: "held" } | { outcome: "skipped" } | { outcome: "linked"; link: UpstreamLink };
     const decide = (r: ChangeRequestRecord, now: Date): Claimed | undefined => {
       if (r.upstream) return { outcome: "linked", link: r.upstream };
       const held = r.relayClaim;
@@ -1134,6 +1138,7 @@ export class ChangeRequestService {
       // A claim dated a little ahead of this clock (another worker's clock runs fast) still
       // holds; one dated further ahead than a claim lasts is not waited for.
       if (held && held.id !== claimId && !Number.isNaN(age) && age < leaseMs && age > -leaseMs) return { outcome: "held" };
+      if (options.unless?.(r)) return { outcome: "skipped" };
       return undefined;
     };
     let result: Claimed | undefined;
@@ -1149,6 +1154,8 @@ export class ChangeRequestService {
       const retry = r.relayClaim !== undefined;
       r.relayKey ??= `relay:${randomBytes(32).toString("hex")}`;
       r.relayClaim = { id: claimId, at: now.toISOString() };
+      // A new try: whatever comes of it replaces the last refusal.
+      delete r.relayRefused;
       result = { outcome: "claimed", key: r.relayKey, retry };
     });
     return result!;
@@ -1166,6 +1173,7 @@ export class ChangeRequestService {
     const record = await this.mutate(requestId, (r) => {
       r.upstream ??= { ...link };
       delete r.relayClaim;
+      delete r.relayRefused;
     });
     return record.upstream!;
   }
@@ -1173,15 +1181,18 @@ export class ChangeRequestService {
   /**
    * Gives up a relay claim this worker holds, after a forward that did not happen. With
    * unknown, an earlier forward's outcome is still not known: the claim stays as a trace,
-   * dated so any worker may take it at once, and the next claim says retry.
+   * dated so any worker may take it at once, and the next claim says retry. With refused,
+   * the place refused the request for good: the refusal is kept on the record, in the same
+   * write, so every worker sharing the store leaves the request alone for a while.
    */
-  async releaseRelay(requestId: string, claimId: string, options: { unknown?: boolean } = {}): Promise<void> {
+  async releaseRelay(requestId: string, claimId: string, options: { unknown?: boolean; refused?: { extension: string; at: string } } = {}): Promise<void> {
     const stored = typeof requestId === "string" ? await this.store.get(requestId) : null;
     if (!stored || stored.relayClaim?.id !== claimId) return;
     await this.mutate(requestId, (r) => {
       if (r.relayClaim?.id !== claimId) return;
       if (options.unknown) r.relayClaim = { id: claimId, at: new Date(0).toISOString() };
       else delete r.relayClaim;
+      if (options.refused) r.relayRefused = { extension: options.refused.extension, at: options.refused.at };
     });
   }
 

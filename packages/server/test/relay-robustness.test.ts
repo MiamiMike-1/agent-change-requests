@@ -937,3 +937,251 @@ describe("times and revisions from the maintainers", () => {
     expect(asked).toEqual([SPEC_VERSION]);
   });
 });
+
+describe("refusals kept on the record", () => {
+  const HOUR = 60 * 60 * 1000;
+
+  /** Three requests the sink refuses and a newer one it takes, and a run in a fresh relay. */
+  async function scheduled() {
+    const made = makeService();
+    const sink = new ScriptedSink();
+    const ids = { R1: "", R2: "", R3: "", Good: "" };
+    for (const title of ["R1", "R2", "R3", "Good"] as const) {
+      ids[title] = (await made.service.submit("user_a", about(EXT, title))).requestId;
+      made.advance(1000);
+    }
+    for (const title of ["R1", "R2", "R3"]) sink.refuse.add(title);
+    const run = async (sinks: Record<string, UpstreamSink> = { [EXT]: sink }) => {
+      sink.tried.length = 0;
+      await new UpstreamRelay({ service: made.service, sinks, now: () => new Date(made.nowIso()) }).forwardPending();
+      return [...sink.tried];
+    };
+    return { ...made, sink, ids, run };
+  }
+
+  it("reaches a newer request when every run is a new process", async () => {
+    const { run, advance } = await scheduled();
+    expect(await run()).toEqual(["R1", "R2", "R3"]);
+    advance(HOUR);
+    expect(await run()).toEqual(["Good"]);
+    advance(HOUR);
+    expect(await run()).toEqual([]);
+  });
+
+  it("tries the refused ones again after a day, one first and the others after newer requests", async () => {
+    const { run, advance } = await scheduled();
+    await run();
+    // One run a day: every refusal is due again on every run.
+    advance(24 * HOUR);
+    expect(await run()).toEqual(["R1", "Good", "R2", "R3"]);
+    advance(23 * HOUR);
+    expect(await run()).toEqual([]);
+  });
+
+  it("keeps a refusal seen while forwarding a new submission", async () => {
+    const { service, nowIso } = makeService();
+    const sink = new ScriptedSink();
+    sink.refuse.add("New");
+    const stop = new UpstreamRelay({ service, sinks: { [EXT]: sink }, now: () => new Date(nowIso()) }).attach();
+    const sent = await service.submit("user_a", about(EXT, "New"));
+    await expect.poll(async () => (await service.recordOf(sent.requestId)).relayRefused).toEqual({ extension: EXT, at: nowIso() });
+    stop();
+    await new UpstreamRelay({ service, sinks: { [EXT]: sink }, now: () => new Date(nowIso()) }).forwardPending();
+    expect(sink.tried).toEqual(["New"]);
+  });
+
+  it("still forwards a refused request on demand, and clears the refusal", async () => {
+    const { service, sink, ids, run } = await scheduled();
+    await run();
+    sink.refuse.clear();
+    const relay = new UpstreamRelay({ service, sinks: { [EXT]: sink } });
+    expect(await relay.forward(ids.R1)).not.toBeNull();
+    const record = await service.recordOf(ids.R1);
+    expect(record.relayRefused).toBeUndefined();
+    expect(record.relayClaim).toBeUndefined();
+  });
+
+  it("does not hold a request back for a refusal under another identifier, or an unusable time", async () => {
+    const { store, ids, run, nowIso } = await scheduled();
+    await run();
+    const set = async (id: string, relayRefused: { extension: string; at: string }) => {
+      const record = (await store.get(id))!;
+      const expected = record.revision;
+      expect(await store.update({ ...record, relayRefused, revision: expected + 1 }, expected)).toBe(true);
+    };
+    await set(ids.R1, { extension: OTHER, at: nowIso() });
+    await set(ids.R2, { extension: EXT, at: "not a time" });
+    await set(ids.R3, { extension: EXT, at: new Date(Date.parse(nowIso()) + 48 * HOUR).toISOString() });
+    expect(await run()).toEqual(["R1", "R2", "R3"]);
+  });
+
+  it("skips the refused request in this process even when the store cannot record it", async () => {
+    const { service, sink, nowIso } = await scheduled();
+    service.releaseRelay = async () => {
+      throw new Error("store down");
+    };
+    const relay = new UpstreamRelay({ service, sinks: { [EXT]: sink }, now: () => new Date(nowIso()) });
+    await relay.forwardPending();
+    sink.tried.length = 0;
+    await relay.forwardPending();
+    expect(sink.tried).toEqual(["Good"]);
+  });
+
+  it("does not send a request another worker had refused since this run read it", async () => {
+    const { service, sink, ids, nowIso } = await scheduled();
+    const now = () => new Date(nowIso());
+    const other = new UpstreamRelay({ service, sinks: { [EXT]: sink }, now });
+    const listAll = service.listAll.bind(service);
+    let raced = false;
+    service.listAll = async (query) => {
+      const page = await listAll(query);
+      if (!raced) {
+        raced = true;
+        for (const id of [ids.R1, ids.R2, ids.R3]) await other.forward(id).catch(() => {});
+        sink.tried.length = 0;
+      }
+      return page;
+    };
+    expect(await new UpstreamRelay({ service, sinks: { [EXT]: sink }, now }).forwardPending()).toEqual([ids.Good]);
+    expect(sink.tried).toEqual(["Good"]);
+  });
+
+  it("answers an explicit forward itself when a scheduled try under way skips the request", async () => {
+    const { service, sink, ids, nowIso } = await scheduled();
+    const now = () => new Date(nowIso());
+    const relay = new UpstreamRelay({ service, sinks: { [EXT]: sink }, now });
+    const other = new UpstreamRelay({ service, sinks: { [EXT]: sink }, now });
+    const claimRelay = service.claimRelay.bind(service);
+    let forced: Promise<unknown> | undefined;
+    service.claimRelay = async (id, ...rest) => {
+      if (id === ids.R1 && !forced) {
+        // The scheduled try of R1 is under way: it is refused elsewhere, and then asked for.
+        forced = Promise.resolve();
+        await other.forward(ids.R1).catch(() => {});
+        sink.refuse.clear();
+        forced = relay.forward(ids.R1);
+      }
+      return claimRelay(id, ...rest);
+    };
+    await relay.forwardPending();
+    expect(await forced).toMatchObject({ extension: EXT });
+  });
+
+  it("keeps the place in line of a refusal the store could not record", async () => {
+    const { service, sink, advance, nowIso } = await scheduled();
+    const releaseRelay = service.releaseRelay;
+    service.releaseRelay = async () => {
+      throw new Error("store down");
+    };
+    const relay = new UpstreamRelay({ service, sinks: { [EXT]: sink }, now: () => new Date(nowIso()) });
+    await relay.forwardPending();
+    service.releaseRelay = releaseRelay;
+    advance(24 * HOUR);
+    sink.tried.length = 0;
+    await relay.forwardPending();
+    expect(sink.tried).toEqual(["R1", "Good", "R2", "R3"]);
+  });
+
+  it("keeps a refusal the sink gives while looking for an earlier copy", async () => {
+    const { service, advance, nowIso } = makeService();
+    let finds = 0;
+    const sink: UpstreamSink = {
+      forward: async () => {
+        throw new Error("answer lost");
+      },
+      find: async () => {
+        finds += 1;
+        throw new UpstreamRejectedError("refused");
+      },
+      poll: async () => ({ state: "open" }),
+    };
+    const run = () => new UpstreamRelay({ service, sinks: { [EXT]: sink }, now: () => new Date(nowIso()) }).forwardPending();
+    const sent = await service.submit("user_a", about(EXT, "Lost"));
+    await run();
+    advance(HOUR);
+    await run();
+    await run();
+    expect(finds).toBe(1);
+    // The earlier forward's outcome is still unknown, so the next try looks again.
+    expect((await service.recordOf(sent.requestId)).relayClaim).toBeDefined();
+  });
+
+  it("still looks for a copy when a later forward's answer was lost", async () => {
+    const { service, advance, nowIso } = makeService();
+    const now = () => new Date(nowIso());
+    let answer: "refuse" | "lose" = "refuse";
+    let finds = 0;
+    let lookupDown = true;
+    const sink: UpstreamSink = {
+      forward: async () => {
+        throw answer === "refuse" ? new UpstreamRejectedError("refused") : new Error("answer lost");
+      },
+      find: async () => {
+        finds += 1;
+        if (lookupDown) throw new Error("lookup down");
+        return { ref: "found" };
+      },
+      poll: async () => ({ state: "open" }),
+    };
+    const relay = () => new UpstreamRelay({ service, sinks: { [EXT]: sink }, now });
+    const sent = await service.submit("user_a", about(EXT, "Lost later"));
+    await relay().forwardPending();
+    advance(HOUR);
+    answer = "lose";
+    await expect(relay().forward(sent.requestId)).rejects.toThrow("answer lost");
+    advance(HOUR);
+    // A lookup that fails for now does not bring the old refusal back.
+    expect(await relay().forwardPending()).toEqual([]);
+    lookupDown = false;
+    expect(await relay().forwardPending()).toEqual([sent.requestId]);
+    expect(finds).toBe(2);
+  });
+
+  it("does not send after a slow lookup when another worker had the request refused meanwhile", async () => {
+    const { service, advance, nowIso } = makeService();
+    const now = () => new Date(nowIso());
+    let sends = 0;
+    let slow = true;
+    const refusing: UpstreamSink = {
+      forward: async () => {
+        sends += 1;
+        throw sends === 1 ? new Error("answer lost") : new UpstreamRejectedError("refused");
+      },
+      find: async () => {
+        if (slow) {
+          slow = false;
+          advance(HOUR);
+          await relay().forward(sent.requestId).catch(() => {});
+        }
+        return null;
+      },
+      poll: async () => ({ state: "open" }),
+    };
+    const relay = () => new UpstreamRelay({ service, sinks: { [EXT]: refusing }, now });
+    const sent = await service.submit("user_a", about(EXT, "Slow"));
+    await relay().forwardPending();
+    advance(HOUR);
+    await relay().forwardPending();
+    expect(sends).toBe(2);
+  });
+
+  it("gets back to an old refusal although new ones pause the sink on every run", async () => {
+    const { service, sink, ids, run, advance } = await scheduled();
+    await run();
+    sink.refuse.delete("R1");
+    for (const n of [1, 2, 3]) {
+      sink.refuse.add(`New ${n}`);
+      await service.submit("user_a", about(EXT, `New ${n}`));
+    }
+    advance(24 * HOUR);
+    await run();
+    expect((await service.recordOf(ids.R1)).upstream).toBeDefined();
+  });
+
+  it("never shows a caller the refusal", async () => {
+    const { service, ids, run } = await scheduled();
+    await run();
+    expect((await service.recordOf(ids.R1)).relayRefused).toBeDefined();
+    expect(JSON.stringify([await service.get("user_a", ids.R1), await service.list("user_a")])).not.toContain("relayRefused");
+  });
+});

@@ -1120,14 +1120,17 @@ export class ChangeRequestService {
    * comes with the relay key (see relayKeyFor) and with retry: true when an earlier
    * forward left its claim behind, which means the place may already have the request.
    * "held": another worker took it less than leaseMs ago. "linked": already forwarded.
+   * "skipped": unless() said to leave the record as it now stands alone; it is asked in the
+   * same guarded write.
    */
   async claimRelay(
     requestId: string,
     claimId: string,
     leaseMs: number,
-  ): Promise<{ outcome: "claimed"; key: string; retry: boolean } | { outcome: "held" } | { outcome: "linked"; link: UpstreamLink }> {
+    options: { unless?: (record: ChangeRequestRecord) => boolean } = {},
+  ): Promise<{ outcome: "claimed"; key: string; retry: boolean } | { outcome: "held" } | { outcome: "skipped" } | { outcome: "linked"; link: UpstreamLink }> {
     if (typeof claimId !== "string" || claimId.length === 0) throw new ChangeRequestError("invalid_params", "A relay claim needs an id.");
-    type Claimed = { outcome: "claimed"; key: string; retry: boolean } | { outcome: "held" } | { outcome: "linked"; link: UpstreamLink };
+    type Claimed = { outcome: "claimed"; key: string; retry: boolean } | { outcome: "held" } | { outcome: "skipped" } | { outcome: "linked"; link: UpstreamLink };
     const decide = (r: ChangeRequestRecord, now: Date): Claimed | undefined => {
       if (r.upstream) return { outcome: "linked", link: r.upstream };
       const held = r.relayClaim;
@@ -1135,6 +1138,7 @@ export class ChangeRequestService {
       // A claim dated a little ahead of this clock (another worker's clock runs fast) still
       // holds; one dated further ahead than a claim lasts is not waited for.
       if (held && held.id !== claimId && !Number.isNaN(age) && age < leaseMs && age > -leaseMs) return { outcome: "held" };
+      if (options.unless?.(r)) return { outcome: "skipped" };
       return undefined;
     };
     let result: Claimed | undefined;

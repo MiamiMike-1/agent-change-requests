@@ -20,20 +20,172 @@ describe("the reminder to confirm (SEP section 7)", () => {
     expect(await service.notices("user_a")).toEqual({ updates: 0, unconfirmed: 1, changes: 0 });
   });
 
-  it("still sends the count when writing the reminder time fails or loses a race", async () => {
+  async function severalShippedAndRead(count: number) {
+    const ctx = makeService();
+    const ids: string[] = [];
+    for (let i = 0; i < count; i += 1) {
+      const { requestId } = await ctx.service.submit("user_a", request({ title: `Gap ${i}`, idempotencyKey: `gap-${i}` }));
+      await ctx.service.transition(requestId, { status: "shipped", resolution: shippedResolution });
+      ids.push(requestId);
+      ctx.advance(1000);
+    }
+    await ctx.service.list("user_a", {});
+    return { ...ctx, ids };
+  }
+
+  it("goes on one result only when several calls are answered at once", async () => {
+    for (const count of [1, 3]) {
+      const { service } = await severalShippedAndRead(count);
+      const sent = await Promise.all(Array.from({ length: 8 }, () => service.notices("user_a")));
+      expect(sent.map((n) => n.unconfirmed).sort()).toEqual([0, 0, 0, 0, 0, 0, 0, count]);
+      expect((await service.notices("user_a")).unconfirmed).toBe(0);
+    }
+  });
+
+  it("goes on one result only when a call starts at any point of another call's writes", async () => {
+    const count = 3;
+    for (let point = 1; point <= count; point += 1) {
+      for (const when of ["before", "after"] as const) {
+        const { service, store } = await severalShippedAndRead(count);
+        const update = store.update.bind(store);
+        let calls = 0;
+        let other: { unconfirmed: number } | undefined;
+        store.update = async (record, expected) => {
+          calls += 1;
+          const here = calls === point;
+          // The whole of a second call runs here, between two steps of the first.
+          if (here && when === "before") other = await service.notices("user_a");
+          const written = await update(record, expected);
+          if (here && when === "after") other = await service.notices("user_a");
+          return written;
+        };
+        const first = await service.notices("user_a");
+        expect([first.unconfirmed, other!.unconfirmed].sort(), `${when} write ${point}`).toEqual([0, count]);
+      }
+    }
+  });
+
+  it("is still sent when another write to the request, not a reminder, wins the race", async () => {
+    const { service, store, requestId } = await shippedAndRead();
+    await service.list("user_a", {});
+    const update = store.update.bind(store);
+    let calls = 0;
+    store.update = async (record, expected) => {
+      calls += 1;
+      if (calls === 1) {
+        const other = (await store.get(requestId))!;
+        await update({ ...other, revision: other.revision + 1 }, other.revision);
+      }
+      return update(record, expected);
+    };
+    expect((await service.notices("user_a")).unconfirmed).toBe(1);
+    expect((await service.notices("user_a")).unconfirmed).toBe(0);
+  });
+
+  it("is not sent for a request confirmed while the call was writing", async () => {
+    const { service, store, requestId } = await shippedAndRead();
+    await service.list("user_a", {});
+    const update = store.update.bind(store);
+    let calls = 0;
+    store.update = async (record, expected) => {
+      calls += 1;
+      if (calls === 1) await service.confirm("user_a", { requestId, outcome: "pass" });
+      return update(record, expected);
+    };
+    expect((await service.notices("user_a")).unconfirmed).toBe(0);
+  });
+
+  it("still goes out, once, for the rest when the oldest request is confirmed while calls are writing", async () => {
+    const count = 3;
+    for (let point = 1; point <= count; point += 1) {
+      for (const otherAt of [0, 1, 2, 3]) {
+        const { service, store, ids } = await severalShippedAndRead(count);
+        const update = store.update.bind(store);
+        let calls = 0;
+        let other = 0;
+        store.update = async (record, expected) => {
+          calls += 1;
+          const call = calls;
+          if (call === otherAt) other += (await service.notices("user_a")).unconfirmed;
+          if (call === point) {
+            const own = store.update;
+            store.update = update;
+            await service.confirm("user_a", { requestId: ids[0]!, outcome: "pass" });
+            store.update = own;
+          }
+          return update(record, expected);
+        };
+        const first = (await service.notices("user_a")).unconfirmed;
+        const counts = [first, other].filter((n) => n > 0);
+        // One result carried it: with all three before the confirmation, with two after.
+        expect(counts, `confirmed at write ${point}, second call at ${otherAt}`).toHaveLength(1);
+        expect([2, 3]).toContain(counts[0]);
+        if (otherAt === 0) expect(first).toBe(point === 1 ? 2 : 3);
+        expect((await service.notices("user_a")).unconfirmed).toBe(0);
+      }
+    }
+  });
+
+  it("does not come back when a write to another of the requests got in the way", async () => {
+    const { service, store, ids, advance } = await severalShippedAndRead(3);
+    const update = store.update.bind(store);
+    let calls = 0;
+    store.update = async (record, expected) => {
+      calls += 1;
+      if (calls === 2) {
+        const other = (await store.get(ids[1]!))!;
+        await update({ ...other, revision: other.revision + 1 }, other.revision);
+      }
+      return update(record, expected);
+    };
+    expect((await service.notices("user_a")).unconfirmed).toBe(3);
+    advance(3_600_000);
+    expect((await service.notices("user_a")).unconfirmed).toBe(0);
+  });
+
+  it("does not move a newer reminder's time back when a call stalled", async () => {
+    const { service, store, ids, advance } = await severalShippedAndRead(2);
+    const update = store.update.bind(store);
+    let calls = 0;
+    let newer: string | undefined;
+    store.update = async (record, expected) => {
+      calls += 1;
+      if (calls === 2) {
+        advance(61_000);
+        await service.notices("user_a");
+        newer = (await store.get(ids[1]!))!.confirmRemindedAt;
+      }
+      return update(record, expected);
+    };
+    await service.notices("user_a");
+    expect(newer).toBeTruthy();
+    expect((await store.get(ids[1]!))!.confirmRemindedAt).toBe(newer);
+  });
+
+  it("counts a request that became due while a reminder was going out a minute later", async () => {
+    const { service, advance } = await severalShippedAndRead(1);
+    expect((await service.notices("user_a")).unconfirmed).toBe(1);
+    const { requestId } = await service.submit("user_a", request({ title: "Next", idempotencyKey: "next" }));
+    await service.transition(requestId, { status: "shipped", resolution: shippedResolution });
+    await service.list("user_a", {});
+    advance(59_000);
+    expect((await service.notices("user_a")).unconfirmed).toBe(0);
+    advance(1_000);
+    expect((await service.notices("user_a")).unconfirmed).toBe(2);
+  });
+
+  it("waits for a later call when the store cannot record it, and never fails the call", async () => {
     const { service, store } = await shippedAndRead();
     await service.list("user_a", {});
     const update = store.update.bind(store);
     let calls = 0;
     store.update = async (record, expected) => {
       calls += 1;
-      if (calls === 1) return false; // another call got there first
-      if (calls === 2) throw new Error("store timed out");
+      if (calls === 1) throw new Error("store timed out");
       return update(record, expected);
     };
+    expect((await service.notices("user_a")).unconfirmed).toBe(0);
     expect((await service.notices("user_a")).unconfirmed).toBe(1);
-    expect((await service.notices("user_a")).unconfirmed).toBe(1);
-    expect(calls).toBe(2);
   });
 
   it("stops when the requester confirms, pass or fail", async () => {

@@ -2,6 +2,18 @@
   "about": "Revisions of the Agent Change Requests draft, newest first. Each entry has the shape of a changes feed entry (SEP section 12), so the maintainers' endpoint can publish it as is. `version` is the value servers advertise as `specVersion` (SEP section 1). Drafts before 2026.12.03 were not versioned; CHANGELOG.md has their history.",
   "revisions": [
     {
+      "version": "2026.12.23",
+      "type": "changed",
+      "summary": "Revisions (Section 1): a maintainers' endpoint's feed MUST (was SHOULD) show none of a revision's entries while they are being published, and it advertises the newest revision through which its feed is complete, every earlier one included. Changes feed (Section 12): a server that cannot continue a run of pages SHOULD refuse its cursor with invalid_params, and the client SHOULD read again from the first page, once. Section 10 lists invalid_params. No method or field changes.",
+      "changed": [
+        {
+          "type": "extension",
+          "name": "org.agentchangerequests/change-requests",
+          "component": "spec"
+        }
+      ]
+    },
+    {
       "version": "2026.12.17.1",
       "type": "changed",
       "summary": "A duplicate whose original shipped to everyone counts in the reminder to confirm and carries what was asked for while its check is pending (Sections 6, 7). A client's read after a replayed submission uses markSeen: false and still reports what it found (Section 7). A client bounds its read of the changes feed, and a server never repeats a cursor within a run of pages (Section 12). No method or field changes.",

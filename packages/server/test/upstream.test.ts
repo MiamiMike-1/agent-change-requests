@@ -671,6 +671,16 @@ describe("ChangeRequestsEndpointSink", () => {
     expect(await relay.confirmUpstream(mine.requestId, { outcome: "pass", evidence: "replay" })).toBe(true);
   });
 
+  it("dates a request merged into one that shipped by the original's own time, not by the poll", async () => {
+    const call = async () => ({
+      requestId: "crq_1",
+      status: "duplicate",
+      original: { status: "shipped", updatedAt: "2026-07-01T09:20:00.000Z", resolution: { availability: "all" } },
+    });
+    const sink = new ChangeRequestsEndpointSink({ call });
+    expect(await sink.poll("crq_1 ticket")).toEqual({ state: "shipped", at: "2026-07-01T09:20:00.000Z" });
+  });
+
   it("names the relaying server only when its operator set a name, and never in the key or to a caller", async () => {
     const { upstream, call } = await maintainers();
     const { service } = makeService();

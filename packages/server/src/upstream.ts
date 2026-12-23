@@ -1023,11 +1023,14 @@ export class ChangeRequestsEndpointSink implements UpstreamSink {
       case "duplicate": {
         // The maintainers merged it into a request they already had. Its outcome is that
         // request's outcome, so follow it rather than telling the requester no (SEP section 3).
-        const original = status.original as { status?: unknown; resolution?: { changelogUri?: unknown } } | undefined;
+        const original = status.original as { status?: unknown; updatedAt?: unknown; resolution?: { changelogUri?: unknown } } | undefined;
         if (original?.status === "shipped") {
           const shipped: UpstreamState = { state: "shipped" };
           const uri = original.resolution?.changelogUri;
           if (typeof uri === "string") shipped.url = uri;
+          // original carries no stages. Its updatedAt is when it last changed, which is at or
+          // after its ship time and never later than this poll, so it is the closest time.
+          if (typeof original.updatedAt === "string") shipped.at = original.updatedAt;
           return shipped;
         }
         if (original?.status === "declined") {

@@ -143,6 +143,25 @@ describe("the reminder to confirm (SEP section 7)", () => {
     expect((await service.notices("user_a")).unconfirmed).toBe(0);
   });
 
+  it("does not move a newer reminder's time back when a call stalled", async () => {
+    const { service, store, ids, advance } = await severalShippedAndRead(2);
+    const update = store.update.bind(store);
+    let calls = 0;
+    let newer: string | undefined;
+    store.update = async (record, expected) => {
+      calls += 1;
+      if (calls === 2) {
+        advance(61_000);
+        await service.notices("user_a");
+        newer = (await store.get(ids[1]!))!.confirmRemindedAt;
+      }
+      return update(record, expected);
+    };
+    await service.notices("user_a");
+    expect(newer).toBeTruthy();
+    expect((await store.get(ids[1]!))!.confirmRemindedAt).toBe(newer);
+  });
+
   it("counts a request that became due while a reminder was going out a minute later", async () => {
     const { service, advance } = await severalShippedAndRead(1);
     expect((await service.notices("user_a")).unconfirmed).toBe(1);

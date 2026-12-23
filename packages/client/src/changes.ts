@@ -375,15 +375,28 @@ export class ChangesFeed {
     let pages = 0;
     // What the read before a restart returned. undefined until the check has restarted.
     let earlier: ChangeEntry[] | undefined;
-    // Pages arrive newest first. After a restart the second read's pages overlap the first's,
-    // so the entries are ordered by publication time, as mergeChangesLedgers orders them.
-    const newestFirst = (list: ChangeEntry[]): ChangeEntry[] =>
-      earlier ? [...list].sort((a, b) => (time(a) === time(b) ? 0 : time(b) > time(a) ? 1 : -1)) : list;
+    // What both reads returned, newest first: the second read's entries in the feed's order,
+    // and each entry only the first returned before the first one published earlier than it.
+    const both = (): ChangeEntry[] => {
+      const whole = (e: ChangeEntry) => key(e) + JSON.stringify([e.changelogUri ?? "", e.changeRequestIds ?? []]);
+      const reread = new Set(changes.map(whole));
+      const out = [...changes];
+      for (const e of (earlier ?? []).filter((x) => !reread.has(whole(x)))) {
+        const at = out.findIndex((o) => time(o) < time(e));
+        out.splice(at < 0 ? out.length : at, 0, e);
+      }
+      return out;
+    };
+    // Pages arrive newest first, so entries are in order until a restart reads some again.
+    const newestFirst = (list: ChangeEntry[]): ChangeEntry[] => {
+      if (!earlier) return list;
+      const at = new Map<string, number>();
+      both().forEach((e, n) => at.has(key(e)) || at.set(key(e), n));
+      return [...list].sort((a, b) => (at.get(key(a)) ?? -1) - (at.get(key(b)) ?? -1));
+    };
     // For a second read that did not finish: what the first returned and it did not get to.
     const keepEarlier = (): void => {
-      const whole = (e: ChangeEntry) => JSON.stringify(canonical(e));
-      const reread = new Set(changes.map(whole));
-      changes.push(...(earlier ?? []).filter((e) => !reread.has(whole(e))));
+      if (earlier) changes.splice(0, changes.length, ...both());
     };
     do {
       // Consent withdrawn while a notice-started read runs: read and announce no more.

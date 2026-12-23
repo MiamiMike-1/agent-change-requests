@@ -653,6 +653,9 @@ export class ChangeRequestService {
       const at = now.toISOString();
       // The oldest request not reminded in this window stands for the whole reminder: calls
       // that run at once compete for its time, and the one that writes it sends the count.
+      // Known limit: a call that stalls past the settle time, or a request that passes its
+      // window while calls run, can still make two calls send it. Closing that takes one
+      // claim per principal, which stores do not offer.
       let gone = 0;
       let won: ChangeRequestRecord | undefined;
       for (const candidate of due.filter((r) => remindable(r, quiet))) {
@@ -689,6 +692,8 @@ export class ChangeRequestService {
         if (!current) return "gone";
         // First: a request confirmed after another call reminded about it still says so.
         if (!remindable(current, quiet)) return "lost";
+        // A call that stalled must not take a newer reminder's time back to its own.
+        if (current.confirmRemindedAt && Date.parse(current.confirmRemindedAt) >= Date.parse(at)) return "lost";
         if (!awaitsConfirmation(current, cutoff)) return "gone";
         const expected: number = current.revision;
         if (await this.store.update({ ...current, confirmRemindedAt: at, revision: expected + 1 }, expected)) return "won";

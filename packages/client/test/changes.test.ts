@@ -239,6 +239,35 @@ describe("ChangesFeed.check() when the server refuses a cursor", () => {
     expect(names(seen)).toEqual(["b", "a", "c"]);
   });
 
+  it("orders an entry only the first read returned by its time, and entries of one time as the feed does", async () => {
+    const hidden = await scripted([page(["c", "b"], "c1"), refused(), page(["b", "a"], "d1"), refused()]);
+    const error = (await hidden.feed.check().catch((e: unknown) => e)) as ChangesCheckError;
+    expect(names(error.partial.changes)).toEqual(["c", "b", "a"]);
+    expect(names(error.partial.notable)).toEqual(["c", "b", "a"]);
+
+    const same = (list: string[], nextCursor?: string) => {
+      const p = page(list, nextCursor);
+      return { ...p, changes: p.changes.map((e) => ({ ...e, publishedAt: "2026-01-01T00:00:00Z" })) };
+    };
+    const tied = await scripted([same(["b"], "c1"), refused(), same(["c", "b"])]);
+    const check = await tied.feed.check();
+    expect(names(check.notable)).toEqual(["c", "b"]);
+    expect(names(tied.ledger.load().notices)).toEqual(["c", "b"]);
+  });
+
+  it("keeps the partial result when an entry holds a very deep unknown field", async () => {
+    let deep: unknown = 1;
+    for (let i = 0; i < 20_000; i += 1) deep = [deep];
+    const first = page(["a"], "c1");
+    const odd = { ...first, changes: first.changes.map((e) => ({ ...e, deep })) };
+    for (const steps of [[odd, new Error("network")], [odd, refused(), odd, refused()]]) {
+      const { feed } = await scripted(steps as never);
+      const error = (await feed.check().catch((e: unknown) => e)) as ChangesCheckError;
+      expect(error).toBeInstanceOf(ChangesCheckError);
+      expect(names(error.partial.changes)).toEqual(["a"]);
+    }
+  });
+
   it("keeps two entries that differ only in the requests they name when the second read fails", async () => {
     const [one, two] = ["cr_1", "cr_2"].map((id) => ({ ...entry("a"), changeRequestIds: [id] }));
     const both = { currentVersion: "1.0.0", changes: [one!, two!], nextCursor: "c1" };

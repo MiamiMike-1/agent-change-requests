@@ -37,7 +37,7 @@ export interface ChangeRequestsFetchOptions extends Omit<ChangeRequestsOptions, 
    * feed's currentVersion is then worked out from the entries, and the currentVersion
    * option is not used. By default a revision counts as on the feed once one
    * of its entries is, which meets SEP section 1 only when a revision's entries are
-   * published in one step. A publisher that writes them one at a time MUST pass read,
+   * published in one step and revisions are published in order. A publisher that writes them one at a time MUST pass read,
    * which returns the newest revision through which the feed is complete: every entry of
    * that revision and of every earlier one is on the feed. It is given the revision this
    * package implements, and a value past it is not advertised (the last value is kept).

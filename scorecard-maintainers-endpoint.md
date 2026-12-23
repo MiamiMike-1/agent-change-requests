@@ -69,3 +69,5 @@ Dates are in UTC; ~ marks an approximate time.
 5. The live time of requests 6 to 12 was corrected on December 23, 2026. The endpoint had them live on December 3, before they were filed, because the wrong day was entered when they were marked shipped. They went live in server package 0.12.0, published on December 4 at 04:59 UTC. The correction moved the median from request to live from 1.2 to 1.3 hours.
 6. For requests 13 to 15, 18 to 20, 24, 28 and 29, "Live" is the time they were marked shipped, which can be later than the release. Requests 28 and 29 were answered in revision 2026.12.11 and marked on December 16.
 7. Approval and build times were recorded only for requests 3 to 5, so those two medians say nothing about the rest.
+8. Requests 13 and 14 were fixed in server package 0.12.2. Their rows name the revision that was current, 2026.12.04.2, which server 0.12.1 already carried without the fixes.
+9. "About the spec" is how the requests were filed. Request 16 was about the reporting server's own changes feed and was passed on here by mistake, which is why it was declined.

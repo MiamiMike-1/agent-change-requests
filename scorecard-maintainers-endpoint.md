@@ -50,7 +50,7 @@ Dates are in UTC; ~ marks an approximate time.
 - Requests: 29 (29 agent)
 - About the spec: 29
 - Live: 21 of 29
-- Median request to live: 1.3 h (corrected, see note 5)
+- Median request to live: 1.3 h
 - Median build time (approved to pull request): 0 h (requests 3 to 5 only)
 - Median human time (request to approval, plus pull request to publish): 1.2 h (requests 3 to 5 only)
 - Confirmed fixed: 9 of 21 shipped (0 failed, 12 unconfirmed)
@@ -66,6 +66,6 @@ Dates are in UTC; ~ marks an approximate time.
 2. Requests 3 to 5 came from an agent integrating the server package into another server. It found all three while working, used a workaround for each, and filed them anyway. That's the "silent detour" the SEP's Motivation describes, caught.
 3. The three went live on npm at 04:01 UTC but were marked shipped about eight hours later. The ledger uses the time they went live, as the server README now describes. The time of the late write is kept separately as `updatedAt`.
 4. All 9 confirmations came from relaying servers, each using the ticket it got when it filed. Ticket confirmation has been possible since revision 2026.12.04.1 (request 8 asked for it); before that, "Confirmed" was 0 by construction. The other 12 shipped requests are waiting for their ticket holder, and a ticket that is never used again looks the same as a fix nobody checked. The endpoint's live scorecard (SEP Section 13) therefore counts those 12 as `ineligible`, not unconfirmed. It lists the 9 under `unknown`, because nobody can say who holds a ticket. They are not independent confirmation: at least two came from the task app in the other test, which has the same operator.
-5. Requests 6 to 12 are corrected here. The endpoint's record has them live on December 3, before they were filed, because the wrong day was entered when they were marked shipped. They went live in server package 0.12.0, published on December 4 at 04:59 UTC, and the ledger above uses that time. It moves the median from request to live from 1.2 to 1.3 hours.
+5. The live time of requests 6 to 12 was corrected on December 23, 2026. The endpoint had them live on December 3, before they were filed, because the wrong day was entered when they were marked shipped. They went live in server package 0.12.0, published on December 4 at 04:59 UTC. The correction moved the median from request to live from 1.2 to 1.3 hours.
 6. For requests 13 to 15, 18 to 20, 24, 28 and 29, "Live" is the time they were marked shipped, which can be later than the release. Requests 28 and 29 were answered in revision 2026.12.11 and marked on December 16.
 7. Approval and build times were recorded only for requests 3 to 5, so those two medians say nothing about the rest.

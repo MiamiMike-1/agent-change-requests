@@ -1111,11 +1111,16 @@ describe("refusals kept on the record", () => {
     const now = () => new Date(nowIso());
     let answer: "refuse" | "lose" = "refuse";
     let finds = 0;
+    let lookupDown = true;
     const sink: UpstreamSink = {
       forward: async () => {
         throw answer === "refuse" ? new UpstreamRejectedError("refused") : new Error("answer lost");
       },
-      find: async () => (finds++, { ref: "found" }),
+      find: async () => {
+        finds += 1;
+        if (lookupDown) throw new Error("lookup down");
+        return { ref: "found" };
+      },
       poll: async () => ({ state: "open" }),
     };
     const relay = () => new UpstreamRelay({ service, sinks: { [EXT]: sink }, now });
@@ -1125,8 +1130,11 @@ describe("refusals kept on the record", () => {
     answer = "lose";
     await expect(relay().forward(sent.requestId)).rejects.toThrow("answer lost");
     advance(HOUR);
+    // A lookup that fails for now does not bring the old refusal back.
+    expect(await relay().forwardPending()).toEqual([]);
+    lookupDown = false;
     expect(await relay().forwardPending()).toEqual([sent.requestId]);
-    expect(finds).toBe(1);
+    expect(finds).toBe(2);
   });
 
   it("does not send after a slow lookup when another worker had the request refused meanwhile", async () => {

@@ -1121,7 +1121,7 @@ export class ChangeRequestService {
    * forward left its claim behind, which means the place may already have the request.
    * "held": another worker took it less than leaseMs ago. "linked": already forwarded.
    * "skipped": unless() said to leave the record as it now stands alone; it is asked in the
-   * same guarded write.
+   * same guarded write. A claim clears an earlier refusal (relayRefused).
    */
   async claimRelay(
     requestId: string,
@@ -1154,6 +1154,8 @@ export class ChangeRequestService {
       const retry = r.relayClaim !== undefined;
       r.relayKey ??= `relay:${randomBytes(32).toString("hex")}`;
       r.relayClaim = { id: claimId, at: now.toISOString() };
+      // A new try: whatever comes of it replaces the last refusal.
+      delete r.relayRefused;
       result = { outcome: "claimed", key: r.relayKey, retry };
     });
     return result!;

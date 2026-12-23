@@ -336,9 +336,9 @@ export class UpstreamRelay {
   private readonly warnedUnclassified = new Set<string>();
   private sentAt: number[] = [];
   /**
-   * Requests a sink refused, with when. forwardPending() leaves them for a day. The record
-   * holds the same (relayRefused), for processes started later; this copy covers a refusal
-   * the store could not record.
+   * Requests a sink refused whose refusal the store could not record, with when. The record
+   * (relayRefused) holds every other one, for all processes. forwardPending() leaves both
+   * for a day.
    */
   private readonly rejected = new Map<string, number>();
 
@@ -353,7 +353,7 @@ export class UpstreamRelay {
 
   /**
    * When a sink last refused the request under this extension, in milliseconds, or
-   * undefined: the later of what the record says and what this process saw. A refusal on
+   * undefined: the later of what the record says and what this process could not record. A refusal on
    * the record under another identifier came from another registration, and a time more
    * than a day ahead of this clock is not believed, so neither is waited for.
    */
@@ -366,14 +366,12 @@ export class UpstreamRelay {
   }
 
   /**
-   * True when a sink refused the request less than a day ago, and nothing was tried since. A
-   * claim newer than the refusal is a later forward whose outcome is not known yet (a refusal
-   * gives its claim up), so the next run must look into that one.
+   * True when a sink refused the request less than a day ago, and nothing was tried since:
+   * a new claim clears the refusal, so a later forward whose answer was lost is looked into.
    */
   private recentlyRefused(record: ChangeRequestRecord, extension: string, nowMs: number): boolean {
     const at = this.refusedAt(record, extension, nowMs);
-    if (at === undefined || nowMs - at >= REJECTED_RETRY_MS) return false;
-    return !(record.relayClaim && Date.parse(record.relayClaim.at) > at);
+    return at !== undefined && nowMs - at < REJECTED_RETRY_MS;
   }
 
   constructor(options: UpstreamRelayOptions) {
@@ -408,7 +406,6 @@ export class UpstreamRelay {
     return this.service.subscribe((event: ChangeEvent) => {
       if (event.type !== "submitted") return;
       void this.forward(event.requestId).catch((error) => {
-        if (error instanceof UpstreamRejectedError) this.rejected.set(event.requestId, this.now().getTime());
         this.report(error, event.requestId);
       });
     });
@@ -713,7 +710,6 @@ export class UpstreamRelay {
         const fromSink = attempt.failed === "sink";
         const unrecorded = attempt.failed === "record";
         if (error instanceof UpstreamRejectedError) {
-          this.rejected.set(record.requestId, this.now().getTime());
           const inARow = (sink ? refusals.get(sink) ?? 0 : 0) + 1;
           if (sink) refusals.set(sink, inARow);
           if (sink && inARow >= REFUSALS_BEFORE_PAUSE) down.add(sink);
@@ -756,12 +752,14 @@ export class UpstreamRelay {
     }
     if (claim.outcome === "held") return null;
     copy.key = claim.key;
+    this.rejected.delete(requestId);
     // Nothing was sent by this try: the claim is given up, keeping the trace of an earlier
     // try whose outcome is unknown. A failure to give it up only delays the next try.
     const release = async (refused?: { extension: string; at: string }) => {
       try {
         await this.service.releaseRelay(requestId, this.claimId, { unknown: claim.retry, ...(refused ? { refused } : {}) });
       } catch (error) {
+        if (refused) this.rejected.set(requestId, Date.parse(refused.at));
         this.report(error, requestId);
       }
     };

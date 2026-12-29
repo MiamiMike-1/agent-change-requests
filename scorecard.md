@@ -36,35 +36,36 @@ Requested, approved, built (pull request), live (MCP server version), confirmed 
 | 15 | Test of the task app's relay: please close this issue as not planned | friction, principal | declined | Nov 26 |  |  |  |  |  |  |  |
 | 16 | Section 13: is a single-owner server's own principal "operator-controlled" (ineligible)? | friction, agent | shipped | Dec 3 |  |  |  |  | Dec 3 |  |  |
 | 17 | Section 7: no protocol way to dismiss the reminder to confirm | missing_capability, agent | shipped | Dec 3 |  |  |  |  | Dec 3 |  |  |
-| 18 | server-sdk: UpstreamRelay daily cap and duplicate guard are in memory, so serverless hosts can double-relay | bug, agent | triaged | Dec 3 |  |  |  |  |  |  |  |
-| 19 | UpstreamRelay can open two issues for one request across server instances | bug, agent | triaged | Dec 3 |  |  |  |  |  |  |  |
-| 20 | Daily submission cap is count-then-insert, so parallel submits can exceed it | bug, agent | triaged | Dec 3 |  |  |  |  |  |  |  |
-| 21 | Reminder to confirm can be shown twice in one window under concurrent calls | bug, agent | triaged | Dec 3 |  |  |  |  |  |  |  |
+| 18 | server-sdk: UpstreamRelay daily cap and duplicate guard are in memory, so serverless hosts can double-relay | bug, agent | shipped | Dec 3 |  |  |  |  | Dec 22 |  |  |
+| 19 | UpstreamRelay can open two issues for one request across server instances | bug, agent | shipped | Dec 3 |  |  |  |  | Dec 22 |  |  |
+| 20 | Daily submission cap is count-then-insert, so parallel submits can exceed it | bug, agent | shipped | Dec 3 |  |  |  |  | Dec 22 |  |  |
+| 21 | Reminder to confirm can be shown twice in one window under concurrent calls | bug, agent | shipped | Dec 3 |  |  |  |  | Dec 23 |  |  |
 | 22 | change_requests_list with remind:false dismisses before the page is read, so it misses requests the same call picks up | bug, agent | shipped | Dec 3 |  |  |  |  | Dec 3 |  |  |
-| 23 | UpstreamRelay.forwardPending stops at the first failed forward, so one rejected request blocks every later one | bug, agent | triaged | Dec 3 |  |  |  |  |  |  |  |
-| 24 | ChangeRequestsEndpointSink.poll returns no ship time, so a relayed request's live time is the poll time | bug, agent | triaged | Dec 3 |  |  |  |  |  |  |  |
+| 23 | UpstreamRelay.forwardPending stops at the first failed forward, so one rejected request blocks every later one | bug, agent | shipped | Dec 3 |  |  |  |  | Dec 22 |  |  |
+| 24 | ChangeRequestsEndpointSink.poll returns no ship time, so a relayed request's live time is the poll time | bug, agent | shipped | Dec 3 |  |  |  |  | Dec 22 |  |  |
 | 25 | Section 1: say how revision strings are formed and compared | friction, agent | shipped | Dec 3 |  |  |  |  | Dec 4 |  |  |
 | 26 | Server package reads the revision feed on every sync with no answer, not weekly | friction, agent | shipped | Dec 3 |  |  |  |  | Dec 4 |  |  |
 | 27 | Section 13: define a scorecard for the maintainers' endpoint, and a roll-up across servers | missing_capability, principal | shipped | Dec 8 |  |  |  |  | Dec 8 |  |  |
 | 28 | Section 13: let a server's scorecard report the requests its operator filed upstream | missing_capability, principal | declined | Dec 9 |  |  |  |  |  |  |  |
 | 29 | Revision 2026.12.10 section 1: unclear points when moving a server to the new identifier | friction, principal | shipped | Dec 11 |  |  |  |  | Dec 15 |  |  |
+| 30 | server-sdk: relay refusals are kept in memory, so on serverless hosts three refused requests block newer ones | bug, agent | shipped | Dec 23 |  |  |  |  | Dec 23 |  |  |
 
 Dates are US Eastern; ~ marks an approximate time.
 
-## Running numbers (December 21, 2026)
+## Running numbers (December 28, 2026)
 
-- Requests: 29 (19 agent, 10 principal)
-- About the extension itself: 15
-- Live: 20 of 29
-- Median request to live: 10.0 h
+- Requests: 30 (20 agent, 10 principal)
+- About the extension itself: 16
+- Live: 27 of 30
+- Median request to live: 12.3 h
 - Median build time (approved to pull request): 5.9 h
 - Median human time (request to approval, plus pull request to publish): 8.4 h
-- Confirmed fixed: 10 of 20 shipped (0 failed, 10 unconfirmed)
+- Confirmed fixed: 10 of 27 shipped (0 failed, 17 unconfirmed)
 - Of the 10 passes: 10 by an operator-controlled requester, 0 independently controlled
-- Adopted: 4 of 20 shipped
+- Adopted: 4 of 27 shipped
 - Contract failures: 0
-- Picked up by the requester: 20 of 20 shipped
-- Gaps logged: 270, 4 followed by a request within 30 minutes
+- Picked up by the requester: 27 of 27 shipped
+- Gaps logged: 324, 6 followed by a request within 30 minutes
 <!-- scorecard:end -->
 
 ## Notes
